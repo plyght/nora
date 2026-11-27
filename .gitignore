@@ -1,0 +1,13 @@
+# Rust
+core/target/
+# Xcode / build
+ios/build/
+ios/DerivedData/
+ios/*.xcodeproj/
+ios/Generated/NoraCore.xcframework/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+# local secrets
+*.key
+key.hex

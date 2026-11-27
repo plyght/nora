@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/oura-protocol",
+    "crates/oura-link",
+    "crates/oura-analysis",
+    "crates/oura-store",
+    "crates/oura-summary",
+    "crates/nora-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/plyght/nora"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
