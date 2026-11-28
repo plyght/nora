@@ -64,6 +64,14 @@ struct ChatView: View {
                         isLast: message.id == chat.messages.last?.id,
                         onRetry: { chat.retry(context: context()) })
                 }
+                // Questions worth asking next: a few on a new chat, two after an answer.
+                let next = suggestions(chat)
+                if !next.isEmpty, draft.isEmpty {
+                    ChatSuggestions(questions: chat.messages.isEmpty ? next : Array(next.prefix(2))) {
+                        send($0, in: chat)
+                    }
+                    .padding(.top, chat.messages.isEmpty ? 8 : -8)
+                }
             }
             .padding(.top, 12)
             .padding(.bottom, 8)
@@ -72,7 +80,8 @@ struct ChatView: View {
         // Pin the column to the screen and inset it there, so nothing in a reply
         // can widen it and push the text off the leading edge.
         .contentMargins(.horizontal, Layout.textInset, for: .scrollContent)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // Bottom-leading: open at the latest message, never shifted sideways.
+        .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: Bool.self) { geo in
@@ -106,7 +115,6 @@ struct ChatView: View {
                 ChatComposer(
                     draft: $draft,
                     focused: $focused,
-                    suggestions: suggestions(chat),
                     isStreaming: chat.isStreaming,
                     onSend: { send($0, in: chat) },
                     onStop: { chat.stop() })
@@ -193,6 +201,7 @@ struct ChatMessageRow: View {
             }
         case .assistant:
             AssistantReply(message: message, isLast: isLast, onRetry: onRetry)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -261,7 +270,8 @@ private struct AssistantReply: View {
             } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 44, height: 44)
+                    // Glyph on the text's edge; the 44 pt target extends to the right.
+                    .frame(width: 44, height: 44, alignment: .leading)
                     .contentShape(.rect)
             }
             .accessibilityLabel(copied ? "Copied" : "Copy")
@@ -280,7 +290,6 @@ private struct AssistantReply: View {
         .font(.system(size: 14, weight: .medium))
         .foregroundStyle(Palette.textTertiary)
         .buttonStyle(.pressable)
-        .padding(.leading, -13) // align the first glyph with the text, keep the 44 pt target
         .frame(height: 44)
         .opacity(message.isActive ? 0 : 1)
         .allowsHitTesting(!message.isActive)
@@ -369,12 +378,11 @@ private struct ThinkingRow: View {
 
 // MARK: - Composer
 
-/// A Liquid Glass input bar: grows with the text up to five lines; send and stop
-/// share one spot; topic suggestions ride above it until they're used.
+/// The input: a calm rounded field on Nora's surface, growing to five lines,
+/// with one round button that sends (or stops a reply).
 struct ChatComposer: View {
     @Binding var draft: String
     var focused: FocusState<Bool>.Binding
-    let suggestions: [String]
     let isStreaming: Bool
     var onSend: (String) -> Void
     var onStop: () -> Void
@@ -382,63 +390,78 @@ struct ChatComposer: View {
     private var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !suggestions.isEmpty, draft.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(suggestions, id: \.self) { s in
-                            Button { onSend(s) } label: {
-                                Text(s)
-                                    .font(NoraFont.label)
-                                    .foregroundStyle(Palette.textPrimary)
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 36)
-                                    .background(Palette.surfaceRaised, in: .capsule)
-                                    .frame(minHeight: 44)
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.pressable)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-                .scrollIndicators(.hidden)
-                .scrollClipDisabled()
-                .transition(.opacity)
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Ask anything", text: $draft, axis: .vertical)
+                .font(NoraFont.body)
+                .foregroundStyle(Palette.textPrimary)
+                .tint(Palette.textPrimary)
+                .lineLimit(1...5)
+                .focused(focused)
+                .padding(.vertical, 14)
+                .onSubmit { if canSend { onSend(draft) } }
+
+            Button {
+                if isStreaming { onStop() } else if canSend { onSend(draft) }
+            } label: {
+                let active = isStreaming || canSend
+                Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(active ? Palette.canvas : Palette.textTertiary)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(active ? Palette.textPrimary : Palette.surfaceRaised))
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
             }
+            .buttonStyle(.pressable)
+            .disabled(!isStreaming && !canSend)
+            .accessibilityLabel(isStreaming ? "Stop" : "Send")
+            .padding(.bottom, 3)
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 4)
+        .background(Palette.surface, in: .rect(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Palette.hairline))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(Palette.canvas)
+        .animation(Motion.quick, value: isStreaming)
+        .animation(Motion.quick, value: canSend)
+    }
+}
 
-            HStack(alignment: .bottom, spacing: 4) {
-                TextField("Ask about your data", text: $draft, axis: .vertical)
-                    .font(NoraFont.body)
-                    .lineLimit(1...5)
-                    .focused(focused)
-                    .padding(.leading, 18)
-                    .padding(.vertical, 12)
-                    .onSubmit { if canSend { onSend(draft) } }
+/// Questions worth asking, as quiet rows in the conversation (like the Ask Nora
+/// dropdown): under the headline on a new chat, and under each finished answer.
+struct ChatSuggestions: View {
+    let questions: [String]
+    var onPick: (String) -> Void
 
-                Button {
-                    if isStreaming { onStop() } else if canSend { onSend(draft) }
-                } label: {
-                    Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(Palette.canvas)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(isStreaming || canSend ? Palette.textPrimary : Palette.textTertiary))
-                        .frame(width: 44, height: 44)
-                        .contentShape(.circle)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(questions, id: \.self) { q in
+                Button { onPick(q) } label: {
+                    HStack(spacing: 12) {
+                        Text(q)
+                            .font(NoraFont.body)
+                            .foregroundStyle(Palette.textSecondary)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 8)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Palette.textTertiary)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.pressable)
-                .disabled(!isStreaming && !canSend)
-                .accessibilityLabel(isStreaming ? "Stop" : "Send")
+                if q != questions.last {
+                    Rectangle().fill(Palette.hairline).frame(height: 1)
+                }
             }
-            .padding(2)
-            .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
-            .padding(.horizontal, 12)
         }
-        .padding(.bottom, 8)
-        .animation(Motion.standard, value: suggestions)
-        .animation(Motion.quick, value: isStreaming)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity)
     }
 }
 
