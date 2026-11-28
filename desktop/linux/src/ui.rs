@@ -971,9 +971,16 @@ impl Nora {
                     ui.selectable_value(&mut self.live_chart_range, range, range.title());
                 }
             });
-            let axis =
-                self.live_chart_range
-                    .recent_axis(unix_ms() as f64 / 1000.0, "Now".into(), 40.0);
+            let (end, label) =
+                if let Some(last) = last.filter(|reading| !fresh && reading.unix_ms > 0) {
+                    (
+                        last.unix_ms as f64 / 1000.0,
+                        health::clock(last.unix_ms as u64).unwrap_or_else(|| "Last reading".into()),
+                    )
+                } else {
+                    (unix_ms() as f64 / 1000.0, "Now".into())
+                };
+            let axis = self.live_chart_range.recent_axis(end, label, 40.0);
             let readings = snapshot.history.iter().collect::<Vec<_>>();
             let samples =
                 health::recent_trace(&readings, axis.bounds, 5, |reading| Some(reading.bpm));
