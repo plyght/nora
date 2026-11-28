@@ -68,17 +68,17 @@ struct LiveView: View {
                     .foregroundStyle(Palette.textPrimary)
                     .liveMetricAnimation(reading)
                 Text("BPM").sectionLabel()
-                if let date = live.lastReadingAt {
-                    LiveReadingAge(date: date, isLive: model.isShowingLiveHeartRate)
-                        .font(NoraFont.caption)
-                        .foregroundStyle(Palette.textSecondary)
-                        .padding(.top, 6)
+                // One caption at most: the zone while live, the reading's age otherwise.
+                Group {
+                    if model.isShowingLiveHeartRate {
+                        Text(zoneName(bpm, resting: resting))
+                    } else if let date = live.lastReadingAt {
+                        LiveReadingAge(date: date, isLive: false)
+                    }
                 }
-                if model.isShowingLiveHeartRate {
-                    Text(zoneName(bpm, resting: resting))
-                        .font(NoraFont.caption)
-                        .foregroundStyle(Palette.textSecondary)
-                }
+                .font(NoraFont.caption)
+                .foregroundStyle(Palette.textSecondary)
+                .padding(.top, 6)
             }
         }
         .frame(width: 260, height: 260)

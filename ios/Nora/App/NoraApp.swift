@@ -90,32 +90,35 @@ struct MainTabs: View {
     @State private var tab: AppTab = Self.initialTab
     @State private var showLive = false
     @State private var showRing = false
-    @State private var isTabBarInline = false
 
-    private var inlineTabBarClearance: CGFloat { isTabBarInline ? 48 : 0 }
+    /// Breathing room below the last card so it scrolls fully clear of the tab bar
+    /// and the live accessory. Fixed, so nothing shifts while scrolling.
+    private static let scrollClearance: CGFloat = 24
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Today", systemImage: "sun.horizon", value: AppTab.today) {
                 TodayView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
             }
             Tab("Sleep", systemImage: "moon.zzz", value: AppTab.sleep) {
                 SleepView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
             }
             Tab("Activity", systemImage: "flame", value: AppTab.activity) {
                 ActivityView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
             }
             Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.trends) {
                 TrendsView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        // The tab bar stays put: minimising it on scroll moved the live accessory
+        // inline and changed the bottom inset mid-scroll, which made pages jump.
+        .tabBarMinimizeBehavior(.never)
         .tabViewBottomAccessory {
-            LiveAccessory(onPlacementChange: { isTabBarInline = $0 }) { showLive = true }
+            LiveAccessory { showLive = true }
         }
         .fullScreenCover(isPresented: $showLive) {
             LiveView()
