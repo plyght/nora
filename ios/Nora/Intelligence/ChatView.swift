@@ -32,7 +32,9 @@ struct ChatView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Palette.canvas)
+            // Under the keyboard too, so its rounded corners sit on Nora's canvas
+            // rather than black.
+            .background(Palette.canvas.ignoresSafeArea())
             .navigationTitle("Ask Nora")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -75,13 +77,17 @@ struct ChatView: View {
             }
             .padding(.top, 12)
             .padding(.bottom, 8)
+            // Exactly the screen's width less the margins, centred: the column can
+            // never be wider than the scroll view, so it can never shift sideways.
+            .containerRelativeFrame(.horizontal) { width, _ in width - 2 * Layout.textInset }
+            .frame(maxWidth: .infinity)
             .scrollTargetLayout()
         }
-        // Pin the column to the screen and inset it there, so nothing in a reply
-        // can widen it and push the text off the leading edge.
-        .contentMargins(.horizontal, Layout.textInset, for: .scrollContent)
-        // Bottom-leading: open at the latest message, never shifted sideways.
-        .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        // A conversation opens at its latest message; a new chat stays at the top,
+        // so the keyboard rising never pushes the headline out of view.
+        .defaultScrollAnchor(chat.messages.isEmpty ? .top : .bottom, for: .initialOffset)
+        .defaultScrollAnchor(chat.messages.isEmpty ? .top : .bottom, for: .sizeChanges)
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: Bool.self) { geo in
