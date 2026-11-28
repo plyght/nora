@@ -18,6 +18,7 @@ struct NoraApp: App {
                 .ringFinish(model.finish)
                 .task { await model.load() }
         }
+        .onChange(of: model.finish) { _, finish in AppIconMatcher.apply(finish) }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
