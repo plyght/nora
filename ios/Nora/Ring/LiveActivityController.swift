@@ -1,4 +1,4 @@
-import ActivityKit
+@preconcurrency import ActivityKit
 import Foundation
 
 /// Mirrors the live feed onto a Live Activity (Lock Screen + Dynamic Island).
