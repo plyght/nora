@@ -127,7 +127,9 @@ final class AccessoryManager {
             ready = false
             isRegistered = false
             session = ASAccessorySession()
-            finishRegistration(.failure(event.error ?? RingLinkError.bluetoothUnavailable("unavailable during accessory setup")))
+            if pending != nil {
+                finishRegistration(.failure(event.error ?? RingLinkError.bluetoothUnavailable("unavailable during accessory setup")))
+            }
         case .accessoryAdded, .accessoryChanged:
             if let accessory = event.accessory, accessory.state == .authorized,
                let id = accessory.bluetoothIdentifier {

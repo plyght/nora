@@ -62,10 +62,6 @@
 	<array>
 		<string>Bluetooth</string>
 	</array>
-	<key>NSAccessorySetupBluetoothCompanyIdentifiers</key>
-	<array>
-		<string>02B2</string>
-	</array>
 	<key>NSAccessorySetupBluetoothNames</key>
 	<array>
 		<string>Oura</string>
