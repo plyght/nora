@@ -16,6 +16,7 @@ struct FindNearbyView: View {
     @State private var poll: Task<Void, Never>?
     @State private var tick = 0
     @State private var arrived = false
+    @State private var shownAngle: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var level: Double { finder.proximity.level }
@@ -85,8 +86,15 @@ struct FindNearbyView: View {
             Image(systemName: "arrow.up")
                 .font(.system(size: 150, weight: .bold))
                 .foregroundStyle(Palette.textPrimary.opacity(finder.hasBearing ? 1 : 0.55))
-                .rotationEffect(.degrees(angle))
-                .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.85), value: angle)
+                .rotationEffect(.degrees(shownAngle))
+                .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.8), value: shownAngle)
+                .onAppear { shownAngle = angle }
+                .onChange(of: angle) { _, new in
+                    // Turn the short way round: 350 -> 10 is +20, not -340.
+                    var d = (new - shownAngle).truncatingRemainder(dividingBy: 360)
+                    if d > 180 { d -= 360 } else if d < -180 { d += 360 }
+                    shownAngle += d
+                }
                 .accessibilityLabel("Direction \(Int(angle)) degrees")
         } else {
             TimelineView(.animation(paused: reduceMotion)) { ctx in
@@ -158,7 +166,10 @@ final class DirectionFinder: NSObject, CLLocationManagerDelegate {
     /// Strongest-signal bearing relative to where the phone points, degrees.
     var relativeBearing: Double? {
         guard let heading else { return trendBearing }
-        guard let best = bestBearing else { return trendBearing }
+        // A world direction as soon as there is one: the sharp estimate once enough
+        // headings are sampled, until then where the signal has peaked so far. The
+        // arrow then turns against the compass like a needle as you move.
+        guard let best = bestBearing ?? peak?.heading else { return trendBearing }
         var d = best - heading
         while d > 180 { d -= 360 }
         while d < -180 { d += 360 }
@@ -174,11 +185,18 @@ final class DirectionFinder: NSObject, CLLocationManagerDelegate {
     /// 36 × 10° buckets of smoothed RSSI.
     private var buckets = [Double?](repeating: nil, count: 36)
     private var bestBearing: Double?
+    /// The heading at which the (smoothed) signal was strongest, fading slowly so
+    /// a better reading found later can take over.
+    private var peak: (heading: Double, rssi: Double, at: Date)?
+    private var smoothed: Double?
 
     func start() {
         manager.delegate = self
-        manager.headingFilter = 2
-        manager.startUpdatingHeading()
+        manager.headingFilter = 1
+        manager.headingOrientation = .portrait
+        // True north needs location; magnetic heading works without it.
+        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+        if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
     }
 
     func stop() { manager.stopUpdatingHeading() }
@@ -199,6 +217,13 @@ final class DirectionFinder: NSObject, CLLocationManagerDelegate {
         recent.append((.now, rssi))
         recent.removeAll { Date.now.timeIntervalSince($0.0) > 5 }
         guard let heading, rssi < 0, rssi > -110 else { return }
+        let s = smoothed.map { $0 * 0.7 + rssi * 0.3 } ?? rssi
+        smoothed = s
+        // An older peak counts for 0.5 dB less per second, so the arrow follows you.
+        let fadedPeak = peak.map { $0.rssi - Date.now.timeIntervalSince($0.at) * 0.5 }
+        if recent.count >= 3, fadedPeak.map({ s >= $0 }) ?? true {
+            peak = (heading, s, .now)
+        }
         let i = Int((heading / 10).rounded()) % 36
         buckets[i] = buckets[i].map { $0 * 0.6 + rssi * 0.4 } ?? rssi
         estimate()
@@ -220,6 +245,8 @@ final class DirectionFinder: NSObject, CLLocationManagerDelegate {
         let y = top.reduce(0.0) { $0 + sin(Double($1.0) * 10 * .pi / 180) }
         bestBearing = (atan2(y, x) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
     }
+
+    nonisolated func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool { true }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         let h = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
