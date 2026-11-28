@@ -176,7 +176,7 @@ impl Nora {
                                     .pb(px(16.0))
                                     .text_size(px(17.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_tertiary)
+                                    .text_color(t.text_secondary)
                                     .child("bpm"),
                             ),
                     ),

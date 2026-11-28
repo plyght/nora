@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const UI_FONT: &str = "Inter";
 pub const SERIF_FONT: &str = "Newsreader";
+pub const MONO_FONT: &str = "JetBrains Mono";
 
 /// Fonts bundled with the app (OFL; licences next to the files in `assets/fonts`).
 pub fn load_fonts(cx: &mut App) {
@@ -17,6 +18,7 @@ pub fn load_fonts(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/Newsreader-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf")),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("Nora: could not load bundled fonts: {error}");
@@ -194,5 +196,5 @@ pub mod text {
     pub const TITLE: Pixels = px(15.0);
     pub const BODY: Pixels = px(14.0);
     pub const LABEL: Pixels = px(13.0);
-    pub const CAPTION: Pixels = px(12.0);
+    pub const CAPTION: Pixels = px(13.0);
 }

@@ -4,8 +4,8 @@
 //! use the same font and colours as everything else.
 
 use gpui::{
-    Bounds, Corners, Div, Hsla, ParentElement, PathBuilder, PathStyle, Pixels, Point, SharedString,
-    StrokeOptions, Styled, Window, canvas, div, fill, point, px, relative, size,
+    Bounds, Corners, Div, FontWeight, Hsla, ParentElement, PathBuilder, PathStyle, Pixels, Point,
+    SharedString, StrokeOptions, Styled, Window, canvas, div, fill, point, px, relative, size,
 };
 use lyon::tessellation::{LineCap, LineJoin};
 
@@ -125,9 +125,10 @@ fn format_tick(value: f64, decimals: usize) -> String {
 fn axis_text(t: &Theme, value: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
         .line_height(px(16.0))
         .font_features(tabular())
-        .text_color(t.text_tertiary)
+        .text_color(t.text_secondary)
         .child(value.into())
 }
 
@@ -536,7 +537,7 @@ pub fn hypnogram(
     x_labels: Vec<(f64, String)>,
 ) -> Div {
     const LANE: f32 = 30.0;
-    const GUTTER: f32 = 52.0;
+    const GUTTER: f32 = 62.0;
     let lanes = [
         ("Awake", t.stage_awake),
         ("REM", t.stage_rem),

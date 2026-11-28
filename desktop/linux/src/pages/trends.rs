@@ -198,7 +198,7 @@ impl Nora {
                                 div()
                                     .text_size(text::LABEL)
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.text_tertiary)
+                                    .text_color(t.text_secondary)
                                     .child(if self.trend_days == 14 {
                                         "The last two weeks"
                                     } else {
@@ -265,7 +265,7 @@ impl Nora {
                         div()
                             .text_size(text::LABEL)
                             .font_features(tabular())
-                            .text_color(if active { t.text } else { t.text_tertiary })
+                            .text_color(if active { t.text } else { t.text_secondary })
                             .child(latest),
                     )
                     .on_click(self.click(cx, move |this, _, cx| {
@@ -300,7 +300,7 @@ impl Nora {
                     .items_center()
                     .justify_center()
                     .text_size(text::LABEL)
-                    .text_color(t.text_tertiary)
+                    .text_color(t.text_secondary)
                     .child("No readings in this period"),
             )
         } else {
@@ -372,7 +372,7 @@ impl Nora {
                 .child(
                     div()
                         .text_size(text::CAPTION)
-                        .text_color(t.text_tertiary)
+                        .text_color(t.text_secondary)
                         .child(if baseline.is_some() {
                             "Dashed line: your baseline."
                         } else if trend.bars() && trend != Trend::Readiness {
