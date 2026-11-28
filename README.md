@@ -2,11 +2,41 @@
 
 A local-first client for smart rings on iPhone, macOS, and Linux. Connect the ring over Bluetooth, or share its readings privately from an iPhone to your desktop apps.
 
-- **Live tracking.** Beat-by-beat heart rate, rolling HRV and a live stress index stream straight from the ring. It shows in the tab bar's accessory slot, and as a full-screen view.
-- **Today, Sleep, Activity, Trends.** Readiness, sleep and activity scores whose contributors you can see, a timeline of the whole day, sleep stages, overnight signals, and trends measured against your own baselines.
-- **Ring battery.** A seven-day chart shows synced battery readings and highlights periods when the level rises. Recent, consistent readings can give an estimate to full or empty.
-- **Your ring, rendered.** A real-time 3D ring built from each model's published dimensions and your ring size, with physically based materials for each finish (titanium, DLC black, PVD gold and rose gold, ceramic). The whole app takes its accent colour and atmosphere from the finish you pick.
-- **Native iOS 26.** SwiftUI and Liquid Glass chrome, with support for Dynamic Type, Reduce Motion and light/dark mode.
+<p align="center">
+  <img src="docs/screenshots/hero.png" alt="Nora on iPhone: Today, Sleep, Activity, Live and Settings" width="100%">
+</p>
+
+- **Today, Sleep, Activity, Trends.** Readiness, sleep and activity scores whose contributors you can see, a day written up in a sentence, a timeline of the whole day, sleep stages, overnight signals, and trends measured against your own baselines. Every chart scrubs: drag across it to read any moment.
+- **Vitals, opened up.** Tap resting heart rate, HRV, temperature, blood oxygen or breathing for a bigger chart over 7, 30 or 90 days, a short read of what the trend is doing, and what the number means.
+- **Live tracking.** Beat-by-beat heart rate, rolling HRV and a live stress index stream straight from the ring, in the header and as a full-screen view.
+- **Ask Nora.** Optional: sign in with ChatGPT and ask about your own data in plain language. Answers stream in and nothing is sent until you ask.
+- **Your ring, rendered.** A real-time 3D ring built from each model's published dimensions and your ring size, with physically based materials for each finish (titanium, DLC black, PVD gold and rose gold, ceramic). The app icon and accent follow the finish you pick.
+- **Goals and units.** Active-calorie and step goals; Calories, kcal or kJ; °C or °F; km or miles.
+- **Ring battery and Find my ring.** A seven-day battery chart with charging stretches, the last place the ring was seen, and a signal-strength finder for when it's nearby.
+- **Native iOS 26.** SwiftUI and Liquid Glass, with Dynamic Type, Reduce Motion and light and dark mode.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/today.png" width="200"><br><sub>Today</sub></td>
+    <td align="center"><img src="docs/screenshots/sleep.png" width="200"><br><sub>Sleep</sub></td>
+    <td align="center"><img src="docs/screenshots/activity.png" width="200"><br><sub>Activity</sub></td>
+    <td align="center"><img src="docs/screenshots/trends.png" width="200"><br><sub>Trends</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/live.png" width="200"><br><sub>Live</sub></td>
+    <td align="center"><img src="docs/screenshots/chat.png" width="200"><br><sub>Ask Nora</sub></td>
+    <td align="center"><img src="docs/screenshots/ring.png" width="200"><br><sub>Your ring</sub></td>
+    <td align="center"><img src="docs/screenshots/onboarding.png" width="200"><br><sub>Pairing</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/light.png" alt="Nora in light mode" width="100%">
+</p>
+
+## Install
+
+Download `Nora.ipa` from the [latest release](https://github.com/plyght/nora/releases/latest) and sideload it, or add the SideStore / AltStore source `https://github.com/plyght/nora/releases/latest/download/source.json` to get updates in one tap.
 
 ## Architecture
 
@@ -21,7 +51,7 @@ ios/
 desktop/
   macos/               Native SwiftUI and Core Bluetooth app
   core/                Desktop Bluetooth, ring sessions, and storage
-  linux/               Lightweight egui app for Linux
+  linux/               Linux app on zui (GPUI)
   relay/               Private relay for live readings and history
 scripts/
   build-core.sh       Rust → NoraCoreFFI.xcframework + Swift bindings
@@ -58,11 +88,11 @@ Bonjour only suggests a relay. The iPhone shares nothing until the relay proves 
 
 The relay listens on loopback and accepts automatic setup only for its configured Tailscale user. Keep the HTTPS proxy tailnet-only. The relay holds the latest live sample in memory and the latest history snapshot on disk. Desktop clients keep their previous readings when the iPhone goes offline. iOS can wake Nora for eligible ring events, so a locked or suspended phone can publish when it receives data. Continuous delivery after swiping Nora away depends on Bluetooth state restoration and on the ring sending an eligible event.
 
-Launch arguments for demos and screenshots: `-NoraDemo YES`, `-NoraTab sleep|activity|trends`, `-NoraLive YES`, `-NoraRing YES`, `-NoraFinish gold`, `-NoraOnboarding YES`.
+Launch arguments for demos and screenshots: `-NoraDemo YES`, `-NoraTab sleep|activity|trends`, `-NoraLive YES`, `-NoraRing YES`, `-NoraFinish gold`, `-NoraOnboarding YES`, and `-NoraFilm YES` for a scripted one-take tour of the app (see `docs/film/BRIEF.md`).
 
 ## CI
 
-`.github/workflows/ios.yml` runs the Rust tests, builds and tests the app in the simulator, captures every screen in dark and light mode (the **screenshots** artifact), and builds an **unsigned IPA** (the **Nora-unsigned-ipa** artifact) for re-signing and sideloading.
+`.github/workflows/ios.yml` runs the Rust tests, builds and tests the app in the simulator, captures every screen in dark and light mode (the **screenshots** artifact; `tools/readme/compose.py` turns them into the images above), and builds an **unsigned IPA** (the **Nora-unsigned-ipa** artifact) for re-signing and sideloading.
 
 ## Pairing
 

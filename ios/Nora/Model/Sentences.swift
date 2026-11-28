@@ -17,7 +17,9 @@ nonisolated enum Sentences {
             parts.append("You were in bed for {sleep} **\(Format.duration(night.timeInBed))**.")
         }
         if let readiness = day.readiness.value {
-            parts.append(advice(readiness, day: day))
+            // Never "push" in the same breath as a dip in HRV.
+            let hrvDown = day.night?.averageHRV.flatMap { hrv in baselines.map { hrv / max($0.hrv, 1) <= 0.92 } } ?? false
+            parts.append(advice(hrvDown ? min(readiness, 84) : readiness, day: day))
         }
         return parts.joined(separator: " ")
     }

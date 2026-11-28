@@ -228,6 +228,22 @@ struct SentenceTests {
     }
 }
 
+@Suite struct SentenceAdviceTests {
+    @Test func noPushWhenHRVIsDown() {
+        let start = Date(timeIntervalSince1970: 1_795_830_000)
+        let night = SleepNight(id: "2026-11-28", start: start, end: start.addingTimeInterval(8 * 3600),
+                               segments: [StageSegment(stage: .light, start: start, end: start.addingTimeInterval(7 * 3600))],
+                               heartRate: [], hrv: [], restingHR: nil, averageHRV: 30, temperatureDelta: nil,
+                               respiratoryRate: nil, spo2: nil, coreScore: nil, stagingComplete: true, stagingSource: nil)
+        var d = DayRecord(id: "2026-11-28", date: start, night: night, activity: nil, heartRate: [], stress: [])
+        d.readiness = Score(value: 90, contributors: [])
+        let text = Sentences.today(d, baselines: Baselines(restingHR: 55, hrv: 50, respiratoryRate: 14, sleepHours: 7.5))
+        #expect(!text.contains("push"))
+        #expect(!text.contains("primed"))
+        #expect(!text.contains("Plenty in the tank"))
+    }
+}
+
 @Suite struct VitalTests {
     @Test func insightReadsTheDemoWeek() throws {
         let snapshot = try #require(DemoData.snapshot())
