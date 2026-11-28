@@ -137,8 +137,8 @@ struct SleepView: View {
                     MetricTile(metric: .heart, label: night.heartRateIsInBedPulse ? "Lowest HR in bed" : "Lowest HR",
                                value: Format.number(night.lowestHR), unit: "bpm",
                                series: night.heartRateIsInBedPulse ? [] : snapshot.trend(\.restingHR))
-                    MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(night.temperatureDelta),
-                               unit: "°C", series: snapshot.trend(\.temperatureDelta))
+                    MetricTile(metric: .temperature, label: "Temperature", value: Format.temperatureDelta(night.temperatureDelta),
+                               unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta))
                 }
             }
         }

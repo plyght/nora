@@ -52,10 +52,9 @@ struct ActivityView: View {
 
 
             HStack(spacing: 28) {
-                stat("Active", "\(Int(a.activeKcal)) kcal")
+                stat("Active", Format.energy(a.activeKcal))
                 stat("Goal", "\(Int((a.goalProgress * 100).rounded()))%")
-                stat("Distance", (Measurement(value: a.distanceMeters, unit: UnitLength.meters))
-                        .formatted(.measurement(width: .abbreviated, usage: .road)))
+                stat("Distance", Format.distance(a.distanceMeters))
             }
         }
     }
@@ -233,7 +232,7 @@ struct WorkoutRow: View {
                         Text("\(Int(hr)) bpm").font(NoraFont.callout.monospacedDigit()).foregroundStyle(Palette.textPrimary)
                     }
                     if let kcal = workout.kcal {
-                        Text("\(Int(kcal)) kcal").font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textSecondary)
+                        Text(Format.energy(kcal)).font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textSecondary)
                     }
                 }
             }
@@ -260,6 +259,9 @@ struct StepsChart: View {
                     .foregroundStyle(bright ? Palette.activity : Palette.activity.opacity(0.35))
                     .clipShape(.rect(cornerRadius: 3))
             }
+            RuleMark(y: .value("goal", Preferences.stepGoal))
+                .foregroundStyle(Palette.textTertiary)
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
             if let d = scrubbed {
                 ScrubMarks(reading: TimedValue(date: d.date, value: Double(d.activity?.steps ?? 0)),
                            tint: Palette.activity, unit: .day, dot: false) {

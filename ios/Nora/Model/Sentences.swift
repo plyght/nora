@@ -94,7 +94,8 @@ nonisolated enum Sentences {
     static func activity(_ activity: ActivityDay, day: DayRecord, now: Date = .now,
                          calendar: Calendar = .current) -> String {
         let steps = "{steps} **\(activity.steps.formatted()) steps**"
-        let kcal = "{activity} **\(Int(activity.activeKcal.rounded())) active calories**"
+        let energy = Preferences.energy
+        let kcal = "{activity} **\(Int(energy.value(fromKcal: activity.activeKcal).rounded()).formatted()) active \(energy.phrase)**"
         let today = calendar.isDate(day.date, inSameDayAs: now)
         var s = pick(["\(steps) and \(kcal)",
                       "You've moved \(steps), burning \(kcal)",

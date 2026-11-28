@@ -155,7 +155,7 @@ nonisolated enum SummaryAdapter {
         let steps = Int(num(j["steps"]) ?? 0)
         let active = num(j["active_kcal"]) ?? 0
         return ActivityDay(steps: steps, activeKcal: active, totalKcal: num(j["total_kcal"]) ?? active,
-                           distanceMeters: num(j["distance_m"]) ?? 0, goalKcal: 500,
+                           distanceMeters: num(j["distance_m"]) ?? 0, goalKcal: Preferences.activeCalorieGoal,
                            intensity: intensity, workouts: workouts)
     }
 

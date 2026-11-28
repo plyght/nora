@@ -149,7 +149,7 @@ nonisolated enum DemoData {
                     averageHR: Double(rng.int(128...152)), kcal: Double(rng.int(280...420)))
         ] : []
         return ActivityDay(steps: steps, activeKcal: active.rounded(), totalKcal: (active + 1750).rounded(),
-                           distanceMeters: Double(steps) * 0.76, goalKcal: 550,
+                           distanceMeters: Double(steps) * 0.76, goalKcal: Preferences.activeCalorieGoal,
                            intensity: intensity, workouts: workouts)
     }
 }

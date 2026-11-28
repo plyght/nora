@@ -15,7 +15,7 @@ struct NativeSegmentSelector<Option: Hashable, Label: View>: UIViewRepresentable
     @Environment(\.colorScheme) private var colorScheme
 
     func makeUIView(context: Context) -> UISegmentedControl {
-        let control = UISegmentedControl(items: images())
+        let control = TracklessSegmentedControl(items: images())
         control.selectedSegmentIndex = options.firstIndex(of: selection) ?? 0
         control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
         // No track, no dividers: just the items and the system's glass lens.
@@ -65,4 +65,43 @@ struct NativeSegmentSelector<Option: Hashable, Label: View>: UIViewRepresentable
             parent.selection = parent.options[i]
         }
     }
+}
+
+/// A segmented control with its track (the rounded shell behind the segments)
+/// hidden, leaving only the items and the selection lens. The track is one of the
+/// control's private subviews, so it is found by name each time the control lays
+/// out; the segments and the lens are left alone.
+final class TracklessSegmentedControl: UISegmentedControl {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        hideTrack(in: self, depth: 0)
+    }
+
+    private func hideTrack(in view: UIView, depth: Int) {
+        for sub in view.subviews {
+            let name = String(describing: type(of: sub))
+            let isLens = name.localizedCaseInsensitiveContains("indicator")
+                || name.localizedCaseInsensitiveContains("selection")
+                || name.localizedCaseInsensitiveContains("lens")
+            let isSegment = name.hasPrefix("UISegment") && !name.contains("Background")
+            if !isLens, !isSegment,
+               name.localizedCaseInsensitiveContains("background") || name.localizedCaseInsensitiveContains("track") {
+                sub.alpha = 0
+            }
+            // The legacy track is a bare image view directly under the control.
+            if depth == 0, sub is UIImageView, sub === view.subviews.first { sub.alpha = 0 }
+            if depth < 2, !isLens, !isSegment { hideTrack(in: sub, depth: depth + 1) }
+        }
+        #if DEBUG
+        if depth == 0, !loggedTree { loggedTree = true; print("Segmented control tree:\n" + tree(self, 0)) }
+        #endif
+    }
+
+    #if DEBUG
+    private var loggedTree = false
+    private func tree(_ v: UIView, _ d: Int) -> String {
+        ([String(repeating: "  ", count: d) + String(describing: type(of: v)) + " \(v.frame)"]
+            + (d < 4 ? v.subviews.map { tree($0, d + 1) } : [])).joined(separator: "\n")
+    }
+    #endif
 }

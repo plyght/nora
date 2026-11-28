@@ -87,7 +87,7 @@ nonisolated enum Scoring {
     static func activity(_ a: ActivityDay?, previous: ActivityDay?) -> Score {
         guard let a else { return .empty }
         let contributors = [
-            Contributor(title: "Daily goal", value: "\(Int(a.activeKcal)) / \(Int(a.goalKcal)) kcal",
+            Contributor(title: "Daily goal", value: "\(Int(Preferences.energy.value(fromKcal: a.activeKcal).rounded()).formatted()) / \(Format.energy(a.goalKcal))",
                         fraction: ramp(a.goalProgress, from: 0.2, to: 1.0)),
             Contributor(title: "Steps", value: a.steps.formatted(),
                         fraction: ramp(Double(a.steps), from: 2000, to: 9000)),

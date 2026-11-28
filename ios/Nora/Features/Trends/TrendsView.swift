@@ -35,12 +35,13 @@ struct TrendsView: View {
                                   value: \.restingHR, baseline: b?.restingHR, higherIsBetter: false).staggered(2)
                         TrendCard(metric: .sleep, title: "Total sleep", unit: "h", days: days,
                                   value: \.sleepHours, baseline: b?.sleepHours, digits: 1).staggered(3)
-                        TrendCard(metric: .temperature, title: "Temperature", unit: "°C", days: days,
-                                  value: \.temperatureDelta, baseline: 0, digits: 1, signed: true).staggered(4)
+                        TrendCard(metric: .temperature, title: "Temperature", unit: Preferences.temperature.symbol, days: days,
+                                  value: \.temperatureDelta, baseline: 0, digits: 1, signed: true,
+                                  scale: Preferences.temperature.delta(fromCelsius: 1)).staggered(4)
                         TrendCard(metric: .stress, title: "Daytime stress", unit: nil, days: days,
                                   value: \.averageStress, baseline: nil, higherIsBetter: false).staggered(5)
                         TrendCard(metric: .activity, title: "Steps", unit: nil, days: days,
-                                  value: \.steps, baseline: nil, bars: true,
+                                  value: \.steps, baseline: Double(Preferences.stepGoal), baselineName: "Goal", bars: true,
                                   footnote: "Estimated from ring motion").staggered(6)
                     }
                 }
@@ -60,16 +61,19 @@ struct TrendCard: View {
     let days: [DayRecord]
     let value: KeyPath<DayRecord, Double?>
     let baseline: Double?
+    var baselineName = "Baseline"
     var higherIsBetter = true
     var digits = 0
     var signed = false
     var bars = false
+    /// Display conversion (°C to °F differences).
+    var scale: Double = 1
     var footnote: String?
 
     @State private var selected: Date?
 
     private var points: [TimedValue] {
-        days.compactMap { d in d[keyPath: value].map { TimedValue(date: d.date, value: $0) } }
+        days.compactMap { d in d[keyPath: value].map { TimedValue(date: d.date, value: $0 * scale) } }
     }
 
     /// The reading under the finger, snapped to its day.
@@ -89,7 +93,7 @@ struct TrendCard: View {
                     }
                     Spacer()
                     if let baseline {
-                        Text("Baseline \(fmt(baseline))\(unit.map { " \($0)" } ?? "")")
+                        Text("\(baselineName) \(fmt(baseline))\(unit.map { " \($0)" } ?? "")")
                             .font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textTertiary)
                     }
                 }

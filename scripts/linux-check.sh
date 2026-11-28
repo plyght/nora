@@ -22,7 +22,7 @@ done < <(find "$APP" "$ROOT/ios/NoraTests" "$ROOT/ios/NoraCoreSupport" -name '*.
 
 echo "==> model layer: typecheck + tests"
 mkdir -p "$WORK/Sources/NoraModel" "$WORK/Tests/NoraModelTests"
-for f in Model/HealthModels.swift Model/Scoring.swift Model/DemoData.swift Model/SummaryAdapter.swift Model/LinkModePolicy.swift Model/Sentences.swift Design/Palette.swift \
+for f in Model/HealthModels.swift Model/Scoring.swift Model/DemoData.swift Model/SummaryAdapter.swift Model/LinkModePolicy.swift Model/Sentences.swift Model/Preferences.swift Design/Palette.swift \
          Intelligence/ChatGPTOAuth.swift Intelligence/IDToken.swift Intelligence/ResponsesProtocol.swift \
          Intelligence/ModelCatalog.swift Intelligence/HealthContext.swift Intelligence/NoraPrompt.swift \
          Intelligence/MarkdownBlocks.swift; do

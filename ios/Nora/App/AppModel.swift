@@ -184,6 +184,14 @@ final class AppModel {
         }
     }
 
+    /// Goals or units changed: rebuild the snapshot so scores, sentences and every
+    /// figure pick them up.
+    func preferencesChanged() {
+        Task {
+            if mode == .ring { await loadFromDatabase() } else { snapshot = DemoData.snapshot() }
+        }
+    }
+
     func refresh() async {
         guard mode == .ring else {
             snapshot = DemoData.snapshot()

@@ -38,6 +38,14 @@ struct RingView: View {
                 }
                 Section("Intelligence") { IntelligenceSettingsRow() }
                     .listRowBackground(Palette.surface)
+                Section {
+                    NavigationLink {
+                        GoalsView()
+                    } label: {
+                        SettingsRow(icon: "target", title: "Goals and units")
+                    }
+                }
+                .listRowBackground(Palette.surface)
                 aboutSection
                 forgetSection
             }
