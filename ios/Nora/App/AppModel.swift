@@ -21,6 +21,7 @@ final class AppModel {
     /// True while the curtain is lifting away (about 1.3 s).
     private(set) var revealing = false
     private var coveredAt = Date.now
+    private var hasRingSnapshot = false
 
     let ring = RingService()
     let accessories = AccessoryManager()
@@ -49,6 +50,7 @@ final class AppModel {
     var hasOnboarded: Bool { mode != nil }
 
     init() {
+        RingTrace.record("Nora startup build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?") iOS=\(ProcessInfo.processInfo.operatingSystemVersionString)")
         let defaults = UserDefaults.standard
         let args = ProcessInfo.processInfo.arguments
         finish = RingFinish(rawValue: defaults.string(forKey: "finish") ?? "") ?? .silver
@@ -66,7 +68,10 @@ final class AppModel {
         live.finish = finish
         connection.locator = locator
         // Last-known data on the very first frame.
-        if mode == .ring { snapshot = SnapshotCache.load() }
+        if mode == .ring, let cached = SnapshotCache.load() {
+            snapshot = cached
+            hasRingSnapshot = !cached.days.isEmpty
+        }
         if mode != nil && (snapshot == nil || args.contains("-NoraHoldCurtain")) { cover() }
     }
 
@@ -117,7 +122,7 @@ final class AppModel {
             await loadFromDatabase()
             // Also covers a background relaunch by CoreBluetooth state restoration,
             // where the scene never becomes active.
-            appBecameActive()
+            ensureRingConnection()
         }
     }
 
@@ -130,28 +135,35 @@ final class AppModel {
         defer { isRefreshing = false }
         if connection.isRunning {
             await connection.syncNow()          // reloads via onSynced
-        } else {
+        } else if accessories.isRegistered {
             do { try await ring.sync() } catch { banner = error.localizedDescription }
             await loadFromDatabase()
         }
     }
 
     private func loadFromDatabase() async {
+        guard mode == .ring else { return }
         let path = RingService.databaseURL.path
         guard FileManager.default.fileExists(atPath: path) else {
-            snapshot = HealthSnapshot(days: [], baselines: .population,
-                                      device: DeviceStatus(name: "Your ring", lastSync: nil))
+            if !hasRingSnapshot {
+                snapshot = HealthSnapshot(days: [], baselines: .population,
+                                          device: DeviceStatus(name: "Your ring", lastSync: nil))
+            }
             return
         }
         let tz = Int64(TimeZone.current.secondsFromGMT() / 3600)
         let device = DeviceStatus(name: "Your ring", lastSync: RingService.lastSync)
         do {
             let fresh = try await Self.buildSnapshot(path: path, tz: tz, device: device)
+            guard mode == .ring, !fresh.days.isEmpty || !hasRingSnapshot else { return }
             snapshot = fresh
-            if !fresh.days.isEmpty { firstDataArrived() }
-            Task.detached(priority: .utility) { SnapshotCache.save(fresh) }
+            if !fresh.days.isEmpty {
+                hasRingSnapshot = true
+                firstDataArrived()
+                Task.detached(priority: .utility) { SnapshotCache.save(fresh) }
+            }
         } catch {
-            banner = error.localizedDescription
+            if mode == .ring { banner = error.localizedDescription }
         }
     }
 
@@ -167,8 +179,8 @@ final class AppModel {
 
     func toggleLive() {
         if mode == .ring {
-            connection.liveEnabled.toggle()
-            if connection.liveEnabled { appBecameActive() }
+            connection.liveEnabled = !live.isActive
+            if connection.liveEnabled { ensureRingConnection() }
         } else if live.isActive {
             live.stop()
         } else {
@@ -180,7 +192,7 @@ final class AppModel {
     func ensureLive() {
         if mode == .ring {
             connection.liveEnabled = true
-            appBecameActive()
+            ensureRingConnection()
         } else if !live.isActive {
             live.startDemo(baseline: snapshot?.baselines ?? .population)
         }
@@ -190,20 +202,37 @@ final class AppModel {
 
     /// Foreground: show cached data instantly, then connect, sync and go live.
     func appBecameActive() {
+        guard mode == .ring else { return }
+        let reusedLink = connection.isConnected
+        ensureRingConnection()
+        let queuedRefresh = connection.requestSyncIfStale()
+        RingTrace.record("Foreground ring reusedLink=\(reusedLink) queuedRefresh=\(queuedRefresh)")
+    }
+
+    func prepareRingAtLaunch() {
+        guard mode == .ring, connection.backgroundMode == .stayLive, RingService.peripheralID != nil else { return }
+        RingTrace.record("App launch preparing restorable ring connection")
+        ensureRingConnection()
+    }
+
+    private func ensureRingConnection() {
         guard mode == .ring, Keychain.loadKey() != nil else { return }
         // Default on: register the ring with AccessorySetupKit (one system sheet, once)
         // so iOS can bring Nora back for the ring even after a swipe-away.
         accessories.onNeedsRegistration = { [weak self] in
             guard let self, !UserDefaults.standard.bool(forKey: "ask.prompted") else { return }
-            UserDefaults.standard.set(true, forKey: "ask.prompted")
             Task {
-                guard (try? await self.accessories.register(knownPeripheral: RingService.peripheralID)) != nil else { return }
+                guard (try? await self.accessories.register(knownPeripheral: RingService.peripheralID,
+                                                             name: "Oura \(self.shape.name)")) != nil else { return }
+                UserDefaults.standard.set(true, forKey: "ask.prompted")
                 // Reconnect under the new registration.
                 self.connection.stop()
-                self.appBecameActive()
+                self.ensureRingConnection()
             }
         }
+        accessories.onActivated = { [weak self] in self?.ensureRingConnection() }
         accessories.activate()
+        guard accessories.isRegistered else { return }
         connection.start(
             feed: live,
             baseline: { [weak self] in self?.snapshot?.baselines ?? .population },
@@ -214,14 +243,17 @@ final class AppModel {
     func appWentBackground() {
         // "Stay live" keeps the link: iOS keeps BLE apps running and wakes Nora for
         // every beat the ring sends, so live data and syncs continue in the background.
-        guard connection.backgroundMode == .saveBattery else { return }
+        guard mode == .ring else { return }
+        let keepLink = connection.backgroundMode == .stayLive
+        RingTrace.record("Background ring keepLink=\(keepLink) connected=\(connection.isConnected)")
+        guard !keepLink else { return }
         connection.stop()
         live.detach()
     }
 
     /// Opportunistic background refresh (BGAppRefreshTask): one quick sync.
     func backgroundSync() async {
-        guard mode == .ring, !connection.isRunning else { return }
+        guard mode == .ring, accessories.isRegistered, !connection.isRunning else { return }
         _ = try? await ring.sync()
         await loadFromDatabase()
     }
@@ -236,10 +268,7 @@ final class AppModel {
     func completeOnboarding(mode: Mode) {
         cover()
         self.mode = mode
-        Task {
-            await load()
-            appBecameActive()
-        }
+        Task { await load() }
     }
 
     func resetApp() {
@@ -249,6 +278,7 @@ final class AppModel {
         SnapshotCache.clear()
         mode = nil
         snapshot = nil
+        hasRingSnapshot = false
         awaitingFirstData = false
         revealing = false
     }

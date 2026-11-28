@@ -213,7 +213,8 @@ struct RingView: View {
                                     .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                                 Button("Register ring") {
                                     Task {
-                                        _ = try? await model.accessories.register(knownPeripheral: RingService.peripheralID)
+                                        _ = try? await model.accessories.register(knownPeripheral: RingService.peripheralID,
+                                                                                   name: "Oura \(model.shape.name)")
                                         model.connection.stop()
                                         model.appBecameActive()
                                     }

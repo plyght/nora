@@ -1,6 +1,46 @@
 import CoreBluetooth
 import Foundation
 import NoraCore
+import OSLog
+
+nonisolated enum RingTrace {
+    #if NORA_RING_TRACE
+    private static let lock = NSLock()
+    #endif
+
+    static func record(_ message: @autoclosure () -> String) {
+        #if NORA_RING_TRACE
+        lock.withLock {
+            guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                return
+            }
+            let file = documents.appendingPathComponent("nora-ring-trace.log")
+            let line = Data("\(Date().timeIntervalSince1970) \(message())\n".utf8)
+            do {
+                try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+                if !FileManager.default.fileExists(atPath: file.path) {
+                    try line.write(to: file, options: .atomic)
+                    return
+                }
+                let handle = try FileHandle(forWritingTo: file)
+                defer { try? handle.close() }
+                if try handle.seekToEnd() + UInt64(line.count) > 64 * 1024 {
+                    try handle.truncate(atOffset: 0)
+                    try handle.seek(toOffset: 0)
+                }
+                try handle.write(contentsOf: line)
+            } catch {
+                Logger(subsystem: "com.plyght.nora", category: "RingTrace").error("Could not write Bluetooth trace")
+            }
+        }
+        #endif
+    }
+
+    static func error(_ error: Error?) -> String {
+        guard let error = error as NSError? else { return "none" }
+        return "\(error.domain):\(error.code)"
+    }
+}
 
 /// GATT layout shared by Oura Gen 3 / Ring 4 / Ring 5 (see core/README).
 /// CBUUID isn't annotated Sendable, but these are immutable constants.
@@ -45,6 +85,8 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         let name: String
     }
 
+    private static let logger = Logger(subsystem: "com.plyght.nora", category: "RingBluetooth")
+
     private let queue = DispatchQueue(label: "nora.ring.ble", qos: .userInitiated)
     private let lock = NSLock()
     private var central: CBCentralManager!
@@ -52,9 +94,12 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private var writeChar: CBCharacteristic?
     private var pendingNotify: Set<CBUUID> = []
     private let preferredID: UUID?
+    private let preferFreshAdvertisement: Bool
+    private var cachedRingFallback: DispatchWorkItem?
     /// The always-on connection opts into CoreBluetooth state restoration, so iOS
     /// relaunches Nora in the background for ring events even if it was terminated.
     private let restorable: Bool
+    private var requestedSystemAutoReconnect = false
     static let restoreID = "com.plyght.nora.central"
 
     private var connectCont: CheckedContinuation<Connected, Error>?
@@ -62,6 +107,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private var rssiConts: [CheckedContinuation<Double?, Never>] = []
     private var frameCont: AsyncStream<Data>.Continuation?
     private var closed = false
+    private var connectStage = "looking for your ring"
 
     /// History bursts arrive as thousands of tiny notifications; coalescing them
     /// keeps the stream (and Rust's channel) from drowning.
@@ -70,8 +116,9 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     let frames: AsyncStream<Data>
 
-    init(preferredID: UUID?, restorable: Bool = false) {
+    init(preferredID: UUID?, restorable: Bool = false, preferFreshAdvertisement: Bool = false) {
         self.preferredID = preferredID
+        self.preferFreshAdvertisement = preferFreshAdvertisement
         self.restorable = restorable
         var cont: AsyncStream<Data>.Continuation!
         frames = AsyncStream(bufferingPolicy: .bufferingNewest(16_384)) { cont = $0 }
@@ -85,31 +132,42 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     /// connect alive while Nora is suspended and relaunches it when the ring comes
     /// back in range (TN3115) — so for a known ring we never give up.
     func connect(timeout: TimeInterval? = 30) async throws -> Connected {
-        try await withThrowingTaskGroup(of: Connected.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { cont in
-                    self.lock.withLock { self.connectCont = cont }
-                    self.queue.async {
-                        var options: [String: Any] = [CBCentralManagerOptionShowPowerAlertKey: true]
-                        if self.restorable { options[CBCentralManagerOptionRestoreIdentifierKey] = Self.restoreID }
-                        self.central = CBCentralManager(delegate: self, queue: self.queue, options: options)
+        try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Connected.self) { group in
+                group.addTask {
+                    try await withCheckedThrowingContinuation { cont in
+                        self.queue.async {
+                            guard !self.closed else {
+                                cont.resume(throwing: CancellationError())
+                                return
+                            }
+                            self.lock.withLock { self.connectCont = cont }
+                            var options: [String: Any] = [CBCentralManagerOptionShowPowerAlertKey: true]
+                            if self.restorable { options[CBCentralManagerOptionRestoreIdentifierKey] = Self.restoreID }
+                            RingTrace.record("BLE central init preferredRing=\(self.preferredID != nil) restoration=\(self.restorable)")
+                            self.central = CBCentralManager(delegate: self, queue: self.queue, options: options)
+                        }
                     }
                 }
-            }
-            if let timeout {
-                group.addTask {
-                    try await Task.sleep(for: .seconds(timeout))
-                    throw RingLinkError.timedOut(self.peripheral == nil ? "looking for your ring" : "connecting")
+                if let timeout {
+                    group.addTask {
+                        try await Task.sleep(for: .seconds(timeout))
+                        let stage = self.lock.withLock { self.connectStage }
+                        RingTrace.record("BLE timeout stage=\(stage)")
+                        Self.logger.notice("Connection timed out while \(stage, privacy: .public)")
+                        throw RingLinkError.timedOut(stage)
+                    }
+                }
+                defer { group.cancelAll() }
+                do {
+                    return try await group.next()!
+                } catch {
+                    queue.async { self.close(error) }
+                    throw error
                 }
             }
-            defer { group.cancelAll() }
-            do {
-                let result = try await group.next()!
-                return result
-            } catch {
-                close(error)
-                throw error
-            }
+        } onCancel: {
+            queue.async { self.close(CancellationError()) }
         }
     }
 
@@ -158,6 +216,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     /// iOS hands back the ring connection it kept alive while Nora was not running.
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        RingTrace.record("BLE restoration callback")
         if let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first {
             peripheral = restored
             restored.delegate = self
@@ -165,22 +224,42 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard !closed else { return }
+        RingTrace.record("BLE manager state=\(central.state) authorization=\(CBCentralManager.authorization.rawValue)")
+        Self.logger.notice("Bluetooth state: \(central.state.rawValue, privacy: .public)")
         switch central.state {
         case .poweredOn:
             if let restored = peripheral {
                 // Restored link: re-discover so notifications are re-subscribed.
-                if restored.state == .connected { restored.discoverServices([RingGATT.service]) }
+                if restored.state == .connected { discoverRingServices(restored) }
                 else { attach(restored) }
                 return
             }
-            if let id = preferredID, let known = central.retrievePeripherals(withIdentifiers: [id]).first {
-                attach(known)
-            } else if let connected = central.retrieveConnectedPeripherals(withServices: [RingGATT.service]).first {
-                attach(connected)
-            } else {
+            if preferFreshAdvertisement {
+                guard cachedRingFallback == nil else { return }
+                lock.withLock { connectStage = "looking for your ring" }
+                RingTrace.record("BLE scanning for a fresh advertisement from the approved ring")
+                central.scanForPeripherals(withServices: nil)
+                let fallback = DispatchWorkItem { [weak self] in
+                    guard let self, !self.closed, self.peripheral == nil, self.central.state == .poweredOn else { return }
+                    self.cachedRingFallback = nil
+                    _ = self.connectToKnownRing()
+                }
+                cachedRingFallback = fallback
+                queue.asyncAfter(deadline: .now() + 17, execute: fallback)
+            } else if !connectToKnownRing() {
+                lock.withLock { connectStage = "looking for your ring" }
+                RingTrace.record("BLE cache and system connection list missed; starting Oura service scan")
+                Self.logger.notice("Starting ring scan, service filter: true")
                 central.scanForPeripherals(withServices: [RingGATT.service])
             }
-        case .poweredOff: failConnect(.bluetoothUnavailable("off"))
+        case .poweredOff:
+            cachedRingFallback?.cancel()
+            cachedRingFallback = nil
+            queue.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, !self.closed, self.central.state == .poweredOff else { return }
+                self.failConnect(.bluetoothUnavailable("off"))
+            }
         case .unauthorized: failConnect(.bluetoothUnavailable("not allowed for Nora"))
         case .unsupported: failConnect(.bluetoothUnavailable("not supported on this device"))
         default: break
@@ -189,34 +268,99 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard self.peripheral == nil else { return }
-        central.stopScan()
+        guard !closed, self.peripheral == nil else { return }
+        let approved = preferredID == nil || peripheral.identifier == preferredID
+        let hasRingService = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.contains(RingGATT.service) == true
+        let connectable = advertisementData[CBAdvertisementDataIsConnectable] as? Bool
+        guard approved else {
+            if hasRingService {
+                RingTrace.record("BLE saw Oura service with a different Bluetooth identifier")
+                Self.logger.notice("Saw a ring advertisement with a different Bluetooth identifier")
+            }
+            return
+        }
+        RingTrace.record("BLE approved ring advertisement connectable=\(connectable != false) RSSI=\(RSSI.intValue)")
+        guard !preferFreshAdvertisement || connectable != false else { return }
+        Self.logger.notice("Discovered the selected ring")
         attach(peripheral)
     }
 
+    private func connectToKnownRing() -> Bool {
+        if let id = preferredID, let known = central.retrievePeripherals(withIdentifiers: [id]).first {
+            RingTrace.record("BLE matched approved ring in cache state=\(known.state)")
+            Self.logger.notice("Retrieved the selected ring from the Bluetooth cache")
+            attach(known)
+            return true
+        }
+        if let connected = central.retrieveConnectedPeripherals(withServices: [RingGATT.service])
+            .first(where: { preferredID == nil || $0.identifier == preferredID }) {
+            RingTrace.record("BLE matched approved ring in system connection list state=\(connected.state)")
+            Self.logger.notice("Found the selected ring among system connections")
+            attach(connected)
+            return true
+        }
+        return false
+    }
+
     private func attach(_ p: CBPeripheral) {
+        cachedRingFallback?.cancel()
+        cachedRingFallback = nil
+        if central.isScanning { central.stopScan() }
+        lock.withLock { connectStage = "opening the Bluetooth connection" }
         peripheral = p
         p.delegate = self
         // Ask iOS to transparently reconnect if the ring drops (range, charger),
         // so the link comes back without Nora having to scan again.
-        central.connect(p, options: restorable ? [CBConnectPeripheralOptionEnableAutoReconnect: true] : nil)
+        RingTrace.record("BLE connect requested peripheralState=\(p.state)")
+        requestedSystemAutoReconnect = restorable
+        central.connect(p, options: requestedSystemAutoReconnect ? [CBConnectPeripheralOptionEnableAutoReconnect: true] : nil)
+        #if NORA_RING_TRACE
+        for delay in [3, 12, 24] {
+            queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
+                guard let self, !self.closed, self.peripheral === p,
+                      self.lock.withLock({ self.connectCont != nil }) else { return }
+                RingTrace.record("BLE after \(delay)s peripheralState=\(p.state) managerState=\(self.central.state) services=\(p.services?.count ?? 0)")
+            }
+        }
+        #endif
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard !closed, self.peripheral === peripheral else { return }
+        RingTrace.record("BLE didConnect")
+        Self.logger.notice("Opened a local connection to the ring")
+        discoverRingServices(peripheral)
+    }
+
+    private func discoverRingServices(_ peripheral: CBPeripheral) {
+        lock.withLock { connectStage = "discovering ring services" }
         peripheral.discoverServices([RingGATT.service])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        failConnect(.disconnected)
+        guard !closed, self.peripheral === peripheral else { return }
+        RingTrace.record("BLE didFailToConnect error=\(RingTrace.error(error))")
+        let code = (error as NSError?)?.code ?? 0
+        Self.logger.notice("Bluetooth connection failed, error code: \(code, privacy: .public)")
+        if requestedSystemAutoReconnect, (error as? CBError)?.code == .invalidParameters {
+            requestedSystemAutoReconnect = false
+            RingTrace.record("BLE retrying without the system auto-reconnect option")
+            central.connect(peripheral, options: nil)
+            return
+        }
+        close(error ?? RingLinkError.disconnected)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        close(RingLinkError.disconnected)
+        guard !closed, self.peripheral === peripheral else { return }
+        RingTrace.record("BLE didDisconnect error=\(RingTrace.error(error))")
+        close(error ?? RingLinkError.disconnected)
     }
 
     // MARK: Peripheral delegate
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        RingTrace.record("GATT didDiscoverServices count=\(peripheral.services?.count ?? 0) error=\(RingTrace.error(error))")
         guard let s = peripheral.services?.first(where: { $0.uuid == RingGATT.service }) else {
             return failConnect(.missingCharacteristics)
         }
@@ -227,13 +371,22 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         let chars = service.characteristics ?? []
         writeChar = chars.first { $0.uuid == RingGATT.write }
         let notifying = chars.filter { RingGATT.notify.contains($0.uuid) }
+        RingTrace.record("GATT characteristics write=\(writeChar != nil) notificationCount=\(notifying.count) error=\(RingTrace.error(error))")
         guard writeChar != nil, !notifying.isEmpty else { return failConnect(.missingCharacteristics) }
+        lock.withLock { connectStage = "enabling ring notifications" }
         pendingNotify = Set(notifying.map(\.uuid))
         notifying.forEach { peripheral.setNotifyValue(true, for: $0) }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
+        guard !closed, self.peripheral === peripheral else { return }
+        if let error {
+            RingTrace.record("GATT notification failed error=\(RingTrace.error(error))")
+            close(error)
+            return
+        }
+        RingTrace.record("GATT notification state enabled=\(characteristic.isNotifying)")
         pendingNotify.remove(characteristic.uuid)
         guard pendingNotify.isEmpty else { return }
         let info = Connected(id: peripheral.identifier, name: peripheral.name ?? "Ring")
@@ -299,6 +452,8 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private func close(_ error: Error) {
         guard !closed else { return }
         closed = true
+        cachedRingFallback?.cancel()
+        cachedRingFallback = nil
         flushHistory()
         central?.stopScan()
         if let p = peripheral { central?.cancelPeripheralConnection(p) }

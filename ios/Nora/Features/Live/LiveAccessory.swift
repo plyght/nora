@@ -3,8 +3,10 @@ import SwiftUI
 /// Lives in the tab bar's bottom accessory slot — like Now Playing, but for your
 /// heart. Idle: an invitation to go live. Streaming: current BPM, beating.
 struct LiveAccessory: View {
+    let onPlacementChange: (Bool) -> Void
     let open: () -> Void
     @Environment(AppModel.self) private var model
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
     var body: some View {
         let live = model.live
@@ -45,6 +47,9 @@ struct LiveAccessory: View {
             .animation(Motion.quick, value: live.bpm)
         }
         .buttonStyle(.plain)
+        .onChange(of: placement, initial: true) { _, placement in
+            onPlacementChange(placement == .inline)
+        }
     }
 }
 

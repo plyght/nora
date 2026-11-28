@@ -32,15 +32,19 @@ final class RingService {
 
     /// Pairs a factory-reset ring (minting a key) or verifies a supplied key.
     /// Returns the ring's serial; the key is saved to the Keychain before returning.
-    func pair(existingKey: String?) async throws -> String {
+    func pair(existingKey: String?, peripheralID: UUID) async throws -> String {
         activity = .pairing
         defer { activity = .idle }
-        return try await withSession { session in
+        return try await withSession(peripheralID: peripheralID, preferFreshAdvertisement: true) { session in
             if let key = existingKey {
                 // A key from the official app: prove it authenticates by syncing.
                 _ = try await session.sync(dbPath: Self.databaseURL.path, keyHex: key,
-                                           progress: ProgressBridge { _, _, _ in })
+                                           progress: ProgressBridge { [weak self] stage, _, events in
+                                               guard let self, self.activity != .idle else { return }
+                                               self.activity = .syncing(Self.describe(stage: stage, events: events))
+                                           })
                 try Keychain.saveKey(key)
+                UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
                 return "Ring"
             }
             let report = try await session.pair(existingKeyHex: nil)
@@ -58,7 +62,7 @@ final class RingService {
         activity = .syncing("Connecting")
         defer { activity = .idle }
         do {
-            let report = try await withSession { session in
+            let report = try await withSession(peripheralID: Self.peripheralID) { session in
                 try await session.sync(dbPath: Self.databaseURL.path, keyHex: key,
                                        progress: ProgressBridge { [weak self] stage, _, events in
                                            self?.activity = .syncing(Self.describe(stage: stage, events: events))
@@ -86,12 +90,20 @@ final class RingService {
 
     // MARK: Plumbing
 
-    private func withSession<T>(_ body: (RingSession) async throws -> T) async throws -> T {
-        let link = RingLink(preferredID: Self.peripheralID)
-        let connected = try await link.connect()
+    private func withSession<T>(
+        peripheralID: UUID?,
+        preferFreshAdvertisement: Bool = false,
+        _ body: (RingSession) async throws -> T
+    ) async throws -> T {
+        let link = RingLink(preferredID: peripheralID, preferFreshAdvertisement: preferFreshAdvertisement)
+        let connected = try await link.connect(timeout: preferFreshAdvertisement ? 45 : 30)
+        RingTrace.record("Ring protocol transport ready")
         Self.peripheralID = connected.id
         let session = RingSession(writer: LinkWriter(link))
-        let pump = Task.detached { for await f in link.frames { session.pushFrame(data: f) } }
+        let pump = Task.detached {
+            for await f in link.frames { session.pushFrame(data: f) }
+            if !Task.isCancelled { session.cancel(reason: "Bluetooth connection closed") }
+        }
         defer {
             pump.cancel()
             link.disconnect()
@@ -141,9 +153,16 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
     func onMotion(motion: LiveMotion) {}
 
     func onState(state: String) {
+        switch state {
+        case "auth", "starting", "streaming", "no_signal", "stopped":
+            RingTrace.record("Live stream state=\(state)")
+        default:
+            break
+        }
         Task { @MainActor [weak feed] in
             switch state {
-            case "auth", "starting": feed?.update(state: .connecting)
+            case "auth": feed?.update(state: .connecting)
+            case "starting": feed?.update(state: .waitingForSignal)
             case "streaming": feed?.update(state: .streaming)
             case "no_signal": feed?.update(state: .noSignal)
             default: break

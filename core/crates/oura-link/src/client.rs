@@ -664,22 +664,30 @@ impl<T: Transport> OuraClient<T> {
     /// Read a feature's status (mode/state/subscription).
     pub async fn feature_status(&self, feature_id: u8) -> Result<FeatureStatus> {
         let packets = self
-            .request(&protocol::req_feature_status(feature_id))
+            .request_until(&protocol::req_feature_status(feature_id), |packet| {
+                packet.ext_tag() == Some(0x21) && packet.payload.get(1) == Some(&feature_id)
+            })
             .await?;
         packets
             .iter()
-            .find_map(FeatureStatus::parse)
+            .filter_map(FeatureStatus::parse)
+            .find(|status| status.feature == feature_id)
             .ok_or_else(|| Error::Protocol("no feature-status response".into()))
     }
 
     /// Set a feature's mode (e.g. `feature_mode::AUTOMATIC` to enable measurement).
     pub async fn set_feature_mode(&self, feature_id: u8, mode: u8) -> Result<()> {
         let packets = self
-            .request(&protocol::req_set_feature_mode(feature_id, mode))
+            .request_until(
+                &protocol::req_set_feature_mode(feature_id, mode),
+                |packet| {
+                    packet.ext_tag() == Some(0x23) && packet.payload.get(1) == Some(&feature_id)
+                },
+            )
             .await?;
         match packets
             .iter()
-            .find(|p| p.ext_tag() == Some(0x23))
+            .find(|p| p.ext_tag() == Some(0x23) && p.payload.get(1) == Some(&feature_id))
             .and_then(|p| p.payload.get(2).copied())
         {
             Some(0x00) => Ok(()),
@@ -696,11 +704,16 @@ impl<T: Transport> OuraClient<T> {
     /// exactly how the ring responds.
     pub async fn set_feature_subscription(&self, capability: u8, mode: u8) -> Result<u8> {
         let packets = self
-            .request(&protocol::req_set_feature_subscription(capability, mode))
+            .request_until(
+                &protocol::req_set_feature_subscription(capability, mode),
+                |packet| {
+                    packet.ext_tag() == Some(0x27) && packet.payload.get(1) == Some(&capability)
+                },
+            )
             .await?;
         packets
             .iter()
-            .find(|p| p.ext_tag() == Some(0x27))
+            .find(|p| p.ext_tag() == Some(0x27) && p.payload.get(1) == Some(&capability))
             .and_then(|p| p.payload.get(2).copied())
             .ok_or_else(|| Error::Protocol("no set_feature_subscription response".into()))
     }

@@ -19,7 +19,7 @@ use std::time::Duration;
 use oura_link::client::{parse_acm_frame, parse_live_hr_frame};
 use oura_link::transport::Transport;
 use oura_link::OuraClient;
-use oura_protocol::protocol::{self, feature, feature_mode};
+use oura_protocol::protocol::{self, feature, feature_mode, subscription_mode};
 
 use crate::{parse_key, FfiTransport, RingSession, SyncError};
 
@@ -263,7 +263,10 @@ impl RingSession {
     ) -> Result<LiveSummary, SyncError> {
         let key = parse_key(&key_hex)
             .ok_or_else(|| SyncError::Failed("auth key must be 32 hex chars".into()))?;
-        let transport = FfiTransport { tx: self.tx.clone(), writer: self.writer.clone() };
+        let transport = FfiTransport {
+            tx: self.tx.clone(),
+            writer: self.writer.clone(),
+        };
         let client = OuraClient::new(transport);
         let mut stop = self.stop.subscribe();
         if let Some(reason) = stop.borrow().clone() {
@@ -283,11 +286,61 @@ impl RingSession {
         let transport = client.transport();
         let mut rx = transport.subscribe();
         while rx.try_recv().is_ok() {}
-        let live_on = protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE);
-        transport.write(&live_on).await.map_err(|e| SyncError::Failed(e.to_string()))?;
+        let live_on =
+            protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE);
+        let mut restore_subscription = None;
+        let mut restore_mode = false;
+        let setup = tokio::select! {
+            biased;
+            _ = stop.changed() => Err(SyncError::Interrupted { reason: "cancelled during live setup".into() }),
+            result = tokio::time::timeout(Duration::from_secs(6), async {
+                let status = client.feature_status(feature::DAYTIME_HR).await
+                    .map_err(|e| SyncError::Failed(e.to_string()))?;
+                if status.mode > feature_mode::CONNECTED_LIVE
+                    || status.subscription & !(subscription_mode::STATE | subscription_mode::LATEST | subscription_mode::FEATURE_DATA) != 0
+                {
+                    return Err(SyncError::Failed("unexpected heart rate feature status".into()));
+                }
+                restore_mode = true;
+                if status.mode != feature_mode::CONNECTED_LIVE {
+                    client.set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE).await
+                        .map_err(|e| SyncError::Failed(e.to_string()))?;
+                }
+                if status.subscription != subscription_mode::LATEST {
+                    restore_subscription = Some(status.subscription);
+                    let code = client.set_feature_subscription(feature::DAYTIME_HR, subscription_mode::LATEST).await
+                        .map_err(|e| SyncError::Failed(e.to_string()))?;
+                    if code != 0 {
+                        return Err(SyncError::Failed(format!("ring rejected live heart rate subscription ({code:#04x})")));
+                    }
+                }
+                Ok(())
+            }) => result.unwrap_or_else(|_| Err(SyncError::Failed("live heart rate setup timed out".into()))),
+        };
+        if let Err(error) = setup {
+            if let Some(subscription) = restore_subscription {
+                let _ = transport
+                    .write(&protocol::req_set_feature_subscription(
+                        feature::DAYTIME_HR,
+                        subscription,
+                    ))
+                    .await;
+            }
+            if restore_mode {
+                let _ = transport
+                    .write(&protocol::req_set_feature_mode(
+                        feature::DAYTIME_HR,
+                        feature_mode::AUTOMATIC,
+                    ))
+                    .await;
+            }
+            return Err(error);
+        }
         if with_motion {
             // Time-boxed by the ring itself (60 min) in case we never get to teardown.
-            let _ = transport.write(&protocol::req_set_realtime(protocol::realtime::ACM, 60, 0)).await;
+            let _ = transport
+                .write(&protocol::req_set_realtime(protocol::realtime::ACM, 60, 0))
+                .await;
         }
 
         let mut metrics = LiveMetrics::new(baseline);
@@ -295,6 +348,7 @@ impl RingSession {
         reassert.tick().await; // first tick is immediate; we just sent it
         let mut last_beat = tokio::time::Instant::now();
         let mut signal = false;
+        let mut waiting_for_first_beat = true;
         let mut watchdog = tokio::time::interval(Duration::from_secs(2));
 
         loop {
@@ -305,8 +359,9 @@ impl RingSession {
                     let _ = transport.write(&live_on).await;
                 }
                 _ = watchdog.tick() => {
-                    if signal && last_beat.elapsed() > NO_SIGNAL_AFTER {
+                    if (signal || waiting_for_first_beat) && last_beat.elapsed() > NO_SIGNAL_AFTER {
                         signal = false;
+                        waiting_for_first_beat = false;
                         listener.on_state("no_signal".into());
                     }
                 }
@@ -314,6 +369,7 @@ impl RingSession {
                     Ok(frame) => {
                         if let Some(s) = parse_live_hr_frame(&frame) {
                             last_beat = tokio::time::Instant::now();
+                            waiting_for_first_beat = false;
                             if !signal {
                                 signal = true;
                                 listener.on_state("streaming".into());
@@ -338,8 +394,19 @@ impl RingSession {
         }
 
         // Teardown — always, even when cancelled.
+        if let Some(subscription) = restore_subscription {
+            let _ = transport
+                .write(&protocol::req_set_feature_subscription(
+                    feature::DAYTIME_HR,
+                    subscription,
+                ))
+                .await;
+        }
         let _ = transport
-            .write(&protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::AUTOMATIC))
+            .write(&protocol::req_set_feature_mode(
+                feature::DAYTIME_HR,
+                feature_mode::AUTOMATIC,
+            ))
             .await;
         if with_motion {
             let _ = transport.write(&protocol::req_realtime_off()).await;

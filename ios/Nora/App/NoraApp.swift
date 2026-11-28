@@ -1,10 +1,13 @@
 import BackgroundTasks
 import SwiftUI
+import UIKit
 
 @main
 struct NoraApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor(NoraAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+
+    private var model: AppModel { appDelegate.model }
 
     static let refreshTaskID = "com.plyght.nora.sync"
 
@@ -36,6 +39,18 @@ struct NoraApp: App {
         let request = BGAppRefreshTaskRequest(identifier: refreshTaskID)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
         try? BGTaskScheduler.shared.submit(request)
+    }
+}
+
+final class NoraAppDelegate: NSObject, UIApplicationDelegate {
+    let model = AppModel()
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        model.prepareRingAtLaunch()
+        return true
     }
 }
 
@@ -74,25 +89,32 @@ struct MainTabs: View {
     @State private var tab: AppTab = Self.initialTab
     @State private var showLive = false
     @State private var showRing = false
+    @State private var isTabBarInline = false
+
+    private var inlineTabBarClearance: CGFloat { isTabBarInline ? 48 : 0 }
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Today", systemImage: "sun.horizon", value: AppTab.today) {
                 TodayView(showRing: $showRing)
+                    .safeAreaPadding(.bottom, inlineTabBarClearance)
             }
             Tab("Sleep", systemImage: "moon.zzz", value: AppTab.sleep) {
                 SleepView(showRing: $showRing)
+                    .safeAreaPadding(.bottom, inlineTabBarClearance)
             }
             Tab("Activity", systemImage: "flame", value: AppTab.activity) {
                 ActivityView(showRing: $showRing)
+                    .safeAreaPadding(.bottom, inlineTabBarClearance)
             }
             Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.trends) {
                 TrendsView(showRing: $showRing)
+                    .safeAreaPadding(.bottom, inlineTabBarClearance)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
-            LiveAccessory { showLive = true }
+            LiveAccessory(onPlacementChange: { isTabBarInline = $0 }) { showLive = true }
         }
         .fullScreenCover(isPresented: $showLive) {
             LiveView()

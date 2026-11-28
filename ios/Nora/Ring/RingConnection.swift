@@ -84,6 +84,8 @@ final class RingConnection {
     func rssi() async -> Double? { await activeLink?.readRSSI() }
 
     private var loop: Task<Void, Never>?
+    private var pendingStart: (() -> Void)?
+    private var syncSession: RingSession?
     private var liveSession: RingSession?
     private var syncRequested = false
     private var syncWaiters: [CheckedContinuation<Void, Never>] = []
@@ -91,22 +93,56 @@ final class RingConnection {
     // MARK: Control
 
     func start(feed: LiveFeed, baseline: @escaping () -> Baselines, onSynced: @escaping () async -> Void) {
-        guard loop == nil, let key = Keychain.loadKey() else { return }
-        loop = Task { await run(key: key, feed: feed, baseline: baseline, onSynced: onSynced) }
+        if let loop {
+            if loop.isCancelled {
+                pendingStart = { [weak self] in
+                    self?.start(feed: feed, baseline: baseline, onSynced: onSynced)
+                }
+            }
+            return
+        }
+        guard let key = Keychain.loadKey() else { return }
+        lastSync = RingService.lastSync
+        loop = Task {
+            await run(key: key, feed: feed, baseline: baseline, onSynced: onSynced)
+            loop = nil
+            let restart = pendingStart
+            pendingStart = nil
+            restart?()
+        }
     }
 
     func stop() {
+        pendingStart = nil
         loop?.cancel()
-        loop = nil
+        syncRequested = false
+        syncSession?.cancel(reason: "app inactive")
         liveSession?.cancel(reason: "app inactive")
         finishWaiters()
     }
 
-    /// Sync now (pull-to-refresh). Interrupts live briefly; returns when done.
-    func syncNow() async {
-        guard loop != nil else { return }
+    private var hasFreshHistory: Bool {
+        guard let lastSync = RingService.lastSync else { return false }
+        return Date.now.timeIntervalSince(lastSync) < 120
+    }
+
+    func requestSyncIfStale() -> Bool {
+        guard let loop, !loop.isCancelled, !hasFreshHistory else { return false }
+        return requestSync()
+    }
+
+    @discardableResult
+    private func requestSync() -> Bool {
+        guard syncSession == nil, !syncRequested else { return false }
         syncRequested = true
         liveSession?.cancel(reason: "sync requested")
+        return true
+    }
+
+    /// Sync now (pull-to-refresh). Interrupts live briefly; returns when done.
+    func syncNow() async {
+        guard let loop, !loop.isCancelled else { return }
+        requestSync()
         await withCheckedContinuation { syncWaiters.append($0) }
     }
 
@@ -137,31 +173,33 @@ final class RingConnection {
                 backoff = 2
                 // Reopening shortly after a sync? Go live immediately; history can wait
                 // for the next resync tick.
-                var skipSync = lastSync.map { Date.now.timeIntervalSince($0) < 120 } ?? false
+                var skipSync = hasFreshHistory
 
                 while !Task.isCancelled {
                     // 1. Incremental history sync.
-                    if skipSync && !syncRequested {
-                        skipSync = false
-                    } else {
-                    skipSync = false
-                    let sync = RingSession(writer: LinkWriter(link))
-                    slot.set(sync)
-                    phase = .syncing("Syncing")
-                    _ = try await sync.sync(
-                        dbPath: RingService.databaseURL.path, keyHex: key,
-                        progress: ProgressBridge { [weak self] stage, _, events in
-                            guard stage == "sync", events > 0 else { return }
-                            self?.phase = .syncing("Syncing \(events.formatted())")
-                        })
-                    lastSync = .now
-                    lastError = nil
-                    UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
-                    syncRequested = false
-                    locator?.ringStillConnected()
-                    await onSynced()
-                    finishWaiters()
+                    if !skipSync || syncRequested {
+                        let sync = RingSession(writer: LinkWriter(link))
+                        syncSession = sync
+                        defer { syncSession = nil }
+                        slot.set(sync)
+                        phase = .syncing("Syncing")
+                        _ = try await sync.sync(
+                            dbPath: RingService.databaseURL.path, keyHex: key,
+                            progress: ProgressBridge { [weak self, weak sync] stage, _, events in
+                                guard let self, let sync, self.syncSession === sync,
+                                      stage == "sync", events > 0 else { return }
+                                self.phase = .syncing("Syncing \(events.formatted())")
+                            })
+                        if Task.isCancelled { break }
+                        lastSync = .now
+                        lastError = nil
+                        UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
+                        syncRequested = false
+                        locator?.ringStillConnected()
+                        await onSynced()
+                        finishWaiters()
                     }
+                    skipSync = false
                     if Task.isCancelled { break }
 
                     // 2. Live until the next resync (or until asked to sync / stop).
@@ -175,6 +213,11 @@ final class RingConnection {
                             try? await Task.sleep(for: Self.resyncInterval)
                             live.cancel(reason: "resync")
                         }
+                        defer {
+                            timer.cancel()
+                            liveSession = nil
+                            feed.detach()
+                        }
                         let base = baseline()
                         do {
                             _ = try await live.live(
@@ -184,9 +227,7 @@ final class RingConnection {
                         } catch SyncError.Interrupted {
                             // resync / stop / live toggled off — all expected
                         }
-                        timer.cancel()
-                        liveSession = nil
-                        feed.detach()
+                        skipSync = !liveEnabled && hasFreshHistory
                     } else {
                         phase = .paused
                         // Idle on the open link until it's time to sync again.
@@ -194,6 +235,7 @@ final class RingConnection {
                         while !Task.isCancelled, !syncRequested, !liveEnabled, ContinuousClock.now < until {
                             try? await Task.sleep(for: .seconds(1))
                         }
+                        skipSync = liveEnabled && hasFreshHistory
                     }
                 }
             } catch {

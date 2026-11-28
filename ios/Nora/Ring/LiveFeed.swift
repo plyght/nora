@@ -71,7 +71,7 @@ final class LiveFeed {
     func detach() {
         liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, streaming: false, finish: finish)
         stopper = nil
-        if state == .streaming || state == .waitingForSignal || state == .connecting { state = .idle }
+        if isActive { state = .idle }
     }
 
     func update(state new: State) { state = new }

@@ -129,18 +129,31 @@ struct OnboardingView: View {
                     .font(.system(size: 17, weight: .medium, design: .monospaced))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .onChange(of: keyText) { previous, current in
+                        guard let key = Keychain.normalize(current), key != Keychain.normalize(previous) else { return }
+                        let digits = Array(key)
+                        keyText = stride(from: 0, to: digits.count, by: 8)
+                            .map { String(digits[$0..<($0 + 8)]) }
+                            .joined(separator: " ")
+                    }
                     .padding(16)
                     .fixedSize(horizontal: false, vertical: true)
                     .background(Palette.surface, in: .rect(cornerRadius: 18, style: .continuous))
                 Text("Stored in the iOS Keychain on this device only.")
                     .font(.footnote).foregroundStyle(Palette.textSecondary)
                 status
-                primary(working ? "Connecting…" : "Connect", disabled: working || Keychain.normalize(keyText) == nil) {
+                primary(connectLabel, disabled: working || Keychain.normalize(keyText) == nil) {
                     Task { await runPair(key: Keychain.normalize(keyText)) }
                 }
                 secondary("Choose another way") { path = .choose }
             }
         }
+    }
+
+    private var connectLabel: String {
+        guard working else { return "Connect" }
+        if case .syncing(let stage) = model.ring.activity { return "\(stage)…" }
+        return "Connecting…"
     }
 
     @ViewBuilder private var status: some View {
@@ -153,19 +166,24 @@ struct OnboardingView: View {
 
     // MARK: Actions
 
+
     private func runPair(key: String?) async {
         working = true
         error = nil
         defer { working = false }
+        RingTrace.record("Onboarding Connect tapped")
         do {
             // AccessorySetupKit first: it lets iOS bring the link back after a swipe-away.
-            _ = try await model.accessories.register(knownPeripheral: RingService.peripheralID)
-            _ = try await model.ring.pair(existingKey: key)
+            let peripheralID = try await model.accessories.register(knownPeripheral: nil,
+                                                                    name: "Oura \(model.shape.name)")
+            _ = try await model.ring.pair(existingKey: key, peripheralID: peripheralID)
+            RingTrace.record("Onboarding ring connected and authenticated")
             success.toggle()
             model.completeOnboarding(mode: .ring)
-            Task { await model.refresh() }
         } catch is CancellationError {
+            RingTrace.record("Onboarding attempt canceled")
         } catch {
+            RingTrace.record("Onboarding attempt failed error=\(RingTrace.error(error))")
             self.error = error.localizedDescription
         }
     }
