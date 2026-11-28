@@ -64,6 +64,44 @@ struct SummaryAdapterTests {
         #expect(snap.device.battery == 64)
     }
 
+    @Test func `a night without stages is not reported as zero sleep`() throws {
+        // A late sleep (05:48 → 12:55) where the ring sent no hypnogram: an unstaged
+        // fragment and the real night share the wake day.
+        let json = """
+        {
+          "nights": [
+            { "wake_ymd": "2026-11-28", "start_unix": 1795844880, "end_unix": 1795870500,
+              "metrics": { "asleep_min": 371 } },
+            { "wake_ymd": "2026-11-28", "start_unix": 1795840000, "end_unix": 1795840900 }
+          ]
+        }
+        """
+        let snap = try SummaryAdapter.snapshot(summary: Data(json.utf8), hourlyHR: nil,
+                                               device: DeviceStatus(name: "Ring"))
+        let night = try #require(snap.days.first?.night)
+        #expect(night.segments.isEmpty)
+        #expect(night.hasSleepData)
+        #expect(night.totalSleep == 371 * 60)
+        #expect(night.efficiency > 0.8)
+    }
+
+    @Test func `staged nights win over longer unstaged ones`() throws {
+        let json = """
+        {
+          "nights": [
+            { "wake_ymd": "2026-11-28", "start_unix": 1795840000, "end_unix": 1795870000 },
+            { "wake_ymd": "2026-11-28", "start_unix": 1795850000, "end_unix": 1795860000,
+              "staging_source": "signals", "stages_full": [2,2,1,1,3,3] }
+          ]
+        }
+        """
+        let snap = try SummaryAdapter.snapshot(summary: Data(json.utf8), hourlyHR: nil,
+                                               device: DeviceStatus(name: "Ring"))
+        let night = try #require(snap.days.first?.night)
+        #expect(!night.segments.isEmpty)
+        #expect(night.isEstimated)
+    }
+
     @Test func `surfaces core errors`() {
         #expect(throws: SummaryAdapter.AdapterError.self) {
             try SummaryAdapter.snapshot(summary: Data(#"{"error":"no db"}"#.utf8), hourlyHR: nil,

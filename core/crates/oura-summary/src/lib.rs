@@ -1350,6 +1350,29 @@ pub fn stage_nights_from_signals(db: &Path, sleep_ranges: &[[i64; 3]]) -> Option
     Some(Value::Array(results))
 }
 
+/// Wraps signal-derived stages in the hypnogram shape the summary consumes.
+fn signal_hypnogram(start_ds: i64, end_ds: i64, captured_unix: i64, stages: Vec<i64>) -> Value {
+    let n = stages.len().max(1) as f64;
+    let pct =
+        |code: i64| (stages.iter().filter(|&&c| c == code).count() as f64 / n * 100.0).round();
+    let asleep = stages.iter().filter(|&&c| (1..=3).contains(&c)).count() as f64;
+    json!({
+        "start_ds": start_ds,
+        "end_ds": end_ds,
+        "captured_unix": captured_unix,
+        "epochs": stages.len(),
+        "in_bed_min": n * 0.5,
+        "asleep_min": asleep * 0.5,
+        "efficiency_pct": (asleep / n * 100.0).round(),
+        "deep_pct": pct(1),
+        "light_pct": pct(2),
+        "rem_pct": pct(3),
+        "wake_pct": pct(4),
+        "source": "signals",
+        "stages": stages,
+    })
+}
+
 /// Nights the ring recorded but never declared.
 ///
 /// `bedtime_period` is the ring's own verdict and is trusted first, but it is not
@@ -2462,6 +2485,43 @@ fn build_summary_from_store(
     // cover — which, in a model-free build, is every night.
     for (start_ds, hypnogram) in ring_hypnograms(&ring_sleeps, &nights, unix_s_at) {
         hyps.entry(start_ds).or_insert(hypnogram);
+    }
+    // Ring 4/5 often never send `sleep_phase_data`, and a model-free build has no
+    // phone-side stager: without this, such a night has an in-bed window but no
+    // stages, so "asleep" reads 0. Stage it from the night's own HR / HRV / motion
+    // instead, and fill any unknown epochs of a partial ring hypnogram the same way.
+    for nt in &nights {
+        if nt.hr_t.len() < 12 {
+            continue;
+        }
+        let key = (nt.start_ds, nt.captured_unix);
+        let existing: Vec<i64> = hyps
+            .get(&key)
+            .and_then(|h| h["stages"].as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+            .unwrap_or_default();
+        let known = existing.iter().filter(|c| (1..=4).contains(*c)).count();
+        if !existing.is_empty() && known * 10 >= existing.len() * 8 {
+            continue; // the ring's own staging covers the night
+        }
+        let estimated =
+            stage_night_from_signals(nt.start_ds, nt.end_ds, &nt.hr_t, &nt.hrv_t, &nt.motion_t);
+        if estimated.is_empty() {
+            continue;
+        }
+        if existing.is_empty() || known == 0 {
+            hyps.insert(key, signal_hypnogram(nt.start_ds, nt.end_ds, nt.captured_unix, estimated));
+        } else if let Some(h) = hyps.get_mut(&key) {
+            // Keep every epoch the ring scored; only fill the unknowns.
+            let filled: Vec<i64> = existing
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| {
+                    if (1..=4).contains(&c) { c } else { estimated.get(i).copied().unwrap_or(c) }
+                })
+                .collect();
+            h["stages"] = json!(filled);
+        }
     }
 
     nights.sort_by(|a, b| {
@@ -4118,6 +4178,20 @@ mod tests {
         assert!(stages.contains(&1));
         assert!(stages.contains(&2));
         assert!(stages.contains(&4));
+    }
+
+    #[test]
+    fn signal_hypnogram_reports_asleep_time_and_source() {
+        // 2 h of 30 s epochs: 10 min awake, then light/deep/rem.
+        let mut stages = vec![4i64; 20];
+        stages.extend(std::iter::repeat(2).take(120));
+        stages.extend(std::iter::repeat(1).take(50));
+        stages.extend(std::iter::repeat(3).take(50));
+        let h = signal_hypnogram(0, 240 * 300, 1_700_000_000, stages);
+        assert_eq!(h["source"], "signals");
+        assert_eq!(h["asleep_min"].as_f64(), Some(110.0));
+        assert_eq!(h["in_bed_min"].as_f64(), Some(120.0));
+        assert_eq!(h["stages"].as_array().map(|a| a.len()), Some(240));
     }
 
     #[test]

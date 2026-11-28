@@ -44,7 +44,10 @@ nonisolated enum SummaryAdapter {
         ymds = ymds.filter { !$0.isEmpty }
         var days: [DayRecord] = ymds.sorted().compactMap { ymd in
             guard let date = fmt.date(from: ymd) else { return nil }
-            let n = nights.filter { $0.id == ymd }.max { $0.timeInBed < $1.timeInBed }
+            // Prefer the night that has stages; among equals, the longest.
+            let n = nights.filter { $0.id == ymd }.max {
+                ($0.segments.isEmpty ? 0 : 1, $0.timeInBed) < ($1.segments.isEmpty ? 0 : 1, $1.timeInBed)
+            }
             let sessions = workouts[ymd] ?? []
             let daily = dailies[ymd] as? JSON ?? [:]
             let act = daily.isEmpty && sessions.isEmpty ? nil :
@@ -104,11 +107,13 @@ nonisolated enum SummaryAdapter {
         var segments: [StageSegment] = []
         if let codes = j["stages_full"] as? [Any] {
             let epoch = 30.0
+            // Epochs count from the stager's own origin when it reports one.
+            let origin = num(j["stages_t0_unix"]).map { Date(timeIntervalSince1970: $0) } ?? start
             var current: SleepStage?
-            var runStart = start
+            var runStart = origin
             for (i, raw) in codes.enumerated() {
                 let stage = stage(code: Int(num(raw) ?? 0))
-                let t = start.addingTimeInterval(Double(i) * epoch)
+                let t = origin.addingTimeInterval(Double(i) * epoch)
                 if stage != current {
                     if let c = current { segments.append(StageSegment(stage: c, start: runStart, end: t)) }
                     current = stage
@@ -116,7 +121,7 @@ nonisolated enum SummaryAdapter {
                 }
             }
             if let c = current {
-                let t = min(end, start.addingTimeInterval(Double(codes.count) * epoch))
+                let t = min(end, origin.addingTimeInterval(Double(codes.count) * epoch))
                 segments.append(StageSegment(stage: c, start: runStart, end: t))
             }
         }
@@ -132,7 +137,9 @@ nonisolated enum SummaryAdapter {
             temperatureDelta: num(j["temp_delta"]),
             respiratoryRate: num(j["breath_rate"]),
             spo2: num(j["spo2_mean"]) ?? num(j["spo2_pct"]) ?? num(j["spo2"]),
-            coreScore: score.map { Int($0) }
+            coreScore: score.map { Int($0) },
+            stagingSource: j["staging_source"] as? String,
+            asleepHint: num((j["metrics"] as? JSON)?["asleep_min"]).flatMap { $0 > 0 ? $0 * 60 : nil }
         )
     }
 

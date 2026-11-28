@@ -60,6 +60,16 @@ nonisolated struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     let spo2: Double?
     /// Score straight from the core when it computed one.
     let coreScore: Int?
+    /// Where the stages came from: "ring" (the ring's own analysis) or "signals"
+    /// (estimated by Nora from heart rate, HRV and motion). Nil in older caches.
+    var stagingSource: String? = nil
+    /// The core's asleep time (s), used only when there are no stage segments.
+    var asleepHint: TimeInterval? = nil
+
+    /// Stages were estimated from signals rather than scored by the ring.
+    var isEstimated: Bool { stagingSource == "signals" }
+    /// Whether there's anything to say about sleep time at all (vs. only a bed window).
+    var hasSleepData: Bool { !segments.isEmpty || (asleepHint ?? 0) > 0 }
 
     var timeInBed: TimeInterval { end.timeIntervalSince(start) }
 
@@ -68,7 +78,8 @@ nonisolated struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     }
 
     var totalSleep: TimeInterval {
-        segments.filter { $0.stage != .awake }.reduce(0) { $0 + $1.duration }
+        guard !segments.isEmpty else { return asleepHint ?? 0 }
+        return segments.filter { $0.stage != .awake }.reduce(0) { $0 + $1.duration }
     }
 
     func fraction(_ stage: SleepStage) -> Double {
