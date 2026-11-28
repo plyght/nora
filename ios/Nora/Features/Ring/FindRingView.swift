@@ -22,6 +22,7 @@ struct FindRingView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                         }
+                        .foregroundStyle(Palette.canvas)
                         .buttonStyle(.glassProminent)
                         .controlSize(.large)
                     }

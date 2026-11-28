@@ -1,131 +1,143 @@
 import SwiftUI
 
+/// Three pages, no more: meet Nora, your ring, connect.
 struct OnboardingView: View {
-    enum Step: Int { case welcome, finish, connect, pair, key }
+    enum Page: Int, CaseIterable { case welcome, ring, connect }
+    enum Path { case choose, pair, key }
 
     @Environment(AppModel.self) private var model
-    @State private var step: Step = .welcome
+    @State private var page: Page = .welcome
+    @State private var path: Path = .choose
     @State private var keyText = ""
     @State private var working = false
     @State private var error: String?
     @State private var success = false
-    @Namespace private var ns
 
     var body: some View {
         @Bindable var model = model
         ZStack(alignment: .top) {
-            Atmosphere(mood: model.finish.accent, intensity: 0.5, height: 0.8)
-                .animation(Motion.standard, value: model.finish)
+            Palette.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                if step != .welcome {
-                    HStack {
-                        Button { back() } label: {
-                            Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold))
-                                .frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel("Back")
-                        Spacer()
-                    }
-                    .padding(.horizontal, 20)
-                }
+                topBar
 
-                Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize, interactive: true,
-                           modelRevision: model.modelRevision)
-                    .frame(height: step == .welcome ? 360 : 260)
-                    .padding(.top, step == .welcome ? 40 : 0)
+                Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
+                           interactive: true, modelRevision: model.modelRevision)
+                    .frame(height: page == .welcome ? 340 : 230)
+                    .padding(.top, page == .welcome ? 24 : 0)
 
                 Group {
-                    switch step {
+                    switch page {
                     case .welcome: welcome
-                    case .finish: finish($model.finish, $model.shape, $model.ringSize)
+                    case .ring: ring($model.finish, $model.shape, $model.ringSize)
                     case .connect: connect
-                    case .pair: pair
-                    case .key: key
                     }
                 }
                 .padding(.horizontal, 24)
-                .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)),
-                                        removal: .opacity))
+                .id(page)
+                .transition(.opacity.combined(with: .resolveBlur))
+
                 Spacer(minLength: 0)
             }
         }
-        .animation(Motion.standard, value: step)
+        .animation(Motion.resolve, value: page)
+        .animation(Motion.standard, value: path)
         .sensoryFeedback(.success, trigger: success)
+        .sensoryFeedback(.selection, trigger: page)
     }
 
-    // MARK: Steps
+    // MARK: Chrome
+
+    private var topBar: some View {
+        HStack {
+            Button { back() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .opacity(page == .welcome ? 0 : 1)
+            .disabled(page == .welcome)
+            .accessibilityLabel("Back")
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                ForEach(Page.allCases, id: \.self) { p in
+                    Capsule()
+                        .fill(p == page ? Palette.textPrimary : Palette.textTertiary.opacity(0.5))
+                        .frame(width: p == page ? 18 : 6, height: 6)
+                }
+            }
+            .animation(Motion.standard, value: page)
+            .accessibilityLabel("Page \(page.rawValue + 1) of \(Page.allCases.count)")
+
+            Spacer()
+            Color.clear.frame(width: 44, height: 44)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+    }
+
+    // MARK: Pages
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: 24) {
             headline(dim: "Your ring,", bright: "live.")
-            Text("Sleep, recovery and your heart, read straight from your ring. No account, no cloud — it all stays on this iPhone.")
-                .font(NoraFont.body)
+            Text("Sleep, recovery and your heart, straight from your ring. No account and no cloud. It all stays on this iPhone.")
+                .font(.body)
                 .foregroundStyle(Palette.textSecondary)
-            primary("Get started") { go(.finish) }
+            primary("Get started") { page = .ring }
         }
     }
 
-    private func finish(_ finish: Binding<RingFinish>, _ shape: Binding<RingModel>, _ size: Binding<Int>) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
+    private func ring(_ finish: Binding<RingFinish>, _ shape: Binding<RingModel>, _ size: Binding<Int>) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
             headline(dim: "Which ring", bright: "is yours?")
-            Text("Nora takes its colours from your ring's finish.")
-                .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
             FinishPicker(selection: finish)
             Picker("Model", selection: shape) {
                 ForEach(RingModel.allCases) { Text($0.name).tag($0) }
             }
             .pickerStyle(.segmented)
             SizeStepper(size: size, range: shape.wrappedValue.sizes)
-            primary("Continue") { go(.connect) }
+            primary("Continue") { page = .connect }
         }
     }
 
     private var connect: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             headline(dim: "Connect", bright: "your ring.")
-            choice("sparkles", "Pair a ring", detail: "For a ring that's been factory-reset. Nora creates its own key.") {
-                go(.pair)
-            }
-            choice("key", "I have a key", detail: "Use the 32-character auth key from an existing pairing.") {
-                go(.key)
-            }
-            choice("play.circle", "Explore with demo data", detail: "See everything Nora does with a simulated month.") {
-                model.completeOnboarding(mode: .demo)
-            }
-        }
-    }
-
-    private var pair: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            headline(dim: "Wear it,", bright: "keep it close.")
-            VStack(alignment: .leading, spacing: 10) {
-                bullet("1", "Factory-reset the ring (it will no longer sync with any other app).")
-                bullet("2", "Put it on your finger or on the charger, next to your iPhone.")
-                bullet("3", "Tap Pair and allow Bluetooth.")
-            }
-            status
-            primary(working ? "Pairing…" : "Pair", disabled: working) { Task { await runPair(key: nil) } }
-        }
-    }
-
-    private var key: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            headline(dim: "Enter", bright: "your key.")
-            TextField("00112233 44556677 8899aabb ccddeeff", text: $keyText, axis: .vertical)
-                .font(.system(size: 17, weight: .medium, design: .monospaced))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(16)
-                .background(Palette.surface, in: .rect(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Palette.hairline))
-            Text("Stored in the iOS Keychain on this device only.")
-                .font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
-            status
-            primary(working ? "Connecting…" : "Connect", disabled: working || Keychain.normalize(keyText) == nil) {
-                Task { await runPair(key: Keychain.normalize(keyText)) }
+            switch path {
+            case .choose:
+                choice("sparkles", "Pair a ring", detail: "For a factory-reset ring. Nora creates its own key.") { path = .pair }
+                choice("key", "Use a key", detail: "Paste the 32-character key from an existing pairing.") { path = .key }
+                choice("play.circle", "Try the demo", detail: "Explore with a realistic simulated month.") {
+                    model.completeOnboarding(mode: .demo)
+                }
+            case .pair:
+                VStack(alignment: .leading, spacing: 10) {
+                    step("1", "Factory-reset the ring. It will stop syncing with other apps.")
+                    step("2", "Put it on, or on its charger, next to your iPhone.")
+                    step("3", "Tap Pair and confirm in the sheet that appears.")
+                }
+                status
+                primary(working ? "Pairing…" : "Pair", disabled: working) { Task { await runPair(key: nil) } }
+                secondary("Choose another way") { path = .choose }
+            case .key:
+                TextField("00112233 44556677 8899aabb ccddeeff", text: $keyText, axis: .vertical)
+                    .font(.system(size: 17, weight: .medium, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(16)
+                    .background(Palette.surface, in: .rect(cornerRadius: 18, style: .continuous))
+                Text("Stored in the iOS Keychain on this device only.")
+                    .font(.footnote).foregroundStyle(Palette.textSecondary)
+                status
+                primary(working ? "Connecting…" : "Connect", disabled: working || Keychain.normalize(keyText) == nil) {
+                    Task { await runPair(key: Keychain.normalize(keyText)) }
+                }
+                secondary("Choose another way") { path = .choose }
             }
         }
     }
@@ -133,7 +145,7 @@ struct OnboardingView: View {
     @ViewBuilder private var status: some View {
         if let error {
             Label(error, systemImage: "exclamationmark.triangle")
-                .font(NoraFont.callout)
+                .font(.callout)
                 .foregroundStyle(Palette.attention)
         }
     }
@@ -145,39 +157,30 @@ struct OnboardingView: View {
         error = nil
         defer { working = false }
         do {
-            // Register through AccessorySetupKit first: it's what lets iOS bring the
-            // ring link back even after Nora is swiped away.
+            // AccessorySetupKit first: it lets iOS bring the link back after a swipe-away.
             _ = try await model.accessories.register(knownPeripheral: RingService.peripheralID)
             _ = try await model.ring.pair(existingKey: key)
             success.toggle()
             model.completeOnboarding(mode: .ring)
             Task { await model.refresh() }
         } catch is CancellationError {
-            // Picker dismissed — nothing to report.
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func go(_ s: Step) { error = nil; step = s }
-
     private func back() {
-        switch step {
-        case .finish: go(.welcome)
-        case .connect: go(.finish)
-        case .pair, .key: go(.connect)
-        case .welcome: break
-        }
+        error = nil
+        if page == .connect && path != .choose { path = .choose; return }
+        if let prev = Page(rawValue: page.rawValue - 1) { page = prev }
     }
 
     // MARK: Pieces
 
-    /// Two-tone headline: the quiet part, then the part that matters.
     private func headline(dim: String, bright: String) -> some View {
         Text("\(Text(dim + " ").foregroundStyle(Palette.textTertiary))\(Text(bright).foregroundStyle(Palette.textPrimary))")
-            .font(.system(size: 40, weight: .semibold))
-            .tracking(-1.2)
-            .lineSpacing(-2)
+            .font(.system(size: 38, weight: .semibold))
+            .tracking(-0.8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
@@ -186,6 +189,7 @@ struct OnboardingView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Palette.canvas)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
         }
@@ -195,17 +199,24 @@ struct OnboardingView: View {
         .padding(.top, 6)
     }
 
+    private func secondary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(Palette.textSecondary)
+            .frame(maxWidth: .infinity)
+    }
+
     private func choice(_ symbol: String, _ title: String, detail: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .frame(width: 44, height: 44)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Palette.textPrimary)
+                    .frame(width: 40, height: 40)
                     .background(Palette.surfaceRaised, in: .circle)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(NoraFont.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
-                    Text(detail).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+                    Text(detail).font(.footnote).foregroundStyle(Palette.textSecondary)
                         .multilineTextAlignment(.leading)
                 }
                 Spacer()
@@ -214,19 +225,30 @@ struct OnboardingView: View {
             }
             .padding(14)
             .background(Palette.surface, in: .rect(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Palette.hairline))
         }
         .buttonStyle(.pressable)
     }
 
-    private func bullet(_ n: String, _ text: String) -> some View {
+    private func step(_ n: String, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(n)
                 .font(.system(size: 13, weight: .bold).monospacedDigit())
                 .foregroundStyle(Palette.textSecondary)
                 .frame(width: 22, height: 22)
                 .background(Palette.surfaceRaised, in: .circle)
-            Text(text).font(NoraFont.callout).foregroundStyle(Palette.textPrimary)
+            Text(text).font(.callout).foregroundStyle(Palette.textPrimary)
         }
     }
+}
+
+extension AnyTransition {
+    /// Resolve in/out: a slight blur alongside opacity, no sliding.
+    static var resolveBlur: AnyTransition {
+        .modifier(active: ResolveBlurModifier(radius: 6), identity: ResolveBlurModifier(radius: 0))
+    }
+}
+
+private struct ResolveBlurModifier: ViewModifier {
+    let radius: CGFloat
+    func body(content: Content) -> some View { content.blur(radius: radius) }
 }

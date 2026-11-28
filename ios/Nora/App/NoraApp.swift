@@ -129,9 +129,9 @@ struct ScreenHeader: View {
             Spacer()
             Button { showRing = true } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Palette.textPrimary)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 22, height: 22)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)

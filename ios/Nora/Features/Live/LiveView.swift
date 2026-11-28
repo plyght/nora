@@ -22,7 +22,7 @@ struct LiveView: View {
                     stressCard(live)
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 40)
+                .padding(.bottom, 96)
             }
             .scrollIndicators(.hidden)
         }

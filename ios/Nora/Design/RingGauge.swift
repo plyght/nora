@@ -103,7 +103,7 @@ struct ScoreGauge: View {
 
     var body: some View {
         RingGauge(progress: Double(score ?? 0) / 100, tint: tint, lineWidth: lineWidth) {
-            VStack(spacing: 2) {
+            VStack(spacing: 1) {
                 Text(score.map(String.init) ?? "–")
                     .font(NoraFont.hero(size * 0.28))
                     .heroTracking(size * 0.28)

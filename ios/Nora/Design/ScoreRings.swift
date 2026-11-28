@@ -20,7 +20,7 @@ struct ScoreRings: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: Double = 0
 
-    private var band: CGFloat { size * 0.085 }
+    private var band: CGFloat { size * 0.075 }
     private var gap: CGFloat { size * 0.022 }
 
     var body: some View {
@@ -28,7 +28,6 @@ struct ScoreRings: View {
             ForEach(Array(rings.enumerated()), id: \.element.id) { index, ring in
                 let inset = CGFloat(index) * (band + gap)
                 let progress = Double(ring.value ?? 0) / 100
-                let dimmed = ring.metric != focus
                 ZStack {
                     Circle()
                         .inset(by: inset + band / 2)
@@ -36,7 +35,7 @@ struct ScoreRings: View {
                     Circle()
                         .inset(by: inset + band / 2)
                         .trim(from: 0, to: max(0.001, progress * shown))
-                        .stroke(ring.metric.tint.opacity(dimmed ? 0.45 : 1),
+                        .stroke(ring.metric.tint,
                                 style: StrokeStyle(lineWidth: band, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
@@ -45,16 +44,20 @@ struct ScoreRings: View {
             }
 
             if let focused = rings.first(where: { $0.metric == focus }) {
-                VStack(spacing: 0) {
+                let inner = size - CGFloat(rings.count) * (band + gap) * 2
+                VStack(spacing: 1) {
                     Text(focused.value.map(String.init) ?? "–")
-                        .font(NoraFont.hero(size * 0.2))
-                        .heroTracking(size * 0.2)
+                        .font(NoraFont.hero(inner * 0.34))
+                        .heroTracking(inner * 0.34)
                         .foregroundStyle(Palette.textPrimary)
                         .contentTransition(.numericText())
                     Text(focused.metric.title)
-                        .font(.subheadline.weight(.medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(Palette.textSecondary)
                 }
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
+                .frame(width: inner * 0.78)
                 .animation(Motion.standard, value: focus)
             }
         }
@@ -83,6 +86,8 @@ struct SegmentedGauge<Center: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: Double = 0
+    /// The factor under the finger, if any.
+    @State private var selected: Int?
 
     private static var sweep: Double { 0.75 }
     private static var start: Angle { .degrees(135) }
@@ -98,19 +103,79 @@ struct SegmentedGauge<Center: View>: View {
                 let length = ws[i] * usable
                 // Track for this segment.
                 segment(from: from, to: from + length)
-                    .stroke(tint.opacity(0.14), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                // Fill: how well this contributor did.
+                    .stroke(tint.opacity(0.14), style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+                // Fill: how well this contributor did, in this segment's own shade.
                 segment(from: from, to: from + length * seg.fraction.clamped(to: 0.02...1) * shown)
-                    .stroke(tint.opacity(0.55 + 0.45 * seg.fraction),
-                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .stroke(Self.shade(tint, i, of: segments.count),
+                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+                    .opacity(selected == nil || selected == i ? 1 : 0.3)
             }
-            center
+            if let selected, segments.indices.contains(selected) {
+                let c = segments[selected]
+                VStack(spacing: 4) {
+                    Text(c.value)
+                        .font(NoraFont.hero(34))
+                        .foregroundStyle(Palette.textPrimary)
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
+                    Text(c.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Palette.textSecondary)
+                    Text(c.status.0)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(c.status.1)
+                }
+                .frame(maxWidth: 150)
+                .transition(.opacity)
+            } else {
+                center.transition(.opacity)
+            }
         }
         .padding(lineWidth / 2)
+        .contentShape(Circle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { g in pick(at: g.location) }
+                .onEnded { _ in withAnimation(Motion.standard) { selected = nil } }
+        )
+        .animation(Motion.quick, value: selected)
+        .sensoryFeedback(.selection, trigger: selected)
+        .coordinateSpace(.local)
         .onAppear {
             withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @State private var size: CGSize = .zero
+
+    /// Maps a touch to the segment under it (by angle around the arc).
+    private func pick(at p: CGPoint) {
+        let side = min(size.width, size.height)
+        guard side > 0 else { return }
+        let c = CGPoint(x: size.width / 2, y: size.height / 2)
+        var a = atan2(p.y - c.y, p.x - c.x) * 180 / .pi       // -180…180, 0 = east
+        a -= Self.start.degrees                                // relative to arc start
+        while a < 0 { a += 360 }
+        let f = a / 360 / Self.sweep                            // 0…1 along the arc
+        guard f <= 1.02 else { return }
+        let ws = normalizedWeights
+        let totalGap = gapFraction * Double(max(segments.count - 1, 0))
+        let usable = 1 - totalGap
+        var acc = 0.0
+        for i in segments.indices {
+            let end = acc + ws[i] * usable + gapFraction
+            if f <= end { if selected != i { selected = i }; return }
+            acc = end
+        }
+    }
+
+    /// Distinct steps of the metric's hue, light → deep, so neighbouring
+    /// segments read as separate factors.
+    static func shade(_ tint: Color, _ i: Int, of n: Int) -> Color {
+        let t = n > 1 ? Double(i) / Double(n - 1) : 0
+        return t < 0.5 ? tint.mix(with: .white, by: 0.35 * (0.5 - t) * 2)
+                       : tint.mix(with: .black, by: 0.35 * (t - 0.5) * 2)
     }
 
     private var normalizedWeights: [Double] {
@@ -123,5 +188,23 @@ struct SegmentedGauge<Center: View>: View {
         Circle()
             .trim(from: Self.sweep * a, to: Self.sweep * max(a, b))
             .rotation(Self.start)
+    }
+}
+
+/// One quiet line under a segmented gauge: the weakest factor, and how to explore.
+struct SegmentHint: View {
+    let segments: [Contributor]
+
+    var body: some View {
+        if let weakest = segments.min(by: { $0.fraction < $1.fraction }) {
+            HStack(spacing: 6) {
+                Text("Held back by").foregroundStyle(Palette.textSecondary)
+                Text(weakest.title.lowercased()).foregroundStyle(Palette.textPrimary)
+                Text("· touch the ring to explore").foregroundStyle(Palette.textTertiary)
+            }
+            .font(.footnote)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+        }
     }
 }

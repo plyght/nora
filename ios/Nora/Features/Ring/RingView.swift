@@ -125,6 +125,7 @@ struct RingView: View {
                     } label: {
                         if model.isRefreshing { ProgressView() } else { Text("Sync") }
                     }
+                    .foregroundStyle(Palette.canvas)
                     .buttonStyle(.glassProminent)
                     .disabled(model.isRefreshing)
                 }
@@ -210,6 +211,7 @@ struct RingView: View {
                                         model.appBecameActive()
                                     }
                                 }
+                                .foregroundStyle(Palette.canvas)
                                 .buttonStyle(.glassProminent)
                                 .padding(.top, 4)
                             }

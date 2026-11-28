@@ -21,7 +21,7 @@ struct Hypnogram: View, Animatable {
                 guard total > 0 else { return }
                 let lanes = SleepStage.allCases.count
                 let laneH = size.height / CGFloat(lanes)
-                let barH = laneH * 0.62
+                let barH = laneH * 0.78
 
                 for lane in 1..<lanes {
                     var line = Path()
@@ -50,7 +50,7 @@ struct Hypnogram: View, Animatable {
                     let x1 = min(size.width * seg.end.timeIntervalSince(night.start) / total, limit)
                     guard x1 > x0 else { continue }
                     let y = CGFloat(seg.stage.lane) * laneH + (laneH - barH) / 2
-                    let rect = CGRect(x: x0, y: y, width: max(x1 - x0, 1.5), height: barH)
+                    let rect = CGRect(x: x0, y: y, width: max(x1 - x0, 2.5), height: barH)
                     ctx.fill(Path(roundedRect: rect, cornerRadius: min(barH / 2, 3)), with: .color(seg.stage.color))
                 }
 

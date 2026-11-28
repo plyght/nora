@@ -12,14 +12,20 @@ struct LiveAccessory: View {
             HStack(spacing: 10) {
                 HeartDot(beat: live.beatCount, active: live.state == .streaming)
                 if live.isActive, let bpm = live.bpm {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text("\(Int(bpm.rounded()))")
-                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
-                            .contentTransition(.numericText())
-                        Text("bpm").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                    }
-                    if let s = live.stress {
-                        Text("· stress \(Int(s))").font(.system(size: 13)).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text("\(Int(bpm.rounded()))")
+                                .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                                .contentTransition(.numericText())
+                            Text("bpm").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                        }
+                        if let s = live.stress {
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text("Stress").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                                Text("\(Int(s))").font(.system(size: 15, weight: .semibold).monospacedDigit())
+                                    .contentTransition(.numericText())
+                            }
+                        }
                     }
                 } else {
                     Text(live.isActive ? live.state.label : "Live heart rate")

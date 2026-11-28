@@ -96,6 +96,7 @@ final class LiveFeed {
     func stop() {
         demoTask?.cancel()
         demoTask = nil
+        state = .idle
         stopper?()
         stopper = nil
         liveActivity.end()
@@ -115,12 +116,16 @@ final class LiveFeed {
     /// A believable resting-to-light-activity heartbeat: slow drift, respiratory
     /// sinus arrhythmia (HR rises on inhale), small beat-to-beat noise.
     func startDemo(baseline: Baselines) {
+        // Launch can ask twice (load + the Live screen); one stream is enough.
+        guard demoTask == nil || state == .idle else { return }
         begin(stop: {})
         let metrics = LiveMetricsHandle(baseline: LiveBaseline(restingHr: baseline.restingHR, rmssdMs: baseline.hrv))
         demoTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
             self?.update(state: .waitingForSignal)
             try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
             var rng = SplitMix64(seed: UInt64(Date.now.timeIntervalSince1970))
             var phase = 0.0
             var drift = 0.0
