@@ -56,8 +56,8 @@ enum DesktopMCP {
 
         var errorDescription: String? {
             switch self {
-            case .missingHelper: "This Nora installation is missing its Local MCP helper."
-            case .invalidConfiguration: "Could not prepare the Local MCP configuration."
+            case .missingHelper: "This copy of Nora is missing its Local MCP helper. Reinstall Nora to use it."
+            case .invalidConfiguration: "Nora couldn't prepare the app setup."
             }
         }
     }
@@ -70,15 +70,22 @@ struct DesktopMCPSettings: View {
     @State private var error: String?
 
     var body: some View {
-        Section("Local MCP") {
-            Toggle("Allow local read-only access", isOn: Binding(get: { enabled }, set: { setEnabled($0) }))
-            Text("A configured MCP client can read cached ring history and recent heart rate from both sources on this Mac.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if enabled {
-                Button(copied ? "Configuration copied" : "Copy MCP configuration", action: copyConfiguration)
+        Section {
+            Toggle(isOn: Binding(get: { enabled }, set: { setEnabled($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Local MCP")
+                    Text("Lets AI apps on this Mac read your Nora history. Read-only.")
+                        .font(NoraFont.caption)
+                        .foregroundStyle(Palette.textSecondary)
+                }
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if enabled {
+                HStack {
+                    Spacer()
+                    Button(copied ? "Copied" : "Copy app setup", action: copyConfiguration)
+                }
+            }
+            if let error { Text(error).font(NoraFont.caption).foregroundStyle(Palette.textSecondary) }
         }
         .onAppear { enabled = DesktopMCP.enabled }
     }
@@ -96,7 +103,7 @@ struct DesktopMCPSettings: View {
             let configuration = try DesktopMCP.clientConfiguration()
             NSPasteboard.general.clearContents()
             copied = NSPasteboard.general.setString(configuration, forType: .string)
-            error = copied ? nil : "Could not copy the Local MCP configuration."
+            error = copied ? nil : "Nora couldn't copy the app setup."
         } catch {
             self.error = error.localizedDescription
         }

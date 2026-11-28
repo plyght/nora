@@ -222,10 +222,10 @@ nonisolated enum DesktopRelayError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unauthorized: "The relay rejected the read token. Check it in Ring settings."
-        case let .http(status): "The relay returned HTTP \(status)."
-        case .setupFile: "Relay setup requires a private file owned by this Mac user."
-        case .tailscaleUnavailable: "Open Tailscale and connect to your tailnet, then try again."
+        case .unauthorized: "Your iPhone no longer accepts this Mac. Find it again in Settings."
+        case .http: "Your iPhone's relay isn't responding right now."
+        case .setupFile: "The relay settings file must be private to your Mac account."
+        case .tailscaleUnavailable: "Turn on Tailscale on this Mac, then try again."
         }
     }
 }
