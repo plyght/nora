@@ -445,7 +445,11 @@ impl Nora {
                     .text_size(text::LABEL)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if active { t.text } else { t.text_secondary })
-                    .when(active, |this| this.bg(t.selected()).shadow_sm())
+                    .when(active, |this| {
+                        // A raised pill: the lighter tone in each appearance.
+                        this.bg(if t.dark() { t.raised } else { t.canvas })
+                            .shadow_sm()
+                    })
                     .when(!active, |this| this.hover(move |style| style.bg(hover)))
                     .child(icon(
                         page.icon(),

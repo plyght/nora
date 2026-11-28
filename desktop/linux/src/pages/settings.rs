@@ -786,11 +786,17 @@ fn pairing_panel(t: &Theme, pairing: &RelayPairing, wide: bool) -> Div {
                 )
                 .child(body(
                     t,
-                    format!(
-                        "Check that your iPhone shows the fingerprint {}. Then finish setup here.",
-                        pairing.fingerprint
-                    ),
+                    "Check that your iPhone shows the same fingerprint, then connect below.",
                 ))
+                .child(
+                    div()
+                        .pt(px(4.0))
+                        .font_family(MONO_FONT)
+                        .text_size(px(28.0))
+                        .line_height(px(34.0))
+                        .text_color(t.text)
+                        .child(pairing.fingerprint.clone()),
+                )
                 .child(caption(t, closes));
         }
     }
