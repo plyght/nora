@@ -111,32 +111,33 @@ struct MainTabs: View {
 /// the right, and the ring button.
 struct ScreenHeader: View {
     let title: String
-    var date: Date = .now
+    var date: Date? = .now
     @Binding var showRing: Bool
-    @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 34, weight: .bold))
-                    .tracking(-0.8)
+                    .font(.largeTitle.weight(.bold))
                     .foregroundStyle(Palette.textPrimary)
-                Circle().fill(.tint).frame(width: 7, height: 7)
+                if let date {
+                    Text(date, format: .dateTime.month(.wide).day())
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Palette.textSecondary)
+                }
             }
             Spacer()
-            Text(date, format: .dateTime.month(.wide).day())
-                .font(NoraFont.callout)
-                .foregroundStyle(Palette.textSecondary)
             Button { showRing = true } label: {
-                RingGlyph(size: 22)
-                    .frame(width: 40, height: 40)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Palette.textPrimary)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .accessibilityLabel("Ring and settings")
-            .padding(.leading, 6)
         }
         .padding(.horizontal, 20)
+        .padding(.top, 4)
     }
 }

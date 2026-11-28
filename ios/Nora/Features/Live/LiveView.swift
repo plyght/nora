@@ -58,7 +58,7 @@ struct LiveView: View {
         let resting = model.snapshot?.baselines.restingHR ?? 60
         // Fill tracks effort: resting → 0.15, ~180 → full.
         let progress = bpm.map { 0.15 + 0.85 * (($0 - resting) / (180 - resting)).clamped(to: 0...1) } ?? 0
-        return RingGauge(progress: progress, tint: Palette.heart, lineWidth: 16, beat: live.beatCount) {
+        return RingGauge(progress: progress, tint: Palette.heart, lineWidth: 20, beat: live.beatCount) {
             VStack(spacing: 0) {
                 Text(bpm.map { "\(Int($0.rounded()))" } ?? "––")
                     .font(NoraFont.hero(88))
@@ -135,10 +135,6 @@ struct LiveView: View {
                 StressBar(value: live.stress)
                 if live.stressTrace.count > 2 {
                     Chart(live.stressTrace.suffix(120).map { TimedValue(date: $0.0, value: $0.1) }) { s in
-                        AreaMark(x: .value("t", s.date), y: .value("stress", s.value))
-                            .foregroundStyle(LinearGradient(colors: [Palette.stress.opacity(0.35), Palette.stress.opacity(0)],
-                                                            startPoint: .top, endPoint: .bottom))
-                            .interpolationMethod(.monotone)
                         LineMark(x: .value("t", s.date), y: .value("stress", s.value))
                             .foregroundStyle(Palette.stress)
                             .interpolationMethod(.monotone)

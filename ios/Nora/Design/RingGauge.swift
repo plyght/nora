@@ -10,45 +10,37 @@ struct RingGauge<Center: View>: View {
     /// 0…1
     var progress: Double
     var tint: Color
-    var lineWidth: CGFloat = 14
+    var lineWidth: CGFloat = 18
     /// Incremented once per heartbeat to trigger a pulse; nil = static.
     var beat: Int?
+    /// Small chips drop the ticks and knob.
+    var compact = false
     @ViewBuilder var center: Center
 
-    @Environment(\.ringFinish) private var finish
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: Double = 0
     @State private var pulse = false
 
+    /// Open arc: 270°, gap at the bottom.
+    private static let sweep = 0.75
+    private static let start = Angle.degrees(135)
+
     var body: some View {
         ZStack {
-            // Metal track — the ring itself.
-            Circle()
-                .strokeBorder(
-                    AngularGradient(colors: finish.metal + [finish.metal[0]], center: .center),
-                    lineWidth: lineWidth
-                )
-                .opacity(0.22)
-
-            // Progress arc.
-            Circle()
-                .inset(by: lineWidth / 2)
-                .trim(from: 0, to: shown)
-                .stroke(
-                    AngularGradient(
-                        colors: [tint.opacity(0.55), tint, finish.metal[0].mix(with: tint, by: 0.6)],
-                        center: .center,
-                        startAngle: .degrees(0),
-                        endAngle: .degrees(360 * max(shown, 0.01))
-                    ),
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-                .shadow(color: tint.opacity(0.45), radius: pulse ? 18 : 10)
-
+            // Track.
+            arc(to: 1)
+                .stroke(tint.opacity(0.16), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            // Value.
+            arc(to: max(shown, 0.001))
+                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            if !compact {
+                ticks
+                knob
+            }
             center
         }
-        .scaleEffect(pulse ? 1.015 : 1)
+        .padding(lineWidth / 2)
+        .scaleEffect(pulse ? 1.02 : 1)
         .onAppear {
             withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = progress }
         }
@@ -57,10 +49,47 @@ struct RingGauge<Center: View>: View {
         }
         .onChange(of: beat) { _, _ in
             guard !reduceMotion else { return }
-            withAnimation(.easeOut(duration: 0.12)) { pulse = true }
-            withAnimation(.easeOut(duration: 0.45).delay(0.12)) { pulse = false }
+            withAnimation(.easeOut(duration: 0.1)) { pulse = true }
+            withAnimation(.easeOut(duration: 0.4).delay(0.1)) { pulse = false }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func arc(to fraction: Double) -> some Shape {
+        Circle()
+            .trim(from: 0, to: Self.sweep * fraction.clamped(to: 0...1))
+            .rotation(Self.start)
+    }
+
+    /// Fine marks every 10%, just inside the band.
+    private var ticks: some View {
+        Canvas { ctx, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            let r = min(size.width, size.height) / 2 - lineWidth * 0.95
+            for i in 0...10 {
+                let a = Self.start.radians + Self.sweep * 2 * .pi * Double(i) / 10
+                let len: CGFloat = i % 5 == 0 ? 6 : 3
+                var p = Path()
+                p.move(to: CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r))
+                p.addLine(to: CGPoint(x: c.x + cos(a) * (r - len), y: c.y + sin(a) * (r - len)))
+                ctx.stroke(p, with: .color(Palette.textTertiary.opacity(0.7)), lineWidth: 1.2)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// A solid knob where the value lands.
+    private var knob: some View {
+        GeometryReader { geo in
+            let r = min(geo.size.width, geo.size.height) / 2
+            let a = Self.start.radians + Self.sweep * 2 * .pi * shown.clamped(to: 0...1)
+            Circle()
+                .fill(Palette.canvas)
+                .overlay(Circle().strokeBorder(tint, lineWidth: lineWidth * 0.3))
+                .frame(width: lineWidth * 0.95, height: lineWidth * 0.95)
+                .position(x: geo.size.width / 2 + cos(a) * r, y: geo.size.height / 2 + sin(a) * r)
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -70,14 +99,14 @@ struct ScoreGauge: View {
     let label: String
     let tint: Color
     var size: CGFloat = 220
-    var lineWidth: CGFloat = 14
+    var lineWidth: CGFloat = 18
 
     var body: some View {
         RingGauge(progress: Double(score ?? 0) / 100, tint: tint, lineWidth: lineWidth) {
             VStack(spacing: 2) {
                 Text(score.map(String.init) ?? "–")
-                    .font(NoraFont.hero(size * 0.3))
-                    .heroTracking(size * 0.3)
+                    .font(NoraFont.hero(size * 0.28))
+                    .heroTracking(size * 0.28)
                     .foregroundStyle(Palette.textPrimary)
                     .contentTransition(.numericText())
                 Text(label).sectionLabel()

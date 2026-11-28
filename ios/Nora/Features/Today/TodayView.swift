@@ -15,7 +15,7 @@ struct TodayView: View {
 
             ScrollView {
                 VStack(spacing: 24) {
-                    ScreenHeader(title: (day?.date ?? .now).formatted(.dateTime.weekday(.abbreviated)),
+                    ScreenHeader(title: (day?.date ?? .now).formatted(.dateTime.weekday(.wide)),
                                  date: day?.date ?? .now, showRing: $showRing)
                     if let snapshot = model.snapshot, let day {
                         DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
@@ -59,7 +59,7 @@ struct TodayView: View {
                         withAnimation(Motion.standard) { focus = m }
                     } label: {
                         HStack(spacing: 8) {
-                            RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 3) {
+                            RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 4, compact: true) {
                                 EmptyView()
                             }
                             .frame(width: 22, height: 22)
@@ -146,15 +146,14 @@ struct Digest: View {
 
     var body: some View {
         sentence
-            .font(.system(size: 24, weight: .medium))
-            .tracking(-0.4)
-            .lineSpacing(3)
+            .font(.title3)
+            .lineSpacing(2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
     }
 
     private var sentence: Text {
-        let grey = Palette.textTertiary
+        let grey = Palette.textSecondary
         let hi = Palette.textPrimary
         var parts: [Text] = [Text("\(greeting). ").foregroundStyle(grey)]
         if let n = day.night {

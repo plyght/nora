@@ -17,6 +17,7 @@ final class AppModel {
 
     let ring = RingService()
     let accessories = AccessoryManager()
+    let locator = RingLocator()
     let connection = RingConnection()
     let live = LiveFeed()
 
@@ -55,6 +56,7 @@ final class AppModel {
         else if defaults.bool(forKey: "NoraDemo") { mode = .demo }
         if let f = defaults.string(forKey: "NoraFinish").flatMap(RingFinish.init) { finish = f }
         live.finish = finish
+        connection.locator = locator
         // Last-known data on the very first frame.
         if mode == .ring { snapshot = SnapshotCache.load() }
     }

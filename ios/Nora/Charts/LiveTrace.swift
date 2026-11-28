@@ -41,17 +41,13 @@ struct LiveTrace: View {
                 .init(color: color.opacity(0.9), location: 0.55),
                 .init(color: color, location: 1),
             ])
-            ctx.fill(fill, with: .linearGradient(
-                Gradient(colors: [color.opacity(0.18), color.opacity(0)]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            ctx.stroke(path, with: .linearGradient(fade, startPoint: .zero,
-                                                   endPoint: CGPoint(x: size.width, y: 0)),
+            _ = fill; _ = fade
+            ctx.stroke(path, with: .color(color),
                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
 
             let head = point(visible.last!)
             ctx.fill(Path(ellipseIn: CGRect(x: head.x - 4, y: head.y - 4, width: 8, height: 8)), with: .color(color))
-            ctx.fill(Path(ellipseIn: CGRect(x: head.x - 10, y: head.y - 10, width: 20, height: 20)),
-                     with: .color(color.opacity(0.18)))
+
         }
         .accessibilityHidden(true)
     }

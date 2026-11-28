@@ -34,7 +34,7 @@ struct SleepView: View {
 
     private func hero(_ night: SleepNight, score: Score) -> some View {
         VStack(spacing: 18) {
-            RingGauge(progress: Double(score.value ?? 0) / 100, tint: Palette.sleep, lineWidth: 14) {
+            RingGauge(progress: Double(score.value ?? 0) / 100, tint: Palette.sleep) {
                 VStack(spacing: 2) {
                     Text(Format.duration(night.totalSleep))
                         .font(NoraFont.hero(46))
@@ -151,10 +151,6 @@ struct NightSignal: View {
             }
             if values.count > 1 {
                 Chart(values) { v in
-                    AreaMark(x: .value("t", v.date), yStart: .value("min", lo), yEnd: .value(unit, v.value))
-                        .foregroundStyle(LinearGradient(colors: [tint.opacity(0.28), tint.opacity(0)],
-                                                        startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.monotone)
                     LineMark(x: .value("t", v.date), y: .value(unit, v.value))
                         .foregroundStyle(tint)
                         .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round))
@@ -164,12 +160,12 @@ struct NightSignal: View {
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
                         AxisGridLine().foregroundStyle(Palette.hairline)
-                        AxisValueLabel().foregroundStyle(Palette.textTertiary)
+                        AxisValueLabel().foregroundStyle(Palette.textSecondary)
                     }
                 }
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .hour, count: 2)) { _ in
-                        AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textTertiary)
+                        AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textSecondary)
                     }
                 }
                 .frame(height: 96)

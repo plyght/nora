@@ -38,12 +38,12 @@ struct DayTimeline: View {
             .chartYAxis {
                 AxisMarks(position: .trailing, values: [50, 100, 150]) { _ in
                     AxisGridLine().foregroundStyle(Palette.hairline)
-                    AxisValueLabel().foregroundStyle(Palette.textTertiary)
+                    AxisValueLabel().foregroundStyle(Palette.textSecondary)
                 }
             }
             .chartXAxis {
                 AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
-                    AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textTertiary)
+                    AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textSecondary)
                 }
             }
             .frame(height: 170)

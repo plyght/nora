@@ -34,7 +34,7 @@ struct ActivityView: View {
 
     private func hero(_ a: ActivityDay) -> some View {
         VStack(spacing: 18) {
-            RingGauge(progress: min(a.goalProgress, 1), tint: Palette.activity, lineWidth: 14) {
+            RingGauge(progress: min(a.goalProgress, 1), tint: Palette.activity) {
                 VStack(spacing: 2) {
                     Text(a.steps.formatted())
                         .font(NoraFont.hero(48))
@@ -66,7 +66,7 @@ struct ActivityView: View {
     @ViewBuilder
     private func sections(_ a: ActivityDay, day: DayRecord, snapshot: HealthSnapshot) -> some View {
         VStack(spacing: 14) {
-            SectionHeader(title: "Movement", detail: "Every 15 minutes")
+            SectionHeader(title: "Movement", detail: "By hour")
             Card {
                 IntensityChart(values: a.intensity)
                     .frame(height: 140)
@@ -100,12 +100,12 @@ struct ActivityView: View {
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
                         AxisGridLine().foregroundStyle(Palette.hairline)
-                        AxisValueLabel().foregroundStyle(Palette.textTertiary)
+                        AxisValueLabel().foregroundStyle(Palette.textSecondary)
                     }
                 }
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .day, count: 2)) { _ in
-                        AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textTertiary)
+                        AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textSecondary)
                     }
                 }
                 .frame(height: 130)
@@ -132,30 +132,40 @@ struct ActivityView: View {
     }
 }
 
+/// Movement through the day as 24 hourly bars — readable at a glance, unlike 96
+/// hair-thin 15-minute stalks. Height = average intensity above rest.
 struct IntensityChart: View {
     let values: [TimedValue]
 
+    private var hourly: [TimedValue] {
+        let cal = Calendar.current
+        let groups = Dictionary(grouping: values) { cal.dateInterval(of: .hour, for: $0.date)?.start ?? $0.date }
+        return groups.map { hour, vs in
+            TimedValue(date: hour, value: vs.map { max(0, $0.value - 1) }.reduce(0, +) / Double(vs.count))
+        }
+        .sorted { $0.date < $1.date }
+    }
+
     var body: some View {
-        Chart(values) { v in
-            BarMark(x: .value("time", v.date, unit: .minute), y: .value("MET", max(0, v.value - 1)),
-                    width: .fixed(2.5))
+        Chart(hourly) { v in
+            BarMark(x: .value("hour", v.date, unit: .hour), y: .value("intensity", max(v.value, 0.08)),
+                    width: .ratio(0.62))
                 .foregroundStyle(color(v.value))
                 .clipShape(.capsule)
         }
         .chartYAxis(.hidden)
         .chartXAxis {
             AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
-                AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textTertiary)
+                AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textSecondary)
             }
         }
-        .accessibilityLabel("Movement intensity through the day")
+        .accessibilityLabel("Movement intensity by hour")
     }
 
-    private func color(_ met: Double) -> Color {
-        switch met {
-        case ..<1.5: Palette.textTertiary.opacity(0.5)
-        case ..<3: Palette.activity.opacity(0.45)
-        case ..<6: Palette.activity.opacity(0.75)
+    private func color(_ v: Double) -> Color {
+        switch v {
+        case ..<0.4: Palette.activity.opacity(0.28)
+        case ..<2: Palette.activity.opacity(0.6)
         default: Palette.activity
         }
     }

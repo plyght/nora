@@ -13,9 +13,6 @@ struct Sparkline: View {
             let pts = points(in: geo.size)
             ZStack {
                 if pts.count > 1 {
-                    fillPath(pts, height: geo.size.height)
-                        .fill(LinearGradient(colors: [color.opacity(0.22), color.opacity(0)],
-                                             startPoint: .top, endPoint: .bottom))
                     linePath(pts)
                         .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
                     if showsEndDot, let last = pts.last {

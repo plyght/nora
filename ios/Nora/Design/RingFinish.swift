@@ -131,6 +131,6 @@ private struct RingFinishModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.ringFinish, finish)
-            .tint(scheme == .dark ? finish.accent : finish.accentInk)
+            .tint(Palette.textPrimary)
     }
 }

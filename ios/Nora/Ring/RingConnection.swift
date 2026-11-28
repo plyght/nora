@@ -68,6 +68,21 @@ final class RingConnection {
     /// How often the live stream pauses for an incremental history sync.
     static let resyncInterval: Duration = .seconds(300)
 
+    /// Notified of link up/down so the last-seen location stays right.
+    var locator: RingLocator?
+    /// The live BLE link, for RSSI reads by the ring finder.
+    private(set) var activeLink: RingLink?
+
+    var isConnected: Bool {
+        switch phase {
+        case .syncing, .live, .paused: true
+        default: false
+        }
+    }
+
+    /// RSSI of the connected link, if any.
+    func rssi() async -> Double? { await activeLink?.readRSSI() }
+
     private var loop: Task<Void, Never>?
     private var liveSession: RingSession?
     private var syncRequested = false
@@ -110,10 +125,14 @@ final class RingConnection {
                 let connected = try await link.connect(timeout: RingService.peripheralID == nil ? 20 : nil)
                 wasConnected = true
                 RingService.peripheralID = connected.id
+                activeLink = link
+                locator?.ringConnected()
                 let pump = Task.detached { for await f in link.frames { slot.push(f) } }
                 defer {
                     pump.cancel()
                     link.disconnect()
+                    activeLink = nil
+                    locator?.ringDisconnected()
                 }
                 backoff = 2
                 // Reopening shortly after a sync? Go live immediately; history can wait
@@ -139,6 +158,7 @@ final class RingConnection {
                     lastError = nil
                     UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
                     syncRequested = false
+                    locator?.ringStillConnected()
                     await onSynced()
                     finishWaiters()
                     }

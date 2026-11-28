@@ -16,15 +16,15 @@ nonisolated enum Palette {
 
     // MARK: Text
     static let textPrimary = dynamic(dark: 0xF4F3F0, light: 0x14151A)
-    static let textSecondary = dynamic(dark: 0xF4F3F0, darkAlpha: 0.60, light: 0x14151A, lightAlpha: 0.58)
-    static let textTertiary = dynamic(dark: 0xF4F3F0, darkAlpha: 0.36, light: 0x14151A, lightAlpha: 0.36)
+    static let textSecondary = dynamic(dark: 0xF4F3F0, darkAlpha: 0.72, light: 0x14151A, lightAlpha: 0.66)
+    static let textTertiary = dynamic(dark: 0xF4F3F0, darkAlpha: 0.52, light: 0x14151A, lightAlpha: 0.50)
 
     // MARK: Metric hues
-    static let readiness = dynamic(dark: 0xA9CDB4, light: 0x4C8A63)   // sage
-    static let sleep = dynamic(dark: 0xA3AEF2, light: 0x5563C9)       // periwinkle
-    static let activity = dynamic(dark: 0xF0BC93, light: 0xC0723A)    // apricot
-    static let heart = dynamic(dark: 0xEBA3AE, light: 0xC2566A)       // rose
-    static let stress = dynamic(dark: 0xE7CB92, light: 0xA9832F)      // wheat
+    static let readiness = dynamic(dark: 0x7FD3A2, light: 0x2E8A57)   // sage
+    static let sleep = dynamic(dark: 0x8E9BFF, light: 0x4A57D6)       // periwinkle
+    static let activity = dynamic(dark: 0xFFA463, light: 0xD9661E)    // apricot
+    static let heart = dynamic(dark: 0xFF7B8C, light: 0xD63F58)       // rose
+    static let stress = dynamic(dark: 0xF2C14E, light: 0xB98912)      // wheat
     static let oxygen = dynamic(dark: 0x9FD3DD, light: 0x3B8797)      // glacier
     static let temperature = dynamic(dark: 0xC9A9E8, light: 0x7E58B0) // lilac
 

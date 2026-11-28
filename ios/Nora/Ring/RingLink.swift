@@ -59,6 +59,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     private var connectCont: CheckedContinuation<Connected, Error>?
     private var writeCont: CheckedContinuation<Void, Error>?
+    private var rssiConts: [CheckedContinuation<Double?, Never>] = []
     private var frameCont: AsyncStream<Data>.Continuation?
     private var closed = false
 
@@ -127,6 +128,30 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
                 p.writeValue(data, for: c, type: .withResponse)
             }
         }
+    }
+
+    // MARK: Signal strength
+
+    /// Current RSSI of the connected link (dBm), for the ring finder.
+    func readRSSI() async -> Double? {
+        await withCheckedContinuation { (cont: CheckedContinuation<Double?, Never>) in
+            queue.async {
+                guard !self.closed, let p = self.peripheral, p.state == .connected else {
+                    cont.resume(returning: nil); return
+                }
+                self.lock.withLock { self.rssiConts.append(cont) }
+                p.readRSSI()
+            }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        let value: Double? = error == nil ? RSSI.doubleValue : nil
+        let waiting = lock.withLock { () -> [CheckedContinuation<Double?, Never>] in
+            defer { rssiConts.removeAll() }
+            return rssiConts
+        }
+        waiting.forEach { $0.resume(returning: value) }
     }
 
     // MARK: Central delegate
@@ -277,10 +302,13 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         flushHistory()
         central?.stopScan()
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
-        lock.withLock {
+        let rssiWaiting = lock.withLock { () -> [CheckedContinuation<Double?, Never>] in
             connectCont?.resume(throwing: error); connectCont = nil
             writeCont?.resume(throwing: error); writeCont = nil
+            defer { rssiConts.removeAll() }
+            return rssiConts
         }
+        rssiWaiting.forEach { $0.resume(returning: nil) }
         frameCont?.finish()
     }
 }

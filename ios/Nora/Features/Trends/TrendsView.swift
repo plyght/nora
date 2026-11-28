@@ -11,7 +11,7 @@ struct TrendsView: View {
             Atmosphere(mood: Palette.temperature, intensity: 0.4, height: 0.5)
             ScrollView {
                 VStack(spacing: 20) {
-                    ScreenHeader(title: "Trends", showRing: $showRing)
+                    ScreenHeader(title: "Trends", date: nil, showRing: $showRing)
                     Picker("Range", selection: $range) {
                         Text("2 weeks").tag(14)
                         Text("Month").tag(30)
@@ -111,10 +111,6 @@ struct TrendCard: View {
                         .foregroundStyle(metric.tint.opacity(0.8))
                         .clipShape(.rect(cornerRadius: 3))
                 } else {
-                    AreaMark(x: .value("day", p.date, unit: .day), y: .value(title, p.value))
-                        .foregroundStyle(LinearGradient(colors: [metric.tint.opacity(0.22), metric.tint.opacity(0)],
-                                                        startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.monotone)
                     LineMark(x: .value("day", p.date, unit: .day), y: .value(title, p.value))
                         .foregroundStyle(metric.tint)
                         .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -131,7 +127,7 @@ struct TrendCard: View {
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
                 AxisGridLine().foregroundStyle(Palette.hairline)
-                AxisValueLabel().foregroundStyle(Palette.textTertiary)
+                AxisValueLabel().foregroundStyle(Palette.textSecondary)
             }
         }
         .chartXAxis {

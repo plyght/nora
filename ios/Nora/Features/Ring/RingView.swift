@@ -5,6 +5,7 @@ struct RingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmForget = false
+    @State private var showFind = false
     @State private var importing = false
     @State private var hasCustomModel = Ring3DScene.customModelURL != nil
     @AppStorage("ring.keepModelMaterials") private var keepModelMaterials = false
@@ -20,6 +21,29 @@ struct RingView: View {
                         .padding(.horizontal, 16)
 
                     syncSection
+
+                    Button { showFind = true } label: {
+                        Card(padding: 16) {
+                            HStack(spacing: 14) {
+                                Image(systemName: "location.viewfinder")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(Palette.textPrimary)
+                                    .frame(width: 40, height: 40)
+                                    .background(Palette.surfaceRaised, in: .circle)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Find My Ring").font(NoraFont.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+                                    Text(model.locator.lastSeen.map { $0.connected ? "With you now" : "Last seen \(Format.relative($0.date))" } ?? "Last-seen location and nearby finder")
+                                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Palette.textTertiary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.pressable)
+                    .padding(.horizontal, 16)
+                    .sheet(isPresented: $showFind) { FindRingView() }
                     if model.mode == .ring { backgroundSection }
                     liveActivitySection
 
@@ -239,12 +263,10 @@ struct RingCard: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(LinearGradient(colors: [finish.metal[1].opacity(0.55), finish.metal[2].opacity(0.9), Color(hex: 0x0D0E11)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .fill(Color(hex: 0x141518))
                 .overlay(
                     RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0.05)],
-                                                     startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                        .strokeBorder(.white.opacity(0.08), lineWidth: 1)
                 )
 
             Ring3DView(finish: finish, shape: shape, usSize: usSize, interactive: false, modelRevision: modelRevision)
@@ -272,7 +294,7 @@ struct RingCard: View {
         }
         .frame(height: 210)
         .clipShape(.rect(cornerRadius: 28, style: .continuous))
-        .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+        
         .environment(\.colorScheme, .dark)
     }
 
