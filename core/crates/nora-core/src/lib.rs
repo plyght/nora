@@ -14,6 +14,7 @@ use serde_json::json;
 uniffi::setup_scaffolding!();
 
 pub mod live;
+pub mod passive;
 pub mod local_mcp;
 
 /// Build/version string — a trivial call to validate the FFI round-trip.
@@ -68,11 +69,48 @@ pub fn hourly_hr_json(db_path: String, tz_offset: i64, days: u32) -> String {
     }
 }
 
+/// [`summary_json`] with the UTC offset in **minutes**, so half- and
+/// quarter-hour zones (India, Nepal, parts of Australia, …) keep their exact
+/// offset instead of being truncated to whole hours. Note the summary still
+/// applies one fixed offset to every night; nights on the other side of a DST
+/// change are labelled with the current offset.
+#[uniffi::export]
+pub fn summary_json_minutes(db_path: String, tz_offset_minutes: i32) -> String {
+    match oura_summary::build_summary(
+        std::path::Path::new(&db_path),
+        offset_hours(tz_offset_minutes),
+        &oura_summary::NoModelRunner,
+    ) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
+/// [`hourly_hr_json`] with the UTC offset in minutes (see [`summary_json_minutes`]).
+#[uniffi::export]
+pub fn hourly_hr_json_minutes(db_path: String, tz_offset_minutes: i32, days: u32) -> String {
+    match oura_summary::hourly_hr::hourly_hr(
+        std::path::Path::new(&db_path),
+        offset_hours(tz_offset_minutes),
+        days,
+    ) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
+/// Minutes from UTC → the fractional hours `oura_summary` takes.
+pub fn offset_hours(tz_offset_minutes: i32) -> f64 {
+    f64::from(tz_offset_minutes) / 60.0
+}
+
+/// Read-only summary + hourly HR. `tz_offset_minutes` is minutes from UTC.
 pub fn health_history_read_only(
     db: &std::path::Path,
-    tz_offset: i64,
+    tz_offset_minutes: i32,
     days: u32,
 ) -> Result<(serde_json::Value, serde_json::Value), String> {
+    let tz_offset = offset_hours(tz_offset_minutes);
     let summary = oura_summary::build_summary_read_only(db, tz_offset, &oura_summary::NoModelRunner)
         .map_err(|error| error.to_string())?;
     let hourly =
@@ -319,6 +357,318 @@ pub struct SyncReport {
     pub events_synced: u32,
     pub inserted: u32,
     pub next_cursor: u32,
+    /// Measurement features read at the start of this sync (see
+    /// [`SYNC_CHECKED_FEATURES`]); a feature whose status could not be read is
+    /// omitted.
+    pub features: Vec<RingFeatureStatus>,
+}
+
+/// One ring measurement feature as seen at the start of a sync.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RingFeatureStatus {
+    /// Feature id (`0x02` daytime HR, `0x03` exercise HR, `0x04` SpO2, `0x08`
+    /// resting HR).
+    pub feature: u8,
+    /// Mode as read, before any change (`0` off, `1` automatic, `2` requested,
+    /// `3` connected-live).
+    pub mode: u8,
+    pub subscription: u8,
+    /// Nora switched this feature from OFF to AUTOMATIC during this sync.
+    pub enabled_by_nora: bool,
+    /// DAYTIME_HR only: the ring was left in CONNECTED_LIVE with no live session
+    /// running (crash / swipe-away / lost link), and this sync put it back to its
+    /// rest state.
+    pub rested_by_nora: bool,
+}
+
+/// Daytime HR's normal (not-live) configuration on a given ring. Recorded by each
+/// sync that finds the ring rested and persisted in the ring DB's `store_meta`
+/// (`daytime_hr_rest:<serial>`), so it survives app restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RestState {
+    pub mode: u8,
+    pub subscription: u8,
+}
+
+impl Default for RestState {
+    /// What Nora assumes when it never saw the ring rested: the ring's default
+    /// AUTOMATIC mode and no app subscription.
+    fn default() -> Self {
+        use oura_protocol::protocol::{feature_mode, subscription_mode};
+        Self { mode: feature_mode::AUTOMATIC, subscription: subscription_mode::OFF }
+    }
+}
+
+/// Marks a running `live` call for as long as the guard lives.
+pub(crate) struct LiveRunning<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl<'a> LiveRunning<'a> {
+    pub(crate) fn enter(flag: &'a std::sync::atomic::AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for LiveRunning<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What the rest watchdog does with DAYTIME_HR.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RestAction {
+    /// A rested ring: remember this as its rest state.
+    record: Option<RestState>,
+    /// Writes that put the ring back to rest (subscription first, then mode).
+    set_subscription: Option<u8>,
+    set_mode: Option<u8>,
+    /// Drop the persisted "a passive session owns the subscription" marker.
+    clear_passive_marker: bool,
+}
+
+/// What Nora is doing with DAYTIME_HR right now, for the rest watchdog.
+#[derive(Debug, Clone, Copy, Default)]
+struct RestInputs {
+    /// A `live` call is running on this session.
+    live_running: bool,
+    /// A `passive` call is running on this session (it owns the subscription).
+    passive_running: bool,
+    /// A passive session recorded that it changed the subscription and has not
+    /// yet restored it (persisted, so it survives a crash).
+    passive_marker: bool,
+    /// The ring's recorded rest state.
+    known: Option<RestState>,
+}
+
+/// The "lost night" watchdog. A ring left in CONNECTED_LIVE after the app crashed,
+/// was swiped away or lost the link mid-live streams all night and runs no
+/// nocturnal pipeline; a subscription a crashed passive session left at LATEST is
+/// harmless to measurement but still Nora's to undo. Whenever no live / passive
+/// call is running:
+///
+/// * CONNECTED_LIVE → the recorded rest state (default AUTOMATIC + subscription
+///   OFF);
+/// * a leftover passive subscription → the recorded rest subscription (default
+///   OFF), mode untouched;
+/// * otherwise the ring is at rest: nothing is written, its state is recorded.
+fn daytime_hr_rest_action(inputs: RestInputs, mode: u8, subscription: u8) -> RestAction {
+    use oura_protocol::protocol::feature_mode;
+    if inputs.live_running || inputs.passive_running || mode > feature_mode::CONNECTED_LIVE {
+        return RestAction::default();
+    }
+    let target = inputs.known.unwrap_or_default();
+    let set_subscription = (subscription != target.subscription).then_some(target.subscription);
+    if mode == feature_mode::CONNECTED_LIVE {
+        return RestAction {
+            record: None,
+            set_subscription,
+            set_mode: Some(target.mode),
+            clear_passive_marker: inputs.passive_marker,
+        };
+    }
+    if inputs.passive_marker {
+        return RestAction {
+            record: None,
+            set_subscription,
+            set_mode: None,
+            clear_passive_marker: true,
+        };
+    }
+    RestAction {
+        record: Some(RestState { mode, subscription }),
+        ..RestAction::default()
+    }
+}
+
+fn rest_meta_key(serial: &str) -> String {
+    format!("daytime_hr_rest:{serial}")
+}
+
+fn passive_meta_key(serial: &str) -> String {
+    format!("daytime_hr_passive:{serial}")
+}
+
+fn load_meta(db_path: &str, key: &str) -> Option<String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    conn.query_row("SELECT value FROM store_meta WHERE key = ?1", [key], |row| row.get(0))
+        .ok()
+}
+
+fn save_meta(db_path: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_secs(1)).map_err(|e| e.to_string())?;
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+        .map_err(|e| e.to_string())?;
+    match value {
+        Some(value) => conn.execute(
+            "INSERT INTO store_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        ),
+        None => conn.execute("DELETE FROM store_meta WHERE key = ?1", [key]),
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn load_rest_state(db_path: &str, serial: &str) -> Option<RestState> {
+    let value: serde_json::Value = serde_json::from_str(&load_meta(db_path, &rest_meta_key(serial))?).ok()?;
+    let field = |name: &str| value[name].as_u64().and_then(|v| u8::try_from(v).ok());
+    Some(RestState { mode: field("mode")?, subscription: field("subscription")? })
+}
+
+fn save_rest_state(db_path: &str, serial: &str, rest: RestState) -> Result<(), String> {
+    let value = json!({"mode": rest.mode, "subscription": rest.subscription}).to_string();
+    save_meta(db_path, &rest_meta_key(serial), Some(&value))
+}
+
+/// Where the rest record lives for one ring: its DB and serial. Without one the
+/// record is kept in memory on the session only.
+#[derive(Clone, Copy)]
+struct RestStore<'a> {
+    db_path: &'a str,
+    serial: &'a str,
+}
+
+impl RestStore<'_> {
+    fn passive_marker(&self) -> bool {
+        load_meta(self.db_path, &passive_meta_key(self.serial)).is_some()
+    }
+    fn set_passive_marker(&self, on: bool) -> Result<(), String> {
+        save_meta(self.db_path, &passive_meta_key(self.serial), on.then_some("1"))
+    }
+}
+
+impl RingSession {
+    /// The rest watchdog's inputs for this session (and ring DB, when known).
+    fn rest_inputs(&self, store: Option<RestStore<'_>>) -> RestInputs {
+        RestInputs {
+            live_running: self.live_running.load(Ordering::SeqCst),
+            passive_running: self.passive_running.load(Ordering::SeqCst),
+            passive_marker: store.is_some_and(|store| store.passive_marker()),
+            known: store
+                .and_then(|store| load_rest_state(store.db_path, store.serial))
+                .or(*self.rest.lock().unwrap_or_else(|e| e.into_inner())),
+        }
+    }
+
+    /// Apply the rest watchdog to an already-read DAYTIME_HR status. Caller holds
+    /// `commands`. Returns whether Nora restored anything.
+    async fn apply_rest<T: Transport>(
+        &self,
+        client: &OuraClient<T>,
+        status: &oura_link::client::FeatureStatus,
+        store: Option<RestStore<'_>>,
+        progress: &(dyn Fn(String) + Sync),
+    ) -> bool {
+        use oura_protocol::protocol::feature;
+        let action = daytime_hr_rest_action(self.rest_inputs(store), status.mode, status.subscription);
+        if let Some(record) = action.record {
+            *self.rest.lock().unwrap_or_else(|e| e.into_inner()) = Some(record);
+            if let Some(store) = store {
+                if let Err(error) = save_rest_state(store.db_path, store.serial, record) {
+                    progress(format!("rest_state not saved: {error}"));
+                }
+            }
+        }
+        if action.set_mode.is_none() && action.set_subscription.is_none() {
+            return false;
+        }
+        let id = feature::DAYTIME_HR;
+        let mut ok = true;
+        if let Some(subscription) = action.set_subscription {
+            ok &= client.set_feature_subscription(id, subscription).await.is_ok_and(|code| code == 0);
+        }
+        if let Some(mode) = action.set_mode {
+            ok &= client.set_feature_mode(id, mode).await.is_ok();
+        }
+        if ok && action.clear_passive_marker {
+            if let Some(store) = store {
+                let _ = store.set_passive_marker(false);
+            }
+        }
+        progress(if ok {
+            format!(
+                "feature_rested:{id}:{}:{}",
+                action.set_mode.unwrap_or(status.mode),
+                action.set_subscription.unwrap_or(status.subscription)
+            )
+        } else {
+            format!("feature_rest_failed:{id}")
+        });
+        ok
+    }
+}
+
+/// Features each sync reads and reports, in order.
+pub const SYNC_CHECKED_FEATURES: [u8; 4] = [
+    oura_protocol::protocol::feature::RESTING_HR,
+    oura_protocol::protocol::feature::SPO2,
+    oura_protocol::protocol::feature::DAYTIME_HR,
+    oura_protocol::protocol::feature::EXERCISE_HR,
+];
+
+/// Whether sync should switch `feature` on. A normally paired ring runs resting HR
+/// and SpO2 in AUTOMATIC — they feed the nocturnal pipeline (overnight HRV, sleep
+/// periods, SpO2) — but a factory-reset ring paired only by Nora can have them OFF,
+/// and then records no night at all. Only OFF is ever changed (to AUTOMATIC); a
+/// feature the user or the official app set to anything else is left alone, and
+/// daytime / exercise HR are only reported.
+fn sync_should_enable_feature(feature: u8, mode: u8) -> bool {
+    use oura_protocol::protocol::{feature, feature_mode};
+    matches!(feature, feature::RESTING_HR | feature::SPO2) && mode == feature_mode::OFF
+}
+
+/// Read (and, per [`sync_should_enable_feature`], repair) `ids`, reporting each
+/// as `feature_status:<id>:<mode>:<subscription>` (or
+/// `feature_status:<id>:unavailable`) and `feature_enabled:<id>` /
+/// `feature_enable_failed:<id>:<error>` through `progress`. DAYTIME_HR also goes
+/// through the rest watchdog ([`daytime_hr_rest_action`]), reported as
+/// `feature_rested:2:<mode>:<subscription>`. Never fails. Caller holds `commands`.
+async fn check_features<T: Transport>(
+    session: &RingSession,
+    client: &OuraClient<T>,
+    ids: &[u8],
+    store: Option<RestStore<'_>>,
+    progress: &(dyn Fn(String) + Sync),
+) -> Vec<RingFeatureStatus> {
+    use oura_protocol::protocol::{feature, feature_mode};
+    let mut features = Vec::new();
+    for &id in ids {
+        let status = match client.feature_status(id).await {
+            Ok(status) => status,
+            Err(_) => {
+                progress(format!("feature_status:{id}:unavailable"));
+                continue;
+            }
+        };
+        progress(format!("feature_status:{id}:{}:{}", status.mode, status.subscription));
+        let mut enabled_by_nora = false;
+        if sync_should_enable_feature(id, status.mode) {
+            match client.set_feature_mode(id, feature_mode::AUTOMATIC).await {
+                Ok(()) => {
+                    enabled_by_nora = true;
+                    progress(format!("feature_enabled:{id}"));
+                }
+                Err(error) => progress(format!("feature_enable_failed:{id}:{error}")),
+            }
+        }
+        let rested_by_nora =
+            id == feature::DAYTIME_HR && session.apply_rest(client, &status, store, progress).await;
+        features.push(RingFeatureStatus {
+            feature: id,
+            mode: status.mode,
+            subscription: status.subscription,
+            enabled_by_nora,
+            rested_by_nora,
+        });
+    }
+    features
 }
 
 /// What a successful [`RingSession::pair`] installed.
@@ -432,7 +782,26 @@ pub fn add_research_marker(db_path: String, label: String) -> Result<f64, SyncEr
 /// feeds inbound BLE frames via `push_frame`, then awaits `sync`.
 #[derive(uniffi::Object)]
 pub struct RingSession {
+    /// Serialises ring command sequences (auth, app-stream setup, live setup and
+    /// recovery checks, live teardown). Held only briefly — never across a history
+    /// drain — so stopping live during a long sync does not wait for the drain.
     commands: tokio::sync::Mutex<SessionCommands>,
+    /// Held for the whole of `sync` (and briefly by live setup): serialises
+    /// history drains against each other and keeps live setup / recovery feature
+    /// writes from interleaving with a drain's batches. Lock order: `drain`, then
+    /// `commands`.
+    drain: tokio::sync::Mutex<()>,
+    /// Set by the app from its sleep evidence (see [`RingSession::set_wearer_asleep`]).
+    wearer_asleep: std::sync::atomic::AtomicBool,
+    /// True while a `live` call is running on this session.
+    live_running: std::sync::atomic::AtomicBool,
+    /// The ring's daytime-HR rest state, as last recorded (or loaded) by a sync;
+    /// lets live teardown undo a leftover CONNECTED_LIVE precisely.
+    rest: Mutex<Option<RestState>>,
+    /// True while a `passive` call is running on this session.
+    passive_running: std::sync::atomic::AtomicBool,
+    /// Bumped by [`RingSession::stop_passive`].
+    passive_stop: watch::Sender<u64>,
     stop: watch::Sender<Option<String>>,
     tx: broadcast::Sender<Vec<u8>>,
     writer: Arc<dyn BleWriter>,
@@ -554,6 +923,13 @@ fn is_rejected_history_cursor(error: &str) -> bool {
     error.contains("extended history request failed with result code 0xff")
 }
 
+impl RingSession {
+    /// Whether a history drain currently holds the session.
+    pub(crate) fn drain_active(&self) -> bool {
+        self.drain.try_lock().is_err()
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl RingSession {
     #[uniffi::constructor]
@@ -562,6 +938,12 @@ impl RingSession {
         let (stop, _) = watch::channel(None);
         Arc::new(Self {
             commands: tokio::sync::Mutex::new(SessionCommands::default()),
+            drain: tokio::sync::Mutex::new(()),
+            wearer_asleep: std::sync::atomic::AtomicBool::new(false),
+            live_running: std::sync::atomic::AtomicBool::new(false),
+            rest: Mutex::new(None),
+            passive_running: std::sync::atomic::AtomicBool::new(false),
+            passive_stop: watch::channel(0).0,
             stop,
             tx,
             writer: Arc::from(writer),
@@ -571,6 +953,16 @@ impl RingSession {
     /// Interrupts even an idle Rust receive; a finished Swift AsyncStream cannot do this.
     pub fn cancel(&self, reason: String) {
         self.stop.send_replace(Some(reason));
+    }
+
+    /// Tell a running (or future) `live` call whether the wearer is asleep, from
+    /// the app's sleep evidence (the summary's `sleep_live_evidence`, e.g. iOS
+    /// `SleepLivePolicy`). While `true`, live never *forces* the ring back into
+    /// CONNECTED_LIVE when beats stop: overnight the ring may pause daytime HR on
+    /// purpose, and continuous forced live mode can stop it recording the night.
+    /// Defaults to `false` (the previous behaviour); safe to call at any time.
+    pub fn set_wearer_asleep(&self, asleep: bool) {
+        self.wearer_asleep.store(asleep, Ordering::Relaxed);
     }
 
     /// Swift pushes each inbound BLE notification frame here.
@@ -760,6 +1152,12 @@ impl RingSession {
         };
         let client = OuraClient::new(transport);
 
+        // `drain` for the whole sync; `commands` only for the setup sequence below.
+        // After setup the drain only issues history requests whose responses
+        // (0x29 / 0x11 / ext 0x42) cannot be confused with live's feature replies
+        // (ext 0x21 / 0x23 / 0x27), and SessionCommands is not touched again, so a
+        // live teardown may safely write its restore frames mid-drain.
+        let _drain = self.drain.lock().await;
         let mut commands = self.commands.lock().await;
         progress.on_progress("auth".into(), 0, 0);
         commands.authenticate(&client, &key).await.map_err(|e| fail(e.to_string()))?;
@@ -804,6 +1202,18 @@ impl RingSession {
             .unwrap()
             .cursor(&serial)
             .map_err(|e| storage_failure("read_cursor", e, 0))?;
+
+        // Feature check + rest watchdog, still under `commands` (it writes feature
+        // modes, so it must not interleave with live setup / recovery).
+        let features = check_features(
+            self,
+            &client,
+            &SYNC_CHECKED_FEATURES,
+            Some(RestStore { db_path: &db_path, serial: &serial }),
+            &|stage| progress.on_progress(stage, 0, 0),
+        )
+        .await;
+        drop(commands);
 
         let inserted = AtomicU32::new(0);
         let db_err: Mutex<Option<SyncError>> = Mutex::new(None);
@@ -886,6 +1296,7 @@ impl RingSession {
             events_synced: outcome.events_synced,
             inserted: inserted.into_inner(),
             next_cursor: outcome.next_cursor,
+            features,
         })
     }
 }
@@ -1058,6 +1469,189 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn minute_offsets_keep_half_and_quarter_hours() {
+        assert_eq!(offset_hours(330), 5.5);
+        assert_eq!(offset_hours(345), 5.75);
+        assert_eq!(offset_hours(-210), -3.5);
+        assert_eq!(offset_hours(-480), -8.0);
+    }
+
+    #[test]
+    fn rest_watchdog_undoes_only_what_nora_left_behind() {
+        use oura_protocol::protocol::{feature_mode as m, subscription_mode as sub};
+        let idle = RestInputs::default();
+        // A live or passive call is running: never touched, nothing recorded.
+        for inputs in [
+            RestInputs { live_running: true, ..idle },
+            RestInputs { passive_running: true, passive_marker: true, ..idle },
+        ] {
+            assert_eq!(daytime_hr_rest_action(inputs, m::CONNECTED_LIVE, sub::LATEST), RestAction::default());
+        }
+        // A rested ring is recorded, never written.
+        for mode in [m::OFF, m::AUTOMATIC, m::REQUESTED] {
+            assert_eq!(
+                daytime_hr_rest_action(idle, mode, sub::LATEST),
+                RestAction { record: Some(RestState { mode, subscription: sub::LATEST }), ..Default::default() }
+            );
+        }
+        // Leftover live, rest unknown: AUTOMATIC + subscription OFF.
+        assert_eq!(
+            daytime_hr_rest_action(idle, m::CONNECTED_LIVE, sub::LATEST),
+            RestAction { set_subscription: Some(sub::OFF), set_mode: Some(m::AUTOMATIC), ..Default::default() }
+        );
+        // Leftover live, rest known: exactly that; an equal subscription is kept.
+        let known = Some(RestState { mode: m::REQUESTED, subscription: sub::LATEST });
+        assert_eq!(
+            daytime_hr_rest_action(RestInputs { known, ..idle }, m::CONNECTED_LIVE, sub::LATEST),
+            RestAction { set_mode: Some(m::REQUESTED), ..Default::default() }
+        );
+        // A crashed passive session: subscription back to the recorded one, mode
+        // untouched, marker cleared, nothing recorded.
+        let known = Some(RestState { mode: m::AUTOMATIC, subscription: sub::STATE });
+        assert_eq!(
+            daytime_hr_rest_action(RestInputs { known, passive_marker: true, ..idle }, m::AUTOMATIC, sub::LATEST | sub::STATE),
+            RestAction { set_subscription: Some(sub::STATE), clear_passive_marker: true, ..Default::default() }
+        );
+        // Unknown modes are left alone.
+        assert_eq!(daytime_hr_rest_action(idle, 9, sub::LATEST), RestAction::default());
+    }
+
+    #[test]
+    fn rest_state_persists_in_the_ring_db() {
+        let dir = tempfile_dir("rest-state");
+        let db = dir.join("ring.db");
+        Store::open(&db).unwrap();
+        let db = db.to_string_lossy().into_owned();
+        assert_eq!(load_rest_state(&db, "S1"), None);
+        let rest = RestState { mode: 2, subscription: 1 };
+        save_rest_state(&db, "S1", rest).unwrap();
+        save_rest_state(&db, "S1", rest).unwrap();
+        assert_eq!(load_rest_state(&db, "S1"), Some(rest));
+        assert_eq!(load_rest_state(&db, "S2"), None);
+        let store = RestStore { db_path: &db, serial: "S1" };
+        assert!(!store.passive_marker());
+        store.set_passive_marker(true).unwrap();
+        assert!(store.passive_marker());
+        store.set_passive_marker(false).unwrap();
+        assert!(!store.passive_marker());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tempfile_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nora-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn live_running_guard_clears_on_drop() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        {
+            let _guard = LiveRunning::enter(&flag);
+            assert!(flag.load(Ordering::SeqCst));
+        }
+        assert!(!flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn sync_enables_only_off_resting_hr_and_spo2() {
+        use oura_protocol::protocol::{feature, feature_mode};
+        assert!(sync_should_enable_feature(feature::RESTING_HR, feature_mode::OFF));
+        assert!(sync_should_enable_feature(feature::SPO2, feature_mode::OFF));
+        for mode in [feature_mode::AUTOMATIC, feature_mode::REQUESTED, feature_mode::CONNECTED_LIVE, 7] {
+            assert!(!sync_should_enable_feature(feature::RESTING_HR, mode));
+            assert!(!sync_should_enable_feature(feature::SPO2, mode));
+        }
+        for id in [feature::DAYTIME_HR, feature::EXERCISE_HR, feature::RESEARCH_DATA] {
+            assert!(!sync_should_enable_feature(id, feature_mode::OFF));
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_feature_check_reports_and_enables_off_features() {
+        use oura_protocol::protocol::feature;
+        // Ring: resting HR OFF, SpO2 AUTOMATIC, daytime HR OFF, exercise HR silent.
+        struct FeatureRing {
+            tx: broadcast::Sender<Vec<u8>>,
+            writes: Mutex<Vec<Vec<u8>>>,
+        }
+        impl BleWriter for FeatureRing {
+            fn write(&self, data: Vec<u8>) {
+                self.writes.lock().unwrap().push(data.clone());
+                // Extended request: [0x2f, len, sub-op, feature, ...]
+                if data.first() != Some(&0x2f) || data.len() < 4 {
+                    return;
+                }
+                let id = data[3];
+                match data[2] {
+                    0x20 => {
+                        let mode = match id {
+                            feature::SPO2 => 1,
+                            feature::EXERCISE_HR => return,
+                            _ => 0,
+                        };
+                        let _ = self.tx.send(vec![0x2f, 0x06, 0x21, id, mode, 0, 0, 0x02]);
+                    }
+                    0x22 => {
+                        let _ = self.tx.send(vec![0x2f, 0x03, 0x23, id, 0x00]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (tx, _) = broadcast::channel(64);
+        let ring = Arc::new(FeatureRing { tx: tx.clone(), writes: Mutex::new(Vec::new()) });
+        let client = OuraClient::new(FfiTransport { tx, writer: ring.clone() })
+            .with_quiet(std::time::Duration::from_millis(20));
+        struct Log(Mutex<Vec<String>>);
+        impl SyncProgressListener for Log {
+            fn on_progress(&self, stage: String, _: u64, _: u32) {
+                self.0.lock().unwrap().push(stage);
+            }
+        }
+        let log = Log(Mutex::new(Vec::new()));
+        let session = RingSession::new(Box::new(SilentWriter));
+        let features = check_features(&session, &client, &SYNC_CHECKED_FEATURES, None, &|stage| {
+            log.on_progress(stage, 0, 0)
+        })
+        .await;
+        let rest = *session.rest.lock().unwrap();
+        let status = |feature, mode, enabled_by_nora| RingFeatureStatus {
+            feature,
+            mode,
+            subscription: 2,
+            enabled_by_nora,
+            rested_by_nora: false,
+        };
+        assert_eq!(features, vec![status(8, 0, true), status(4, 1, false), status(2, 0, false)]);
+        assert_eq!(rest, Some(RestState { mode: 0, subscription: 2 }));
+        let log = log.0.into_inner().unwrap();
+        assert_eq!(
+            log,
+            [
+                "feature_status:8:0:2",
+                "feature_enabled:8",
+                "feature_status:4:1:2",
+                "feature_status:2:0:2",
+                "feature_status:3:unavailable",
+            ]
+        );
+        let mode_writes: Vec<_> = ring
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|w| w.get(2) == Some(&0x22))
+            .cloned()
+            .collect();
+        assert_eq!(
+            mode_writes,
+            vec![oura_protocol::protocol::req_set_feature_mode(feature::RESTING_HR, 1)]
+        );
     }
 
     #[test]

@@ -42,6 +42,13 @@ impl Storage {
         #[cfg(unix)]
         dir.mode(0o700);
         dir.create(&root)?;
+        // `DirBuilder::mode` only applies to a directory it creates; tighten a
+        // pre-existing one too (it holds ring keys and relay tokens). A symlink is
+        // left alone rather than chmod-ing its target.
+        #[cfg(unix)]
+        if fs::symlink_metadata(&root)?.is_dir() {
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        }
         Ok(Self { root })
     }
 
@@ -185,11 +192,25 @@ impl Storage {
         Ok(())
     }
 
+    /// Forget a relay the user disconnected from or replaced: its read token *and*
+    /// its cached history / live readings (`relay-<id>.sqlite` with WAL/SHM), so
+    /// nothing from a removed relay lingers or is served over local MCP.
     pub fn clear_relay_token(&self, url: &str) -> Result<(), DesktopError> {
-        match fs::remove_file(self.root.join(format!("relay-{}.key", relay_id(url)))) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => Ok(result?),
+        let id = relay_id(url);
+        let mut result = Ok(());
+        for name in [
+            format!("relay-{id}.key"),
+            format!("relay-{id}.sqlite"),
+            format!("relay-{id}.sqlite-wal"),
+            format!("relay-{id}.sqlite-shm"),
+        ] {
+            match fs::remove_file(self.root.join(name)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if result.is_ok() => result = Err(error.into()),
+                _ => {}
+            }
         }
+        result
     }
 
     fn read_private(&self, name: &str) -> Result<Option<String>, DesktopError> {
@@ -350,18 +371,62 @@ pub(crate) fn summaries(path: &Path) -> (Value, Value) {
     if !path.is_file() {
         return (Value::Null, Value::Null);
     }
-    let tz_offset = i64::from(chrono::Local::now().offset().local_minus_utc() / 3600);
+    let tz_offset = local_utc_offset_minutes();
     let file = path.to_string_lossy().into_owned();
-    let summary = serde_json::from_str(&nora_core::summary_json(file.clone(), tz_offset))
+    let summary = serde_json::from_str(&nora_core::summary_json_minutes(file.clone(), tz_offset))
         .unwrap_or(Value::Null);
-    let hourly = serde_json::from_str(&nora_core::hourly_hr_json(file, tz_offset, 30))
+    let hourly = serde_json::from_str(&nora_core::hourly_hr_json_minutes(file, tz_offset, 30))
         .unwrap_or(Value::Null);
     (summary, hourly)
+}
+
+/// The machine's current UTC offset in minutes (exact for half-hour zones). The
+/// summary applies one offset to every night, so nights recorded under a
+/// different DST offset are labelled with today's offset — a core limitation.
+pub(crate) fn local_utc_offset_minutes() -> i32 {
+    utc_offset_minutes(chrono::Local::now().offset().local_minus_utc())
+}
+
+fn utc_offset_minutes(seconds: i32) -> i32 {
+    (f64::from(seconds) / 60.0).round() as i32
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn tightens_a_preexisting_data_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("nora");
+        fs::create_dir(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        Storage::new(data.clone()).unwrap();
+        assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn clearing_a_relay_removes_its_token_and_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().to_path_buf()).unwrap();
+        let relay = "http://example.invalid";
+        store.save_relay_token(relay, "token").unwrap();
+        store.save_relay_history(relay, &serde_json::json!({"summary": {}})).unwrap();
+        assert!(store.relay_database(relay).exists());
+        store.clear_relay_token(relay).unwrap();
+        assert!(store.relay_token(relay).unwrap().is_none());
+        assert!(!store.relay_database(relay).exists());
+        assert!(!store.relay_database(relay).with_extension("sqlite-wal").exists());
+        store.clear_relay_token(relay).unwrap();
+    }
+
+    #[test]
+    fn utc_offsets_are_minutes_not_truncated_hours() {
+        assert_eq!(utc_offset_minutes(5 * 3600 + 1800), 330);
+        assert_eq!(utc_offset_minutes(-(3 * 3600 + 1800)), -210);
+        assert_eq!(utc_offset_minutes(3600), 60);
+    }
 
     #[test]
     fn saved_relay_pinning_survives_reload_and_clears_on_replacement() {

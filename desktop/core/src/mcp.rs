@@ -122,9 +122,10 @@ fn provide(directory: &Path, query: Query) -> Result<Value, String> {
                             .then_some(preferences.last_sync)
                             .flatten()
                     });
-                    let tz_offset = i64::from(Local::now().offset().local_minus_utc() / 3600);
                     let (summary, hourly) = nora_core::health_history_read_only(
-                        &path, tz_offset, days,
+                        &path,
+                        storage::local_utc_offset_minutes(),
+                        days,
                     )
                     .map_err(|_| "Nora couldn't read the saved direct-ring history.".to_owned())?;
                     (summary, hourly, updated)
@@ -190,7 +191,10 @@ fn cache_path(directory: &Path, source: &Source) -> Option<PathBuf> {
     }
 
     let prefix = match source {
-        Source::Iphone => "relay-",
+        // No relay selected means the user disconnected (or never set one up): a
+        // leftover relay-*.sqlite may belong to a relay they removed, so never
+        // serve it.
+        Source::Iphone => return None,
         Source::Direct => "ring-",
     };
     fs::read_dir(directory)
@@ -205,7 +209,6 @@ fn cache_path(directory: &Path, source: &Source) -> Option<PathBuf> {
             if digest.is_empty()
                 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
                 || !digest.len().is_multiple_of(2)
-                || (matches!(source, Source::Iphone) && digest.len() != 64)
             {
                 return None;
             }
@@ -480,6 +483,12 @@ mod tests {
         store
             .save_relay_history(relay, &json!({ "summary": {} }))
             .unwrap();
+        // Without a selected relay its cache is never served.
+        let unselected = provide(root.path(), Query::Sources).unwrap();
+        assert_eq!(unselected["sources"][0]["history_available"], false);
+        let mut preferences = store.preferences().unwrap();
+        preferences.relay_url = Some(relay.into());
+        store.save_preferences(&preferences).unwrap();
         let now = Utc::now().timestamp_millis();
         for (path, unix_ms, bpm) in [
             (store.relay_database(relay), now - 5_000, 62.0),
