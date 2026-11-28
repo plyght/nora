@@ -6,6 +6,13 @@ nonisolated enum DemoData {
     static func snapshot(days count: Int = 30, now: Date = .now, seed: UInt64 = 0x5EED_2026) -> HealthSnapshot {
         var rng = SplitMix64(seed: seed)
         let cal = Calendar.current
+        // Before mid-morning "today" barely exists yet; anchor the demo on yesterday
+        // evening so every screen shows a complete night and day.
+        var now = now
+        if cal.component(.hour, from: now) < 10 {
+            now = cal.date(bySettingHour: 21, minute: 30, second: 0,
+                           of: cal.date(byAdding: .day, value: -1, to: now)!)!
+        }
         let today = cal.startOfDay(for: now)
         let baselines = Baselines(restingHR: 54, hrv: 58, respiratoryRate: 14.2, sleepHours: 7.6)
 
@@ -50,14 +57,14 @@ nonisolated enum DemoData {
         var cycle = 0
         while t < end {
             let progress = t.timeIntervalSince(start) / length
-            let deepMin = max(4, (38 - 30 * progress) * (1 - strain * 0.4) + rng.double(-6...6))
+            let deepMin = max(2, (26 - 24 * progress) * (1 - strain * 0.4) + rng.double(-5...5))
             let remMin = max(6, 10 + 30 * progress + rng.double(-5...6))
             let plan: [(SleepStage, Double)] = [
-                (.light, 22 + rng.double(-6...8)),
+                (.light, 30 + rng.double(-6...10)),
                 (.deep, deepMin),
                 (.light, 14 + rng.double(-4...6)),
                 (.rem, remMin),
-            ] + (rng.double(0...1) < 0.35 + strain * 0.3 ? [(.awake, rng.double(1...6))] : [])
+            ] + (rng.double(0...1) < 0.55 + strain * 0.3 ? [(.awake, rng.double(2...9))] : [])
             for (stage, minutes) in plan {
                 let e = min(end, t + minutes * 60)
                 if e > t { segments.append(StageSegment(stage: stage, start: t, end: e)) }
@@ -133,7 +140,7 @@ nonisolated enum DemoData {
             intensity.append(TimedValue(date: t, value: (met * 10).rounded() / 10))
             t += 900
         }
-        let fullDay = partial ? min(1, end.timeIntervalSince(wake) / (16 * 3600)) : 1
+        let fullDay = partial ? min(1, max(0, end.timeIntervalSince(wake)) / (16 * 3600)) : 1
         let steps = Int((Double(rng.int(5200...11800)) * fullDay).rounded())
         let active = (Double(steps) * 0.045 + (hasWorkout ? 320 : 0)) * (partial ? fullDay : 1)
         let workouts = hasWorkout && workoutStart < end ? [

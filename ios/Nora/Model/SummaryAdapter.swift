@@ -158,7 +158,7 @@ nonisolated enum SummaryAdapter {
 }
 
 nonisolated extension DateFormatter {
-    nonisolated(unsafe) static let ymd: DateFormatter = {
+    static let ymd: DateFormatter = {
         let f = DateFormatter()
         f.calendar = Calendar(identifier: .gregorian)
         f.locale = Locale(identifier: "en_US_POSIX")

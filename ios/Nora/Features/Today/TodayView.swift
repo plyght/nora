@@ -155,23 +155,23 @@ struct Digest: View {
 
     private var sentence: Text {
         let grey = Palette.textTertiary
-        var t = Text(greeting + ". ").foregroundStyle(grey)
+        let hi = Palette.textPrimary
+        var parts: [Text] = [Text("\(greeting). ").foregroundStyle(grey)]
         if let n = day.night {
-            t = t + Text("You slept ").foregroundStyle(grey)
-                + Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep)
-                + Text(" " + Format.duration(n.totalSleep)).foregroundStyle(Palette.textPrimary)
+            parts.append(Text("You slept ").foregroundStyle(grey))
+            parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
+            parts.append(Text(" \(Format.duration(n.totalSleep))").foregroundStyle(hi))
             if let hrv = n.averageHRV {
-                let up = hrv >= baselines.hrv
-                t = t + Text(", HRV ").foregroundStyle(grey)
-                    + Text(up ? "above" : "below").foregroundStyle(Palette.textPrimary)
-                    + Text(" your usual").foregroundStyle(grey)
+                parts.append(Text(", HRV ").foregroundStyle(grey))
+                parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
+                parts.append(Text(" your usual").foregroundStyle(grey))
             }
-            t = t + Text(". ").foregroundStyle(grey)
+            parts.append(Text(". ").foregroundStyle(grey))
         }
         if let r = day.readiness.value {
-            t = t + Text(advice(r)).foregroundStyle(Palette.textPrimary)
+            parts.append(Text(advice(r)).foregroundStyle(hi))
         }
-        return t
+        return parts.reduce(Text(verbatim: "")) { Text("\($0)\($1)") }
     }
 
     private var greeting: String {

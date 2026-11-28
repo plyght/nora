@@ -24,13 +24,13 @@ nonisolated enum Scoring {
         let hours = n.totalSleep / 3600
         let contributors = [
             Contributor(title: "Total sleep", value: Format.duration(n.totalSleep),
-                        fraction: ramp(hours, from: 4.5, to: max(7.5, baselines.sleepHours))),
+                        fraction: ramp(hours, from: 5, to: max(8.2, baselines.sleepHours + 0.4))),
             Contributor(title: "Efficiency", value: "\(Int(n.efficiency * 100))%",
-                        fraction: ramp(n.efficiency, from: 0.70, to: 0.92)),
+                        fraction: ramp(n.efficiency, from: 0.75, to: 0.96)),
             Contributor(title: "Deep sleep", value: Format.duration(n.duration(.deep)),
-                        fraction: ramp(n.fraction(.deep), from: 0.06, to: 0.18)),
+                        fraction: ramp(n.fraction(.deep), from: 0.08, to: 0.21)),
             Contributor(title: "REM sleep", value: Format.duration(n.duration(.rem)),
-                        fraction: ramp(n.fraction(.rem), from: 0.10, to: 0.22)),
+                        fraction: ramp(n.fraction(.rem), from: 0.12, to: 0.25)),
             Contributor(title: "Latency", value: Format.duration(n.latency),
                         fraction: n.latency < 60 * 5 ? 0.75 : 1 - ramp(n.latency / 60, from: 20, to: 60)),
             Contributor(title: "Timing", value: n.start.formatted(.dateTime.hour().minute()),
@@ -56,7 +56,7 @@ nonisolated enum Scoring {
         }
         if let hrv = n.averageHRV {
             contributors.append(Contributor(title: "HRV balance", value: "\(Int(hrv)) ms",
-                                            fraction: ramp(hrv / baselines.hrv, from: 0.7, to: 1.05)))
+                                            fraction: ramp(hrv / baselines.hrv, from: 0.7, to: 1.15)))
             weights.append(0.25)
         }
         if let t = n.temperatureDelta {
@@ -119,7 +119,8 @@ nonisolated enum Scoring {
     private static func weighted(_ cs: [Contributor], _ ws: [Double]) -> Int {
         let total = ws.reduce(0, +)
         let sum = zip(cs, ws).reduce(0) { $0 + $1.0.fraction * $1.1 }
-        // Map 0…1 onto 35…100: a terrible night still isn't zero.
-        return Int((35 + 65 * sum / total).rounded())
+        // Map 0…1 onto 40…98: a terrible night still isn't zero, and a perfect
+        // score should feel earned rather than routine.
+        return Int((40 + 58 * sum / total).rounded())
     }
 }

@@ -169,7 +169,7 @@ struct OnboardingView: View {
 
     /// Two-tone headline: the quiet part, then the part that matters.
     private func headline(dim: String, bright: String) -> some View {
-        (Text(dim + " ").foregroundStyle(Palette.textTertiary) + Text(bright).foregroundStyle(Palette.textPrimary))
+        Text("\(Text(dim + " ").foregroundStyle(Palette.textTertiary))\(Text(bright).foregroundStyle(Palette.textPrimary))")
             .font(.system(size: 40, weight: .semibold))
             .tracking(-1.2)
             .lineSpacing(-2)

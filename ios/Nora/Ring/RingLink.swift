@@ -3,7 +3,7 @@ import Foundation
 import NoraCore
 
 /// GATT layout shared by Oura Gen 3 / Ring 4 / Ring 5 (see core/README).
-enum RingGATT {
+nonisolated enum RingGATT {
     static let service = CBUUID(string: "98ED0001-A541-11E4-B6A0-0002A5D5C51B")
     static let write = CBUUID(string: "98ED0002-A541-11E4-B6A0-0002A5D5C51B")
     /// Gen 3/4 notify on …0003; Ring 5 adds …0004/5/6. Subscribe to all present.
@@ -15,7 +15,7 @@ enum RingGATT {
     ]
 }
 
-enum RingLinkError: LocalizedError {
+nonisolated enum RingLinkError: LocalizedError {
     case bluetoothUnavailable(String)
     case notFound
     case missingCharacteristics
