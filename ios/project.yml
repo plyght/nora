@@ -41,8 +41,10 @@ targets:
   # UniFFI bindings for the Rust core, compiled in Swift 5 mode: the generated code
   # predates strict Swift 6 concurrency checking, and isolating it here lets the app
   # itself stay in the Swift 6 language mode.
+  # Static: linked into the app binary rather than loaded as a separate dynamic
+  # image on every launch (the Rust core is large; dyld time showed in cold opens).
   NoraCore:
-    type: framework
+    type: framework.static
     platform: iOS
     sources:
       - path: Generated/Bindings
