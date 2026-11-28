@@ -1,6 +1,10 @@
 import AuthenticationServices
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 // Sign in with ChatGPT – ChatGPT plan usage, on iOS.
 //
@@ -158,10 +162,15 @@ final class ChatGPTSignInFlow: NSObject, ASWebAuthenticationPresentationContextP
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         MainActor.assumeIsolated {
+            #if canImport(UIKit)
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             if let key = scenes.flatMap(\.windows).first(where: \.isKeyWindow) { return key }
             if let scene = scenes.first { return scenes.first?.windows.first ?? UIWindow(windowScene: scene) }
             return ASPresentationAnchor()
+            #else
+            // The Mac app shares this file: sign in over its key window.
+            return NSApplication.shared.keyWindow ?? NSApplication.shared.windows.first ?? ASPresentationAnchor()
+            #endif
         }
     }
 

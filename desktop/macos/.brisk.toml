@@ -6,7 +6,7 @@ version = "0.1.0"
 bundle_id = "com.plyght.nora.desktop"
 deployment_target = "15.0"
 sources = ".brisk-staging/Sources"
-frameworks = ["SwiftUI", "AppKit", "Charts", "CoreBluetooth", "Security", "OSLog", "SceneKit"]
+frameworks = ["SwiftUI", "AppKit", "Charts", "CoreBluetooth", "Security", "OSLog", "SceneKit", "AuthenticationServices", "Network", "CryptoKit"]
 linker_flags = ["-L.brisk-staging/FFI", "-lnora_core", "-lsqlite3"]
 swift_flags = ["-swift-version", "5", "-I", ".brisk-staging/FFI"]
 

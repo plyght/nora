@@ -28,6 +28,12 @@ done
 for name in Hypnogram Sparkline DayTimeline Scrub; do
     cp "$root/ios/Nora/Charts/$name.swift" "$staging/Sources/$name.swift"
 done
+# Nora Intelligence (Ask Nora): the iPhone's sign-in, protocol and chat model, shared
+# verbatim. Its screens are iPhone-only; the Mac has its own (DesktopAsk.swift).
+for name in ChatGPTAuth ChatGPTOAuth HealthContext IDToken Intelligence IntelligenceKeychain \
+            LoopbackCallbackServer MarkdownBlocks ModelCatalog NoraMarkdown NoraPrompt ResponsesClient ResponsesProtocol; do
+    cp "$root/ios/Nora/Intelligence/$name.swift" "$staging/Sources/$name.swift"
+done
 for name in RingLink RingService RingConnection RingPassive SyncMeter LiveHeartRateStore; do
     sed -e '/^import NoraCore$/d' \
         -e 's/let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)\[0\]/let dir = DesktopPaths.directory/' \

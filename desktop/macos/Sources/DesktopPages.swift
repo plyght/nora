@@ -781,6 +781,7 @@ struct DesktopGeneralSettings: View {
                 Text("Your activity score measures progress toward the active goal.")
                     .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
             }
+            .disabled(fromPhone)
 
             Section {
                 Picker("Energy", selection: $energy) {
@@ -800,9 +801,16 @@ struct DesktopGeneralSettings: View {
                         .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
             }
+            .disabled(fromPhone)
+
+            if model.intelligence.status == .signedIn || model.intelligence.status == .planUnavailable {
+                Section("Ask Nora") {
+                    LabeledContent("ChatGPT", value: model.intelligence.email ?? "Signed in")
+                    Button("Sign out", role: .destructive) { Task { await model.intelligence.signOut() } }
+                }
+            }
         }
         .formStyle(.grouped)
-        .disabled(fromPhone)
         .onChange(of: calorieGoal) { model.preferencesChanged() }
         .onChange(of: stepGoal) { model.preferencesChanged() }
         .onChange(of: energy) { model.preferencesChanged() }

@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 final class DesktopModel {
     let ring = RingService()
     let connection = RingConnection()
+    /// Ask Nora (ChatGPT sign-in and chat), shared with the iPhone.
+    let intelligence = Intelligence()
     let locator = RingLocator()
     let discovery = RingDiscovery()
     private let directFeed = LiveFeed(staleAfter: .seconds(8))

@@ -92,7 +92,7 @@ private struct MenuPanel: View {
 }
 
 private enum Page: String, CaseIterable, Identifiable {
-    case today = "Today", sleep = "Sleep", activity = "Activity", trends = "Trends", live = "Live", ring = "Ring"
+    case today = "Today", sleep = "Sleep", activity = "Activity", trends = "Trends", live = "Live", ask = "Ask Nora", ring = "Ring"
 
     var id: Self {
         self
@@ -105,6 +105,7 @@ private enum Page: String, CaseIterable, Identifiable {
         case .activity: "figure.walk"
         case .trends: "chart.xyaxis.line"
         case .live: "waveform.path"
+        case .ask: "sparkle"
         case .ring: "circle.circle"
         }
     }
@@ -193,6 +194,7 @@ private struct DesktopWindow: View {
             }
         case .trends: TrendsPage(snapshot: model.snapshot, range: trendRange)
         case .live: LivePage(model: model)
+        case .ask: DesktopAskPage(model: model)
         case .ring: RingPage(model: model)
         }
     }
