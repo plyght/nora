@@ -264,7 +264,7 @@ final class RingConnection {
                 self?.requestSync()
             }
         }
-        let listener = LiveBridge(feed: feed, sessionID: feedSession) { [weak self, weak session] in
+        let listener = LiveBridge(feed: feed, sessionID: feedSession, traceLink: activeLink) { [weak self, weak session] in
             guard let self, let session, self.liveSession === session else { return }
             self.startLiveHistory = { [weak self, weak session] in
                 guard let self, let session else { return }

@@ -160,14 +160,23 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
     private weak var feed: LiveFeed?
     private let sessionID: UUID
     private let onReady: @MainActor @Sendable () -> Void
+    #if NORA_RING_TRACE
+    private weak var traceLink: RingLink?
+    #endif
 
-    init(feed: LiveFeed, sessionID: UUID, onReady: @escaping @MainActor @Sendable () -> Void) {
+    init(feed: LiveFeed, sessionID: UUID, traceLink: RingLink?, onReady: @escaping @MainActor @Sendable () -> Void) {
         self.feed = feed
         self.sessionID = sessionID
         self.onReady = onReady
+        #if NORA_RING_TRACE
+        self.traceLink = traceLink
+        #endif
     }
 
     func onBeat(beat: LiveBeat) {
+        #if NORA_RING_TRACE
+        traceLink?.resetLiveNotificationTrace()
+        #endif
         let box = UncheckedBox(beat)
         Task { @MainActor [weak feed, sessionID] in feed?.ingestRingBeat(box.value, sessionID: sessionID) }
     }
@@ -175,6 +184,13 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
     func onMotion(motion: LiveMotion) {}
 
     func onState(state: String) {
+        #if NORA_RING_TRACE
+        switch state {
+        case "ready": traceLink?.resetLiveNotificationTrace()
+        case "no_signal", "keeping_sensor_warm": traceLink?.logLiveNotificationTrace(reason: state)
+        default: break
+        }
+        #endif
         switch state {
         case "auth", "starting", "ready", "streaming", "no_signal", "keeping_sensor_warm", "stopped":
             RingTrace.record("Live stream state=\(state)")

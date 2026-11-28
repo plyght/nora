@@ -42,6 +42,36 @@ nonisolated enum RingTrace {
     }
 }
 
+#if NORA_RING_TRACE
+private nonisolated struct LiveNotificationCounts {
+    var notifications = 0
+    var daytimePackets = 0
+    var validPackets = 0
+    var plausiblePackets = 0
+
+    mutating func record(_ data: Data) {
+        notifications += 1
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var offset = 0
+            while offset + 2 <= bytes.count {
+                let length = Int(bytes[offset + 1])
+                let end = offset + 2 + length
+                guard end <= bytes.count else { break }
+                if length >= 2, bytes[offset] == 0x2f, bytes[offset + 2] == 0x28, bytes[offset + 3] == 0x02 {
+                    daytimePackets += 1
+                    if length >= 8, (bytes[offset + 9] >> 4) == 1 {
+                        validPackets += 1
+                        let interval = Int(bytes[offset + 8]) | (Int(bytes[offset + 9] & 0x0f) << 8)
+                        if (300...2_000).contains(interval) { plausiblePackets += 1 }
+                    }
+                }
+                offset = end
+            }
+        }
+    }
+}
+#endif
+
 /// GATT layout shared by Oura Gen 3 / Ring 4 / Ring 5 (see core/README).
 /// CBUUID isn't annotated Sendable, but these are immutable constants.
 nonisolated enum RingGATT {
@@ -114,6 +144,11 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private var frameCont: AsyncStream<Data>.Continuation?
     private var closed = false
     private var connectStage = "looking for your ring"
+
+    #if NORA_RING_TRACE
+    private let liveTraceLock = NSLock()
+    private var liveNotificationCounts = LiveNotificationCounts()
+    #endif
 
     /// History bursts arrive as thousands of tiny notifications; coalescing them
     /// keeps the stream (and Rust's channel) from drowning.
@@ -477,6 +512,9 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard !closed, error == nil, let value = characteristic.value else { return }
+        #if NORA_RING_TRACE
+        liveTraceLock.withLock { liveNotificationCounts.record(value) }
+        #endif
         if Self.isHistoryPayload(value) {
             historyBuffer.append(value)
             if historyBuffer.count >= Self.historyFlushBytes { flushHistory() }
@@ -493,6 +531,17 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
             writeCont = nil
         }
     }
+
+    #if NORA_RING_TRACE
+    func resetLiveNotificationTrace() {
+        liveTraceLock.withLock { liveNotificationCounts = LiveNotificationCounts() }
+    }
+
+    func logLiveNotificationTrace(reason: String) {
+        let counts = liveTraceLock.withLock { liveNotificationCounts }
+        RingTrace.record("Live receive counts reason=\(reason) notifications=\(counts.notifications) daytimeHR=\(counts.daytimePackets) valid=\(counts.validPackets) plausible=\(counts.plausiblePackets)")
+    }
+    #endif
 
     // MARK: Helpers
 
