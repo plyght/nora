@@ -21,15 +21,16 @@ struct TrendsView: View {
 
                     if let snapshot = model.snapshot {
                         let days = Array(snapshot.days.suffix(range))
-                        let b = snapshot.baselines
+                        // Baselines are only drawn once they are the wearer's own (4+ nights).
+                        let b: Baselines? = snapshot.hasPersonalBaseline ? snapshot.baselines : nil
                         TrendCard(metric: .readiness, title: "Readiness", unit: nil, days: days,
                                   value: \.readinessValue, baseline: nil).staggered(0)
                         TrendCard(metric: .readiness, title: "HRV", unit: "ms", days: days,
-                                  value: \.hrv, baseline: b.hrv).staggered(1)
+                                  value: \.hrv, baseline: b?.hrv).staggered(1)
                         TrendCard(metric: .heart, title: "Resting heart rate", unit: "bpm", days: days,
-                                  value: \.restingHR, baseline: b.restingHR, higherIsBetter: false).staggered(2)
+                                  value: \.restingHR, baseline: b?.restingHR, higherIsBetter: false).staggered(2)
                         TrendCard(metric: .sleep, title: "Total sleep", unit: "h", days: days,
-                                  value: \.sleepHours, baseline: b.sleepHours, digits: 1).staggered(3)
+                                  value: \.sleepHours, baseline: b?.sleepHours, digits: 1).staggered(3)
                         TrendCard(metric: .temperature, title: "Temperature", unit: "°C", days: days,
                                   value: \.temperatureDelta, baseline: 0, digits: 1, signed: true).staggered(4)
                         TrendCard(metric: .stress, title: "Daytime stress", unit: nil, days: days,

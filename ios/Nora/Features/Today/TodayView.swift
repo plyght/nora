@@ -24,7 +24,7 @@ struct TodayView: View {
                     if let snapshot = model.snapshot, let day {
                         DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
                             .padding(.horizontal, 16)
-                        Digest(day: day, baselines: snapshot.baselines)
+                        Digest(day: day, baselines: snapshot.hasPersonalBaseline ? snapshot.baselines : nil)
                             .padding(.horizontal, 20)
                         hero(day)
                             .staggered(1)
@@ -148,7 +148,9 @@ struct TodayView: View {
 /// words, primary-weight facts, small inline symbols — readable in one glance.
 struct Digest: View {
     let day: DayRecord
-    let baselines: Baselines
+    /// The wearer's own baselines, or nil until there are enough nights to call
+    /// them that; the sentence then states figures without comparing.
+    let baselines: Baselines?
     @State private var resolved: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.entranceScope) private var entranceScope
@@ -180,8 +182,12 @@ struct Digest: View {
             parts.append(Text(" \(Format.duration(slept))").foregroundStyle(hi))
             if let hrv = n.averageHRV {
                 parts.append(Text(", HRV ").foregroundStyle(grey))
-                parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
-                parts.append(Text(" your usual").foregroundStyle(grey))
+                if let baselines {
+                    parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
+                    parts.append(Text(" your usual").foregroundStyle(grey))
+                } else {
+                    parts.append(Text("\(Format.number(hrv)) ms").foregroundStyle(hi))
+                }
             }
             parts.append(Text(". ").foregroundStyle(grey))
         } else if let n = day.night, n.totalSleep == nil, n.timeInBed >= 30 * 60 {
@@ -228,7 +234,8 @@ struct VitalsGrid: View {
             }
             GridRow {
                 MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(day.temperatureDelta), unit: "°C",
-                           series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Ready after 4 nights" : "vs. your baseline")
+                           series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Ready after 4 nights"
+                               : snapshot.hasPersonalBaseline ? "vs. your baseline" : "vs. recent nights")
                 MetricTile(metric: .oxygen, label: "Blood oxygen", value: Format.number(day.spo2), unit: "%",
                            series: snapshot.trend(\.spo2), footnote: "Average overnight")
             }
@@ -237,6 +244,8 @@ struct VitalsGrid: View {
 
     private func footnote(_ value: Double?, _ base: Double, _ unit: String) -> String {
         guard let value else { return "No reading" }
+        // Until four nights are in, the baseline is a population default, not theirs.
+        guard snapshot.hasPersonalBaseline else { return "Baseline after 4 nights" }
         let d = value - base
         if abs(d) < 1 { return "At your baseline" }
         return "\(Format.signed(d, digits: 0)) \(unit) vs. baseline"

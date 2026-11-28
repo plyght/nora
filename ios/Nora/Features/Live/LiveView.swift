@@ -174,7 +174,9 @@ struct LiveView: View {
                     .chartYAxis(.hidden)
                     .frame(height: 64)
                 }
-                Text("Relative to your resting heart rate and usual HRV. Breathe slowly for a minute and watch it fall.")
+                Text(model.snapshot?.hasPersonalBaseline == true
+                     ? "Relative to your resting heart rate and usual HRV. Breathe slowly for a minute and watch it fall."
+                     : "Relative to typical resting heart rate and HRV until Nora learns yours. Breathe slowly for a minute and watch it fall.")
                     .font(NoraFont.caption)
                     .foregroundStyle(Palette.textTertiary)
             }
@@ -215,7 +217,10 @@ struct LiveView: View {
     }
 
     private func hrvNote(_ rmssd: Double?) -> String {
-        guard let rmssd, let base = model.snapshot?.baselines.hrv else { return "Collecting beats…" }
+        guard let rmssd else { return "Collecting beats…" }
+        // Compare only against a baseline that is really theirs (four nights in).
+        guard let snapshot = model.snapshot, snapshot.hasPersonalBaseline else { return "From live beats" }
+        let base = snapshot.baselines.hrv
         let pct = (rmssd / base - 1) * 100
         return pct >= 0 ? "\(Int(pct))% above usual" : "\(Int(-pct))% below usual"
     }
