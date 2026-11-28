@@ -422,7 +422,9 @@ impl LiveRestore {
     }
 
     /// The frames teardown sends, in order: subscription first (it was changed
-    /// last), then mode.
+    /// last), then mode. [`restore_after_live`] sends exactly these, one at a
+    /// time, each awaited.
+    #[cfg(test)]
     fn frames(&self) -> Vec<Vec<u8>> {
         let mut frames = Vec::new();
         if let Some(subscription) = self.subscription {
@@ -436,6 +438,65 @@ impl LiveRestore {
         }
         frames
     }
+}
+
+/// How long each confirmed teardown step waits for the ring's acknowledgement.
+pub(crate) const RESTORE_STEP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Put back what live changed (see [`LiveRestore::frames`] for the order), each
+/// step awaited until the ring acknowledges it, at most [`RESTORE_STEP_TIMEOUT`]
+/// each. So `live` returns only once the ring has answered (or provably will
+/// not): the next session on the link never overlaps teardown writes, and the
+/// replies are not mistaken for the next session's. Failures are reported through
+/// `report` as `live_restore_failed:<what>` and never abort the other step.
+/// Returns whether every step was confirmed.
+async fn restore_after_live<T: Transport>(
+    client: &OuraClient<T>,
+    restore: LiveRestore,
+    report: &(dyn Fn(String) + Sync),
+) -> bool {
+    let mut ok = true;
+    if let Some(subscription) = restore.subscription {
+        match tokio::time::timeout(
+            RESTORE_STEP_TIMEOUT,
+            client.set_feature_subscription(feature::DAYTIME_HR, subscription),
+        )
+        .await
+        {
+            Ok(Ok(0)) => {}
+            Ok(Ok(code)) => {
+                ok = false;
+                report(format!("live_restore_failed:subscription:{code:#04x}"));
+            }
+            Ok(Err(_)) => {
+                ok = false;
+                report("live_restore_failed:subscription".into());
+            }
+            Err(_) => {
+                ok = false;
+                report("live_restore_failed:subscription:timeout".into());
+            }
+        }
+    }
+    if let Some(mode) = restore.mode {
+        match tokio::time::timeout(
+            RESTORE_STEP_TIMEOUT,
+            client.set_feature_mode(feature::DAYTIME_HR, mode),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                ok = false;
+                report("live_restore_failed:mode".into());
+            }
+            Err(_) => {
+                ok = false;
+                report("live_restore_failed:mode:timeout".into());
+            }
+        }
+    }
+    ok
 }
 
 pub(crate) fn valid_hr_status(status: &oura_link::client::FeatureStatus) -> bool {
@@ -596,10 +657,9 @@ impl RingSession {
             }) => result.unwrap_or_else(|_| Err(SyncError::Failed("live heart rate setup timed out".into()))),
         };
         if let Err(error) = setup {
-            let frames = restore.lock().unwrap_or_else(|e| e.into_inner()).frames();
-            for frame in frames {
-                let _ = transport.write(&frame).await;
-            }
+            // Undo whatever setup may have changed, confirmed, before returning.
+            let restore = *restore.lock().unwrap_or_else(|e| e.into_inner());
+            restore_after_live(&client, restore, &|tag| listener.on_state(tag)).await;
             return Err(error);
         }
         if with_motion {
@@ -703,9 +763,13 @@ impl RingSession {
         // recovery check), never across a history drain, so this does not wait
         // behind a long sync.
         let _commands = self.commands.lock().await;
-        let frames = restore.lock().unwrap_or_else(|e| e.into_inner()).frames();
-        for frame in frames {
-            let _ = transport.write(&frame).await;
+        // Confirmed: each restore waits for the ring's ack (bounded), so the app's
+        // next session on this link starts only after the ring is rested.
+        let restore = *restore.lock().unwrap_or_else(|e| e.into_inner());
+        if restore_after_live(&client, restore, &|tag| listener.on_state(tag)).await
+            && restore != LiveRestore::default()
+        {
+            listener.on_state("live_restored".into());
         }
         if with_motion {
             let _ = transport.write(&protocol::req_realtime_off()).await;
@@ -949,5 +1013,145 @@ mod tests {
         assert_eq!(s.min_bpm, Some(57));
         assert_eq!(s.max_bpm, Some(63));
         assert_eq!(s.duration_s, 4.0);
+    }
+
+    /// A fake ring for `live`: daytime HR starts AUTOMATIC with subscription OFF.
+    /// Replies arrive on another thread after `latency` (like BLE), and every
+    /// reply that reached the session is counted. `silent_after_cancel` drops
+    /// teardown replies (a ring that stopped answering).
+    struct LiveRing {
+        session: std::sync::Mutex<Option<Arc<RingSession>>>,
+        mode: std::sync::Mutex<u8>,
+        subscription: std::sync::Mutex<u8>,
+        writes: std::sync::Mutex<Vec<Vec<u8>>>,
+        replies: std::sync::atomic::AtomicU32,
+        latency: Duration,
+        silent_after_cancel: bool,
+        cancelled: std::sync::atomic::AtomicBool,
+    }
+
+    impl LiveRing {
+        fn new(latency: Duration, silent_after_cancel: bool) -> Arc<Self> {
+            Arc::new(Self {
+                session: std::sync::Mutex::new(None),
+                mode: std::sync::Mutex::new(feature_mode::AUTOMATIC),
+                subscription: std::sync::Mutex::new(subscription_mode::OFF),
+                writes: std::sync::Mutex::new(Vec::new()),
+                replies: std::sync::atomic::AtomicU32::new(0),
+                latency,
+                silent_after_cancel,
+                cancelled: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+    }
+
+    struct LiveRingWriter(Arc<LiveRing>);
+    impl crate::BleWriter for LiveRingWriter {
+        fn write(&self, data: Vec<u8>) {
+            let ring = &self.0;
+            ring.writes.lock().unwrap().push(data.clone());
+            if ring.silent_after_cancel && ring.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let reply = match (data.first(), data.get(2)) {
+                (Some(0x2f), Some(0x20)) => {
+                    let (mode, sub) = (*ring.mode.lock().unwrap(), *ring.subscription.lock().unwrap());
+                    vec![0x2f, 0x06, 0x21, feature::DAYTIME_HR, mode, 0, 0, sub]
+                }
+                (Some(0x2f), Some(0x22)) => {
+                    *ring.mode.lock().unwrap() = data[4];
+                    vec![0x2f, 0x03, 0x23, feature::DAYTIME_HR, 0x00]
+                }
+                (Some(0x2f), Some(0x26)) => {
+                    *ring.subscription.lock().unwrap() = data[4];
+                    vec![0x2f, 0x03, 0x27, feature::DAYTIME_HR, 0x00]
+                }
+                _ => return,
+            };
+            let ring = ring.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(ring.latency);
+                let session = ring.session.lock().unwrap().clone().unwrap();
+                session.push_frame(reply);
+                ring.replies.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+    }
+
+    /// Cancels the session as soon as live is ready, and records every state.
+    struct CancelWhenReady {
+        ring: Arc<LiveRing>,
+        states: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl LiveListener for CancelWhenReady {
+        fn on_beat(&self, _: LiveBeat) {}
+        fn on_motion(&self, _: LiveMotion) {}
+        fn on_state(&self, state: String) {
+            self.states.lock().unwrap().push(state.clone());
+            if state == "ready" {
+                self.ring.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                let session = self.ring.session.lock().unwrap().clone().unwrap();
+                session.cancel("not on screen".into());
+            }
+        }
+    }
+
+    async fn run_live_until_ready(ring: &Arc<LiveRing>) -> (Result<LiveSummary, SyncError>, Vec<String>) {
+        let session = RingSession::new(Box::new(LiveRingWriter(ring.clone())));
+        *ring.session.lock().unwrap() = Some(session.clone());
+        let key = "0123456789abcdef0123456789abcdef";
+        session.commands.lock().await.authenticated_key = crate::parse_key(key);
+        let states = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = Box::new(CancelWhenReady { ring: ring.clone(), states: states.clone() });
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            session.live(key.into(), base(), false, listener),
+        )
+        .await
+        .expect("live must return");
+        let states = states.lock().unwrap().clone();
+        (result, states)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_teardown_returns_only_after_the_ring_acknowledged_the_restore() {
+        let ring = LiveRing::new(Duration::from_millis(150), false);
+        let (result, states) = run_live_until_ready(&ring).await;
+        result.unwrap();
+        // Setup: status, mode, subscription; teardown: subscription, mode. Every
+        // reply — teardown's included — reached the session before `live` returned,
+        // so none can be delivered to the next session on the link.
+        let writes = ring.writes.lock().unwrap().clone();
+        assert_eq!(
+            writes,
+            vec![
+                protocol::req_feature_status(feature::DAYTIME_HR),
+                protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE),
+                protocol::req_set_feature_subscription(feature::DAYTIME_HR, subscription_mode::LATEST),
+                protocol::req_set_feature_subscription(feature::DAYTIME_HR, subscription_mode::OFF),
+                protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::AUTOMATIC),
+            ]
+        );
+        assert_eq!(ring.replies.load(std::sync::atomic::Ordering::SeqCst), writes.len() as u32);
+        assert_eq!(*ring.mode.lock().unwrap(), feature_mode::AUTOMATIC);
+        assert_eq!(*ring.subscription.lock().unwrap(), subscription_mode::OFF);
+        assert_eq!(states.last().map(String::as_str), Some("stopped"));
+        assert!(states.iter().any(|s| s == "live_restored"), "{states:?}");
+        assert!(!states.iter().any(|s| s.starts_with("live_restore_failed")), "{states:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_teardown_is_bounded_and_reported_when_the_ring_stops_answering() {
+        let ring = LiveRing::new(Duration::from_millis(10), true);
+        let started = std::time::Instant::now();
+        let (result, states) = run_live_until_ready(&ring).await;
+        result.unwrap();
+        // Both restore steps were still attempted, each bounded.
+        assert_eq!(ring.writes.lock().unwrap().len(), 5);
+        assert!(started.elapsed() < 2 * RESTORE_STEP_TIMEOUT + Duration::from_secs(2));
+        assert!(states.iter().any(|s| s.starts_with("live_restore_failed:subscription")), "{states:?}");
+        assert!(states.iter().any(|s| s.starts_with("live_restore_failed:mode")), "{states:?}");
+        assert!(!states.iter().any(|s| s == "live_restored"), "{states:?}");
+        assert_eq!(states.last().map(String::as_str), Some("stopped"));
     }
 }

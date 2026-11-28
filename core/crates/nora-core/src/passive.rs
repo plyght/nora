@@ -24,7 +24,7 @@
 //! unsolicited daytime-HR feature-status frame as an `on_state` tag, so the app's
 //! trace shows exactly what the ring sends.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oura_link::client::daytime_hr_indications;
@@ -60,6 +60,23 @@ pub trait PassiveListener: Send + Sync {
     /// `feature_status:2:<mode>:<subscription>` (unsolicited status frames),
     /// `feature_rested:…` (a leftover live mode was undone first).
     fn on_state(&self, state: String);
+}
+
+/// Whether a [`RingSession::stop_passive`] arrived since the last `passive` call
+/// consumed one (`seen`); marks `current` as seen either way.
+fn stop_requested_before_start(seen: &AtomicU64, current: u64) -> bool {
+    seen.swap(current, Ordering::SeqCst) != current
+}
+
+/// Marks every stop requested so far as consumed when a `passive` call returns, so
+/// only stops that arrive *between* calls carry over to the next one.
+struct StopSeen<'a>(&'a RingSession);
+
+impl Drop for StopSeen<'_> {
+    fn drop(&mut self) {
+        let current = *self.0.passive_stop.borrow();
+        self.0.passive_stop_seen.store(current, Ordering::SeqCst);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -130,6 +147,13 @@ impl RingSession {
         }
         if self.live_running.load(Ordering::SeqCst) || self.passive_running.load(Ordering::SeqCst) {
             return Err(SyncError::Failed("live or passive is already running".into()));
+        }
+        // A stop requested before this call subscribed (e.g. the app asked for live
+        // while passive was still being started) would otherwise be lost: honour it.
+        let _seen = StopSeen(self);
+        if stop_requested_before_start(&self.passive_stop_seen, *passive_stop.borrow_and_update()) {
+            listener.on_state("stopped".into());
+            return Err(SyncError::Interrupted { reason: "passive stopped before start".into() });
         }
 
         let (drain, mut commands) = tokio::select! {
@@ -208,14 +232,19 @@ impl RingSession {
                 // Undo a subscription write that may have landed. With a DB the
                 // persisted marker stays, so the watchdog repeats this if the
                 // write is lost.
+                // Awaited (bounded), so the next session on the link never
+                // overlaps this write or receives its reply.
                 let original = *pending_restore.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(original) = original {
-                    let _ = transport
-                        .write(&oura_protocol::protocol::req_set_feature_subscription(
-                            feature::DAYTIME_HR,
-                            original,
-                        ))
-                        .await;
+                    let restored = tokio::time::timeout(
+                        crate::live::RESTORE_STEP_TIMEOUT,
+                        client.set_feature_subscription(feature::DAYTIME_HR, original),
+                    )
+                    .await
+                    .is_ok_and(|result| result.is_ok_and(|code| code == 0));
+                    if !restored {
+                        listener.on_state("subscription_restore_pending".into());
+                    }
                 }
                 return Err(error);
             }
@@ -260,7 +289,7 @@ impl RingSession {
         let _commands = self.commands.lock().await;
         if changed {
             let restored = tokio::time::timeout(
-                Duration::from_secs(3),
+                crate::live::RESTORE_STEP_TIMEOUT,
                 client.set_feature_subscription(feature::DAYTIME_HR, status.subscription),
             )
             .await
@@ -280,7 +309,10 @@ impl RingSession {
 
     /// End a running [`RingSession::passive`] call (its teardown still restores the
     /// subscription) without cancelling the session, so `live` or `sync` can follow
-    /// on the same link. No-op when passive is not running.
+    /// on the same link. A stop requested while no passive call is running is kept
+    /// and makes the next `passive` call on this session return `Interrupted` at
+    /// once (before touching the ring), so a stop that races passive start-up is
+    /// never lost.
     pub fn stop_passive(&self) {
         self.passive_stop.send_modify(|generation| *generation = generation.wrapping_add(1));
     }
@@ -462,5 +494,51 @@ mod tests {
             .passive("0123456789abcdef0123456789abcdef".into(), None, Box::new(Ignore))
             .await;
         assert!(matches!(result, Err(SyncError::Failed(_))));
+    }
+
+    #[test]
+    fn a_stop_counts_once_and_only_when_new() {
+        let seen = AtomicU64::new(0);
+        assert!(!stop_requested_before_start(&seen, 0));
+        assert!(stop_requested_before_start(&seen, 1));
+        assert!(!stop_requested_before_start(&seen, 1));
+    }
+
+    #[tokio::test]
+    async fn a_stop_requested_before_passive_starts_is_honoured_once() {
+        use std::sync::{Arc, Mutex};
+        struct Recording(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl crate::BleWriter for Recording {
+            fn write(&self, data: Vec<u8>) {
+                self.0.lock().unwrap().push(data);
+            }
+        }
+        struct Ignore;
+        impl PassiveListener for Ignore {
+            fn on_reading(&self, _: PassiveReading) {}
+            fn on_state(&self, _: String) {}
+        }
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let session = RingSession::new(Box::new(Recording(writes.clone())));
+        let key = "0123456789abcdef0123456789abcdef";
+        session.commands.lock().await.authenticated_key = crate::parse_key(key);
+        // The app asked for live while passive was still being started.
+        session.stop_passive();
+        let result = session.passive(key.into(), None, Box::new(Ignore)).await;
+        assert!(
+            matches!(&result, Err(SyncError::Interrupted { reason }) if reason == "passive stopped before start"),
+            "{result:?}"
+        );
+        assert!(writes.lock().unwrap().is_empty(), "nothing may be written to the ring");
+        // That stop is consumed: the next call really starts (and here fails on
+        // the silent ring instead of being interrupted).
+        let result = tokio::time::timeout(
+            Duration::from_secs(12),
+            session.passive(key.into(), None, Box::new(Ignore)),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(SyncError::Failed(_))), "{result:?}");
+        assert!(!writes.lock().unwrap().is_empty());
     }
 }
