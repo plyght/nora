@@ -224,8 +224,11 @@ private struct AssistantReply: View {
     var onRetry: () -> Void
     @State private var showReasoning = false
     @State private var copied = false
-    @State private var freshTail = 0
-    @State private var fade: Double = 1
+    /// Streamed pieces still fading in, oldest first.
+    @State private var arrivals: [(count: Int, at: Date)] = []
+    /// Set once the last piece has finished fading, which stops the clock.
+    @State private var settled = true
+    private static let fadeDuration: TimeInterval = 0.55
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -233,7 +236,9 @@ private struct AssistantReply: View {
             ThinkingRow(message: message, expanded: $showReasoning)
 
             if !message.text.isEmpty {
-                NoraMarkdown(text: message.text, freshTail: freshTail, fadeProgress: fade)
+                TimelineView(.animation(paused: settled)) { context in
+                    NoraMarkdown(text: message.text, tails: tails(at: context.date))
+                }
                     .font(NoraFont.body)
                     .foregroundStyle(Palette.textPrimary)
                     .lineSpacing(3)
@@ -263,9 +268,29 @@ private struct AssistantReply: View {
         // Each revealed piece fades in quickly; what's already there never moves.
         .onChange(of: message.text) { old, new in
             guard message.isActive, !reduceMotion, new.count > old.count else { return }
-            freshTail = SummaryMarkup.visibleCount(String(new.dropFirst(old.count)))
-            fade = 0
-            withAnimation(.easeOut(duration: 0.28)) { fade = 1 }
+            let count = SummaryMarkup.visibleCount(String(new.dropFirst(old.count)))
+            guard count > 0 else { return }
+            arrivals.removeAll { Date.now.timeIntervalSince($0.at) > Self.fadeDuration }
+            arrivals.append((count, .now))
+            settled = false
+        }
+        // Stop the clock once the last piece has finished fading.
+        .task(id: arrivals.last?.at) {
+            guard let last = arrivals.last?.at else { return }
+            try? await Task.sleep(for: .seconds(Self.fadeDuration - Date.now.timeIntervalSince(last) + 0.05))
+            guard !Task.isCancelled else { return }
+            arrivals.removeAll()
+            settled = true
+        }
+    }
+
+    /// Each piece's fade at `now`, newest first, eased out so it clears quickly
+    /// and settles gently.
+    private func tails(at now: Date) -> [TailFade] {
+        arrivals.reversed().compactMap { a in
+            let t = min(1, max(0, now.timeIntervalSince(a.at) / Self.fadeDuration))
+            let eased = 1 - pow(1 - t, 3)
+            return TailFade(count: a.count, progress: eased)
         }
     }
 

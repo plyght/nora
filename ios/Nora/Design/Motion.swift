@@ -122,34 +122,40 @@ nonisolated struct LineResolveRenderer: TextRenderer, Animatable {
     }
 }
 
-/// Fades in the last `fresh` glyphs of a text: the piece of a streamed reply
-/// that just arrived. Quick and quiet: opacity with a touch of blur, no movement,
-/// so earlier text stays perfectly still while the new phrase settles in.
-nonisolated struct TailFadeRenderer: TextRenderer, Animatable {
-    var fresh: Int
-    /// 0 = the new glyphs are invisible, 1 = fully shown.
+/// One streamed piece still fading in: its length in glyphs and how far along
+/// its fade is (0 hidden, 1 shown).
+nonisolated struct TailFade: Equatable, Sendable {
+    var count: Int
     var progress: Double
+}
 
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
+/// Fades in the pieces of a streamed reply that just arrived, each on its own
+/// clock: `tails` runs newest first from the end of the text. Opacity with a
+/// soft blur that clears, no movement, so earlier text never shifts.
+nonisolated struct TailFadeRenderer: TextRenderer {
+    var tails: [TailFade] = []
 
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
-        guard fresh > 0, progress < 1 else {
+        guard !tails.isEmpty else {
             for line in layout { ctx.draw(line) }
             return
         }
         let total = layout.reduce(0) { sum, line in sum + line.reduce(0) { $0 + $1.count } }
-        let firstFresh = max(0, total - fresh)
         var index = 0
         for line in layout {
             for run in line {
                 for slice in run {
-                    if index >= firstFresh {
+                    let fromEnd = total - 1 - index
+                    var p = 1.0
+                    var start = 0
+                    for tail in tails {
+                        if fromEnd < start + tail.count { p = tail.progress; break }
+                        start += tail.count
+                    }
+                    if p < 1 {
                         var c = ctx
-                        c.opacity = progress
-                        if progress < 1 { c.addFilter(.blur(radius: (1 - progress) * 3)) }
+                        c.opacity = p
+                        c.addFilter(.blur(radius: (1 - p) * 5))
                         c.draw(slice)
                     } else {
                         ctx.draw(slice)

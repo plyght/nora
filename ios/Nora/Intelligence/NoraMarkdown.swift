@@ -9,15 +9,13 @@ struct NoraMarkdown: View {
     let text: String
     /// Streaming: how many glyphs at the end just arrived, and how far their fade
     /// in has got. Only the last block is ever touched.
-    var freshTail = 0
-    var fadeProgress: Double = 1
+    var tails: [TailFade] = []
 
     var body: some View {
         let blocks = MarkdownBlocks.parse(text)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-                view(for: block, fade: i == blocks.count - 1 ? TailFadeRenderer(fresh: freshTail, progress: fadeProgress)
-                                                            : TailFadeRenderer(fresh: 0, progress: 1))
+                view(for: block, fade: TailFadeRenderer(tails: i == blocks.count - 1 ? tails : []))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
