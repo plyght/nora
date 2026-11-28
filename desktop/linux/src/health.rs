@@ -168,14 +168,6 @@ pub fn battery_duration(seconds: u64) -> String {
     }
 }
 
-pub fn battery_timestamp(unix_seconds: f64) -> String {
-    Local
-        .timestamp_opt(unix_seconds as i64, 0)
-        .single()
-        .map(|time| time.format("%b %d, %H:%M").to_string())
-        .unwrap_or_default()
-}
-
 pub type LiveDays<'a> = BTreeMap<String, Vec<&'a Reading>>;
 
 pub fn live_days(readings: &[Reading]) -> LiveDays<'_> {
@@ -250,6 +242,22 @@ pub fn date<'a>(summary: &'a Value, date: &'a str) -> Day<'a> {
         profile: &summary["activity_profile"][date],
         night,
     }
+}
+
+/// Whole number with thousands separators: 12,480.
+pub fn grouped(value: f64) -> String {
+    let digits = format!("{:.0}", value.abs());
+    let mut out = String::new();
+    if value.round() < 0.0 {
+        out.push('-');
+    }
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(character);
+    }
+    out
 }
 
 pub fn number(value: &Value) -> Option<f64> {
@@ -531,12 +539,7 @@ pub fn activity_score(
         );
     }
     if let Some(steps) = number(&activity["steps"]) {
-        score.add(
-            "Steps",
-            format!("{steps:.0}"),
-            ramp(steps, 2_000.0, 9_000.0),
-            0.3,
-        );
+        score.add("Steps", grouped(steps), ramp(steps, 2_000.0, 9_000.0), 0.3);
     }
     if workouts > 0 || activity["workouts"].is_array() {
         let training = match workouts {

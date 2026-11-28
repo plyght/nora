@@ -1,11 +1,13 @@
+mod app;
+mod components;
 mod health;
-mod ui;
-mod visual;
+mod pages;
+mod theme;
 
-use std::{env, path::PathBuf, process::ExitCode};
+use std::{borrow::Cow, env, path::PathBuf, process::ExitCode};
 
+use gpui::{AssetSource, SharedString};
 use nora_desktop::{Desktop, mcp};
-use ui::Nora;
 
 fn main() -> ExitCode {
     match run() {
@@ -56,23 +58,54 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_inner_size([760.0, 720.0])
-        .with_min_inner_size([470.0, 520.0])
-        .with_app_id("com.plyght.nora");
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!(
-        "../../../ios/Nora/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
-    )) {
-        viewport = viewport.with_icon(icon);
+    let failure = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let failed = failure.clone();
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx| {
+            if let Err(error) = app::open(cx, desktop, directory) {
+                *failed.borrow_mut() = Some(error.to_string());
+                cx.quit();
+            }
+        });
+    match failure.take() {
+        Some(error) => Err(error.into()),
+        None => Ok(()),
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Nora",
-        options,
-        Box::new(move |context| Ok(Box::new(Nora::new(context, desktop, directory)))),
-    )?;
-    Ok(())
+}
+
+/// Icons compiled into the binary.
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        macro_rules! icons {
+            ($($name:literal),* $(,)?) => {
+                match path {
+                    $(concat!("icons/", $name, ".svg") => Some(include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice()),)*
+                    _ => None,
+                }
+            };
+        }
+        let bytes = icons!(
+            "sun",
+            "moon",
+            "footprints",
+            "chart-spline",
+            "heart",
+            "heart-filled",
+            "settings",
+            "chevron-left",
+            "chevron-right",
+            "chevron-down",
+            "info",
+            "smartphone",
+            "bluetooth",
+        );
+        Ok(bytes.map(Cow::Borrowed))
+    }
+
+    fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
 }
