@@ -92,9 +92,33 @@ struct DayStrip: View {
     let days: [DayRecord]
     @Binding var selectedID: String?
 
+    /// Seven days around the selection: the latest week, or, after a jump back from
+    /// the calendar, the week that keeps the chosen day in view (three days after it
+    /// where there are that many).
+    /// The window only moves when the selection falls outside it, so tapping a day
+    /// in the strip never shifts the strip under the finger.
+    @State private var windowEnd: Int?
+
+    private var window: ArraySlice<DayRecord> {
+        let end = min(days.count, windowEnd ?? Self.end(for: selectedID, in: days))
+        return days[max(0, end - 7)..<end]
+    }
+
+    private static func end(for id: String?, in days: [DayRecord]) -> Int {
+        guard let id, let i = days.firstIndex(where: { $0.id == id }) else { return days.count }
+        return min(days.count, max(i + 4, 7))
+    }
+
+    private func follow(_ id: String?) {
+        let shown = window
+        if let id, shown.contains(where: { $0.id == id }) { return }
+        if id == nil, shown.last?.id == days.last?.id { return }
+        withAnimation(Motion.standard) { windowEnd = Self.end(for: id, in: days) }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            ForEach(days.suffix(7)) { day in
+            ForEach(window) { day in
                 let selected = (selectedID ?? days.last?.id) == day.id
                 Button {
                     withAnimation(Motion.quick) { selectedID = day.id }
@@ -127,6 +151,8 @@ struct DayStrip: View {
             }
         }
         .sensoryFeedback(.selection, trigger: selectedID)
+        .onChange(of: selectedID) { _, id in follow(id) }
+        .onChange(of: days.count) { windowEnd = nil }
     }
 
     private func dotColor(_ day: DayRecord) -> Color {
