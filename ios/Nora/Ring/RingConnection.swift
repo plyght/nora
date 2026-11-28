@@ -113,8 +113,26 @@ final class RingConnection {
     private var syncTask: Task<Void, Never>?
     private var liveSession: RingSession?
     private var startLiveHistory: (() -> Void)?
-    private var syncRequested = false
-    private var syncWaiters: [CheckedContinuation<Void, Never>] = []
+    private var syncRequested = false {
+        didSet {
+            if !syncRequested { syncRequestedAt = nil }
+            else if syncRequestedAt == nil { syncRequestedAt = .now }
+        }
+    }
+    /// When the pending sync was first asked for; drives the live-not-ready fallback.
+    private var syncRequestedAt: ContinuousClock.Instant?
+    /// Set when live never reached "ready" in time for a requested sync: the live
+    /// session is cancelled and the loop runs a plain sync on the open link instead.
+    private var liveFallbackToSync = false
+    private var syncWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Reconnect backoff in seconds. Reset only once the link proved useful (live
+    /// delivered beats, or a history sync completed), not merely on connect.
+    private var reconnectBackoff = 2.0
+
+    /// How long a requested sync waits for live to become ready before falling back.
+    static let liveReadyTimeout: Duration = .seconds(15)
+    /// Upper bound on how long `syncNow()` keeps its caller waiting.
+    static let syncNowTimeout: Duration = .seconds(60)
 
     // MARK: Control
 
@@ -232,18 +250,26 @@ final class RingConnection {
     }
 
     /// Sync now (pull-to-refresh). Interrupts live briefly; returns when done.
+    /// Always returns: at the latest after `syncNowTimeout`, even if the ring never answers.
     func syncNow() async {
         guard let loop, !loop.isCancelled else { return }
         requestSync()
-        await withCheckedContinuation { syncWaiters.append($0) }
+        let id = UUID()
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: Self.syncNowTimeout) } catch { return }
+            guard let self, let waiter = self.syncWaiters.removeValue(forKey: id) else { return }
+            RingTrace.record("Sync request timed out")
+            waiter.resume()
+        }
+        await withCheckedContinuation { syncWaiters[id] = $0 }
+        timeout.cancel()
     }
 
     // MARK: Loop
 
     private func run(key: String, feed: LiveFeed, baseline: @escaping () -> Baselines,
                      onSynced: @escaping () async -> Void) async {
-        var backoff = 2.0
-        var wasConnected = false
+        var connectedAt: ContinuousClock.Instant?
         while !Task.isCancelled {
             phase = .connecting
             let link = RingLink(preferredID: RingService.peripheralID, restorable: true)
@@ -255,7 +281,7 @@ final class RingConnection {
                 // Known ring: wait for it indefinitely (pending connect survives suspension).
                 let connected = try await link.connect(timeout: RingService.peripheralID == nil ? 20 : nil)
                 connectingLink = nil
-                wasConnected = true
+                connectedAt = .now
                 RingService.peripheralID = connected.id
                 activeLink = link
                 locator?.ringConnected()
@@ -273,7 +299,6 @@ final class RingConnection {
                     if sleepThrottled { resumeLiveFromSleep() }
                     locator?.ringDisconnected()
                 }
-                backoff = 2
                 // Reopening shortly after a sync? Go live immediately; history can wait
                 // for the next resync tick.
                 var historyDue = !hasFreshHistory
@@ -288,6 +313,22 @@ final class RingConnection {
                         slot.set(session)
                         try await runLive(session, key: key, feed: feed, baseline: baseline,
                                           onSynced: onSynced)
+                        if liveFallbackToSync, !Task.isCancelled, !slot.isClosed {
+                            // Live never came up, so the requested sync couldn't ride on
+                            // it: run it the plain way so history (and syncNow) move on.
+                            liveFallbackToSync = false
+                            let session = RingSession(writer: LinkWriter(link))
+                            slot.set(session)
+                            syncSession = session
+                            defer {
+                                syncSession = nil
+                                finishWaiters()
+                            }
+                            try await syncHistory(session, key: key, onSynced: onSynced)
+                            historyDue = !hasFreshHistory
+                            continue
+                        }
+                        liveFallbackToSync = false
                         if liveEnabled, !sleepThrottled, !sleepPauseRequested, !Task.isCancelled {
                             throw RingLinkError.disconnected
                         }
@@ -329,14 +370,17 @@ final class RingConnection {
                 phase = .retrying(error.localizedDescription)
                 SyncMeter.shared.end()
                 finishWaiters()
-                // A link that was up just dropped: retry immediately (iOS may already
-                // be auto-reconnecting). Only back off when connecting itself fails.
-                if wasConnected {
-                    wasConnected = false
+                // A link that stayed up a while just dropped: retry immediately (iOS
+                // may already be auto-reconnecting). One that fails right after
+                // connecting keeps backing off, so a failing ring can't loop all night.
+                let upFor = connectedAt.map { ContinuousClock.now - $0 }
+                connectedAt = nil
+                if let upFor, upFor >= .seconds(30) {
                     try? await Task.sleep(for: .milliseconds(300))
                 } else {
-                    try? await Task.sleep(for: .seconds(backoff))
-                    backoff = min(backoff * 2, 60)
+                    RingTrace.record("Ring retry in \(Int(reconnectBackoff))s")
+                    try? await Task.sleep(for: .seconds(reconnectBackoff))
+                    reconnectBackoff = min(reconnectBackoff * 2, 60)
                 }
             }
         }
@@ -349,8 +393,27 @@ final class RingConnection {
                          baseline: () -> Baselines, onSynced: @escaping () async -> Void) async throws {
         liveSession = session
         sleepPauseRequested = false
+        liveFallbackToSync = false
         phase = .live
+        let startingBeats = feed.beatCount
         let feedSession = feed.attach(stop: { [weak self] in self?.liveEnabled = false })
+        // A requested sync rides on live only once live reports "ready" (which sets
+        // `startLiveHistory`). If that doesn't happen in time, drop live and let the
+        // loop sync the plain way, so pull-to-refresh and history never stall.
+        let readyWatchdog = Task { [weak self, weak session] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2), tolerance: .seconds(1)) }
+                catch { return }
+                guard let self, let session, self.liveSession === session,
+                      self.startLiveHistory == nil else { return }
+                if let at = self.syncRequestedAt, ContinuousClock.now - at >= Self.liveReadyTimeout {
+                    RingTrace.record("Live not ready for requested sync; syncing without live")
+                    self.liveFallbackToSync = true
+                    session.cancel(reason: "sync fallback")
+                    return
+                }
+            }
+        }
         let timer = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.resyncInterval) }
@@ -382,6 +445,7 @@ final class RingConnection {
             result = .failure(error)
         }
         timer.cancel()
+        readyWatchdog.cancel()
         startLiveHistory = nil
         liveSession = nil
         if let syncTask {
@@ -390,6 +454,7 @@ final class RingConnection {
             await syncTask.value
         }
         feed.detach()
+        if feed.beatCount > startingBeats { reconnectBackoff = 2 }
         try result.get()
     }
 
@@ -444,13 +509,14 @@ final class RingConnection {
         let syncedAt = Date.now
         lastSync = syncedAt
         lastError = nil
+        reconnectBackoff = 2
         UserDefaults.standard.set(syncedAt, forKey: "ring.lastSync")
         locator?.ringStillConnected()
         await onSynced()
     }
 
     private func finishWaiters() {
-        let waiters = syncWaiters
+        let waiters = syncWaiters.values
         syncWaiters.removeAll()
         waiters.forEach { $0.resume() }
     }
