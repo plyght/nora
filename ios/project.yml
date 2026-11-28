@@ -51,7 +51,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         DEFINES_MODULE: YES
         OTHER_LDFLAGS: [-lsqlite3]
-        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/headers
 
   Nora:
     type: application
