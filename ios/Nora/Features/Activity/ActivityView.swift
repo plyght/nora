@@ -42,7 +42,7 @@ struct ActivityView: View {
                         .heroTracking(48)
                         .foregroundStyle(Palette.textPrimary)
                         .minimumScaleFactor(0.6)
-                    Text("Estimated steps").sectionLabel()
+                    Text("Steps").sectionLabel()
                 }
                 .padding(.horizontal, 24)
             }
@@ -93,25 +93,29 @@ struct ActivityView: View {
         .staggered(2)
 
         VStack(spacing: 14) {
-            SectionHeader(title: "Estimated steps", detail: "Last 14 days")
+            SectionHeader(title: "Steps", detail: "Last 14 days")
             Card {
-                Chart(snapshot.days.suffix(14)) { d in
-                    BarMark(x: .value("day", d.date, unit: .day), y: .value("estimated steps", d.activity?.steps ?? 0))
-                        .foregroundStyle(d.id == day.id ? Palette.activity : Palette.activity.opacity(0.35))
-                        .clipShape(.rect(cornerRadius: 3))
-                }
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                        AxisGridLine().foregroundStyle(Palette.hairline)
-                        AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    Chart(snapshot.days.suffix(14)) { d in
+                        BarMark(x: .value("day", d.date, unit: .day), y: .value("steps", d.activity?.steps ?? 0))
+                            .foregroundStyle(d.id == day.id ? Palette.activity : Palette.activity.opacity(0.35))
+                            .clipShape(.rect(cornerRadius: 3))
                     }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .stride(by: .day, count: 2)) { _ in
-                        AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textSecondary)
+                    .chartYAxis {
+                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                            AxisGridLine().foregroundStyle(Palette.hairline)
+                            AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                        }
                     }
+                    .chartXAxis {
+                        AxisMarks(values: .stride(by: .day, count: 2)) { _ in
+                            AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textSecondary)
+                        }
+                    }
+                    .frame(height: 130)
+                    Text("Estimated from ring motion")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
-                .frame(height: 130)
             }
         }
         .padding(.horizontal, 16)
@@ -143,6 +147,7 @@ struct IntensityChart: View {
     @State private var drawn = 0
     @State private var played = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
 
     private var hourly: [TimedValue] {
         let cal = Calendar.current
@@ -156,7 +161,7 @@ struct IntensityChart: View {
     var body: some View {
         let hours = hourly
         Chart(Array(hours.enumerated()), id: \.element.id) { i, v in
-            let on = reduceMotion || i < drawn
+            let on = reduceMotion || i < drawn || Entrance.isSettled(entranceScope)
             BarMark(x: .value("hour", v.date, unit: .hour),
                     y: .value("intensity", on ? max(v.value, 0.08) : 0.08),
                     width: .ratio(0.62))
@@ -167,6 +172,7 @@ struct IntensityChart: View {
         .onScrollVisibilityChange(threshold: 0.6) { visible in
             guard visible, !played else { return }
             played = true
+            if Entrance.isSettled(entranceScope) { drawn = hours.count; return }
             Task {
                 for i in 1...max(hours.count, 1) {
                     withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.5)) { drawn = i }

@@ -46,11 +46,14 @@ struct LiveView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .frame(minHeight: GlassIconButton.chromeSize)
+            .frame(maxHeight: .infinity)
             .glassEffect(.regular, in: .capsule)
             Spacer()
             GlassIconButton(systemName: "xmark", label: "Close") { dismiss() }
         }
+        // The pill stretches to the close button's height so their centres and
+        // edges line up exactly.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 8)
     }
 
@@ -68,17 +71,17 @@ struct LiveView: View {
                     .foregroundStyle(Palette.textPrimary)
                     .liveMetricAnimation(reading)
                 Text("BPM").sectionLabel()
-                if let date = live.lastReadingAt {
-                    LiveReadingAge(date: date, isLive: model.isShowingLiveHeartRate)
-                        .font(NoraFont.caption)
-                        .foregroundStyle(Palette.textSecondary)
-                        .padding(.top, 6)
+                // One caption at most: the zone while live, the reading's age otherwise.
+                Group {
+                    if model.isShowingLiveHeartRate {
+                        Text(zoneName(bpm, resting: resting))
+                    } else if let date = live.lastReadingAt {
+                        LiveReadingAge(date: date, isLive: false)
+                    }
                 }
-                if model.isShowingLiveHeartRate {
-                    Text(zoneName(bpm, resting: resting))
-                        .font(NoraFont.caption)
-                        .foregroundStyle(Palette.textSecondary)
-                }
+                .font(NoraFont.caption)
+                .foregroundStyle(Palette.textSecondary)
+                .padding(.top, 6)
             }
         }
         .frame(width: 260, height: 260)
@@ -145,16 +148,19 @@ struct LiveView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Stress").sectionLabel()
                     Spacer()
-                    if let stress = live.stress {
-                        let reading = Int(stress.rounded())
-                        Text("\(reading)")
-                            .font(NoraFont.callout.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(Palette.stress)
-                            .liveMetricAnimation(reading)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let stress = live.stress {
+                            let reading = Int(stress.rounded())
+                            Text("\(reading)")
+                                .font(NoraFont.callout.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Palette.textPrimary)
+                                .liveMetricAnimation(reading)
+                        }
+                        Text(stressLabel(live.stress))
+                            .font(NoraFont.callout)
+                            .foregroundStyle(Palette.textSecondary)
                     }
-                    Text(stressLabel(live.stress))
-                        .font(NoraFont.callout.weight(.medium))
-                        .foregroundStyle(Palette.stress)
+                    .accessibilityElement(children: .combine)
                 }
                 StressBar(value: live.stress)
                 if live.stressTrace.count > 2 {

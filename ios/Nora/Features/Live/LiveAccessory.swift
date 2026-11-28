@@ -3,16 +3,16 @@ import SwiftUI
 /// Lives in the tab bar's bottom accessory slot — like Now Playing, but for your
 /// heart. Idle: an invitation to go live. Streaming: current BPM, beating.
 struct LiveAccessory: View {
-    let onPlacementChange: (Bool) -> Void
     let open: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
     var body: some View {
         let live = model.live
+        let isLive = model.isShowingLiveHeartRate
         Button(action: open) {
             HStack(spacing: 10) {
-                HeartDot(beat: live.beatCount, active: model.isShowingLiveHeartRate)
+                HeartDot(beat: live.beatCount, active: isLive)
                 if let bpm = live.bpm {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -21,18 +21,20 @@ struct LiveAccessory: View {
                                 .liveMetricAnimation(Int(bpm.rounded()))
                             Text("bpm").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                         }
-                        if let date = live.lastReadingAt,
-                           placement == .inline || !model.isShowingLiveHeartRate || live.stress == nil {
-                            LiveReadingAge(date: date, isLive: model.isShowingLiveHeartRate, compact: true)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        } else if let s = live.stress {
-                            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text("Stress").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-                                Text("\(Int(s.rounded()))")
-                                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                                    .liveMetricAnimation(Int(s.rounded()))
+                        // Inline there's room for the number only.
+                        if placement != .inline {
+                            if isLive, let s = live.stress {
+                                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                    Text("Stress").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                                    Text("\(Int(s.rounded()))")
+                                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                                        .liveMetricAnimation(Int(s.rounded()))
+                                }
+                            } else if !isLive, let date = live.lastReadingAt {
+                                LiveReadingAge(date: date, isLive: false, compact: true)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
                     }
@@ -54,58 +56,36 @@ struct LiveAccessory: View {
             .padding(.horizontal, 14)
         }
         .buttonStyle(.plain)
-        .onChange(of: placement, initial: true) { _, placement in
-            onPlacementChange(placement == .inline)
-        }
     }
 }
 
+/// How old the last reading is, said calmly. Nothing while streaming (the number
+/// is the news); otherwise "Just now", "2 min ago", then the clock time. Changes
+/// once a minute at most, so nothing ticks.
 struct LiveReadingAge: View {
     let date: Date
     let isLive: Bool
     var compact = false
 
     var body: some View {
-        if isLive {
-            Text(compact ? "Live" : "Updated just now")
-        } else {
-            TimelineView(LiveReadingAgeSchedule(readingDate: date)) { context in
-                let seconds = max(0, Int(context.date.timeIntervalSince(date)))
-                age(seconds)
+        if !isLive {
+            TimelineView(.everyMinute) { context in
+                text(at: context.date)
                     .accessibilityLabel(Text("Updated \(date.formatted(.relative(presentation: .named, unitsStyle: .wide)))"))
             }
         }
     }
 
-    private func age(_ seconds: Int) -> Text {
-        switch seconds {
-        case 0..<5: return compact ? Text("Just now") : Text("Updated just now")
-        case 5..<60:
-            let elapsed = seconds / 5 * 5
-            return compact ? Text("\(elapsed)s ago") : Text("Updated \(elapsed)s ago")
-        case 60..<3_600:
-            return compact ? Text("\(seconds / 60)m ago") : Text("Updated \(seconds / 60)m ago")
-        case 3_600..<86_400:
-            return compact ? Text("\(seconds / 3_600)h ago") : Text("Updated \(seconds / 3_600)h ago")
-        default: return compact ? Text("\(seconds / 86_400)d ago") : Text("Updated \(seconds / 86_400)d ago")
-        }
-    }
-}
-
-private nonisolated struct LiveReadingAgeSchedule: TimelineSchedule {
-    let readingDate: Date
-
-    func entries(from startDate: Date, mode: Mode) -> some Sequence<Date> {
-        sequence(first: startDate) { previous in
-            let elapsed = max(0, previous.timeIntervalSince(readingDate))
-            let interval: TimeInterval
-            switch elapsed {
-            case ..<60: interval = mode == .lowFrequency ? 60 : 5
-            case ..<3_600: interval = 60
-            case ..<86_400: interval = 3_600
-            default: interval = 86_400
-            }
-            return readingDate.addingTimeInterval(((elapsed / interval).rounded(.down) + 1) * interval)
+    private func text(at now: Date) -> Text {
+        let minutes = max(0, Int(now.timeIntervalSince(date))) / 60
+        switch minutes {
+        case 0: return Text(compact ? "Just now" : "Updated just now")
+        case 1..<60: return compact ? Text("\(minutes) min ago") : Text("Updated \(minutes) min ago")
+        default:
+            let clock = Calendar.current.isDate(date, inSameDayAs: now)
+                ? date.formatted(.dateTime.hour().minute())
+                : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+            return compact ? Text(clock) : Text("Last reading at \(clock)")
         }
     }
 }

@@ -18,6 +18,7 @@ struct ScoreRings: View {
     var onSelect: (Metric) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
     @State private var shown: Double = 0
 
     private var band: CGFloat { size * 0.075 }
@@ -32,9 +33,13 @@ struct ScoreRings: View {
                     Circle()
                         .inset(by: inset + band / 2)
                         .stroke(ring.metric.tint.opacity(0.14), lineWidth: band)
-                    ArcBand(start: 0, end: max(0.004, progress * shown), thickness: band)
-                        .fill(ring.metric.tint)
-                        .padding(inset)
+                    // No score, no arc: an empty track reads as "nothing yet",
+                    // a sliver would read as a very low score.
+                    if progress > 0 {
+                        ArcBand(start: 0, end: progress * shown, thickness: band)
+                            .fill(ring.metric.tint)
+                            .padding(inset)
+                    }
                 }
                 .contentShape(Circle().inset(by: inset))
                 .onTapGesture { onSelect(ring.metric) }
@@ -61,7 +66,7 @@ struct ScoreRings: View {
         .frame(width: size, height: size)
         .animation(Motion.standard, value: focus)
         .onAppear {
-            withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
+            Entrance.play(in: entranceScope, Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rings.map { "\($0.metric.title) \($0.value.map(String.init) ?? "unavailable")" }
@@ -82,6 +87,7 @@ struct SegmentedGauge<Center: View>: View {
     @ViewBuilder var center: Center
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
     @State private var shown: Double = 0
     /// The factor under the finger, if any.
     @State private var selected: Int?
@@ -139,7 +145,7 @@ struct SegmentedGauge<Center: View>: View {
         .animation(Motion.quick, value: selected)
         .sensoryFeedback(.selection, trigger: selected)
         .onAppear {
-            withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
+            Entrance.play(in: entranceScope, Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
         }
         .accessibilityElement(children: .combine)
     }

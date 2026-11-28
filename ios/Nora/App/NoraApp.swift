@@ -20,7 +20,9 @@ struct NoraApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active: model.appBecameActive()
+            case .active:
+                model.appBecameActive()
+                InteractionHook.note(model)
             case .background:
                 model.appWentBackground()
                 Self.scheduleRefresh()
@@ -80,7 +82,15 @@ struct RootView: View {
                     .zIndex(1)
             }
         }
+        // Any tap counts as the user being here; doesn't interfere with controls.
+        .simultaneousGesture(TapGesture().onEnded { InteractionHook.note(model) })
     }
+}
+
+/// Where user interaction is reported (any tap, and the app becoming active).
+/// Merge point: forward to `model.noteInteraction()` once AppModel provides it.
+enum InteractionHook {
+    static func note(_ model: AppModel) {}
 }
 
 enum AppTab: Hashable { case today, sleep, activity, trends }
@@ -90,32 +100,35 @@ struct MainTabs: View {
     @State private var tab: AppTab = Self.initialTab
     @State private var showLive = false
     @State private var showRing = false
-    @State private var isTabBarInline = false
 
-    private var inlineTabBarClearance: CGFloat { isTabBarInline ? 48 : 0 }
+    /// Breathing room below the last card so it scrolls fully clear of the tab bar
+    /// and the live accessory. Fixed, so nothing shifts while scrolling.
+    private static let scrollClearance: CGFloat = 24
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Today", systemImage: "sun.horizon", value: AppTab.today) {
                 TodayView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .tabPage("today", clearance: Self.scrollClearance)
             }
             Tab("Sleep", systemImage: "moon.zzz", value: AppTab.sleep) {
                 SleepView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .tabPage("sleep", clearance: Self.scrollClearance)
             }
             Tab("Activity", systemImage: "flame", value: AppTab.activity) {
                 ActivityView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .tabPage("activity", clearance: Self.scrollClearance)
             }
             Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.trends) {
                 TrendsView(showRing: $showRing)
-                    .safeAreaPadding(.bottom, inlineTabBarClearance)
+                    .tabPage("trends", clearance: Self.scrollClearance)
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        // The tab bar stays put: minimising it on scroll moved the live accessory
+        // inline and changed the bottom inset mid-scroll, which made pages jump.
+        .tabBarMinimizeBehavior(.never)
         .tabViewBottomAccessory {
-            LiveAccessory(onPlacementChange: { isTabBarInline = $0 }) { showLive = true }
+            LiveAccessory { showLive = true }
         }
         .fullScreenCover(isPresented: $showLive) {
             LiveView()
@@ -138,6 +151,16 @@ struct MainTabs: View {
         case "trends": .trends
         default: .today
         }
+    }
+}
+
+private extension View {
+    /// Per-tab setup: a fixed bottom margin, and an entrance scope so each tab's
+    /// entrance plays on its first visit only — switching back is a clean cut.
+    func tabPage(_ scope: String, clearance: CGFloat) -> some View {
+        contentMargins(.bottom, clearance, for: .scrollContent)
+            .environment(\.entranceScope, scope)
+            .onDisappear { Entrance.settle(scope) }
     }
 }
 

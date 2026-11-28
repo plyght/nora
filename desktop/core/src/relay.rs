@@ -1,5 +1,6 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -24,6 +25,40 @@ pub(crate) struct RelayClient {
     token: String,
     pub ipv4: Option<Ipv4Addr>,
     agent: ureq::Agent,
+    /// Last history body with its ETag, so an unchanged (up to 16 MB) snapshot is
+    /// answered with 304 instead of being downloaded again. Shared by clones.
+    history_cache: Arc<Mutex<Option<(String, RelayHistory)>>>,
+}
+
+/// Outcome of a history GET, given its status, ETag and a body parser.
+fn history_response(
+    status: u16,
+    etag: Option<&str>,
+    parse: impl FnOnce() -> Result<RelayHistory, String>,
+    cache: &Mutex<Option<(String, RelayHistory)>>,
+) -> Result<Option<RelayHistory>, String> {
+    let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
+    match status {
+        200 => {
+            let history = parse()?;
+            *cache = etag
+                .filter(|tag| !tag.is_empty() && tag.len() <= 256)
+                .map(|tag| (tag.to_owned(), history.clone()));
+            Ok(Some(history))
+        }
+        304 => cache
+            .as_ref()
+            .map(|(_, history)| Some(history.clone()))
+            .ok_or_else(|| "The relay answered 304 without a cached history".to_owned()),
+        status => {
+            *cache = None;
+            match status {
+                401 | 403 => Err("Relay rejected the read token".to_owned()),
+                404 => Ok(None),
+                status => Err(format!("Relay returned HTTP {status}")),
+            }
+        }
+    }
 }
 
 impl RelayClient {
@@ -55,6 +90,7 @@ impl RelayClient {
             token: token.to_owned(),
             ipv4,
             agent: https_agent(Duration::from_secs(5), resolver),
+            history_cache: Arc::default(),
         })
     }
 
@@ -67,7 +103,42 @@ impl RelayClient {
     }
 
     pub fn history(&self) -> Result<Option<RelayHistory>, String> {
-        self.get("history", 16 * 1024 * 1024)
+        let cached = self
+            .history_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|(tag, _)| tag.clone());
+        let mut request = self
+            .agent
+            .get(&format!("{}/v1/history", self.url))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Accept", "application/json");
+        if let Some(tag) = &cached {
+            request = request.header("If-None-Match", tag);
+        }
+        let mut response = request
+            .call()
+            .map_err(|_| "Could not reach the HTTPS relay".to_owned())?;
+        let status = response.status().as_u16();
+        let etag = response
+            .headers()
+            .get("ETag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        history_response(
+            status,
+            etag.as_deref(),
+            || {
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(16 * 1024 * 1024)
+                    .read_json()
+                    .map_err(|_| "The relay response was invalid or too large".to_owned())
+            },
+            &self.history_cache,
+        )
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str, limit: u64) -> Result<Option<T>, String> {
@@ -201,7 +272,7 @@ pub(crate) struct RelayLive {
     pub state: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct RelayHistory {
     pub summary: Value,
     #[serde(rename = "hourlyHR")]
@@ -273,6 +344,27 @@ mod tests {
             assert!(RelayResolver::new(&url, ip.parse().unwrap()).is_none());
         }
         assert!(RelayResolver::new(&Url::parse("https://example.org:8443").unwrap(), ip).is_none());
+    }
+
+    #[test]
+    fn history_etag_cache_serves_304_and_resets_on_errors() {
+        let cache = Mutex::new(None);
+        let body = || {
+            Ok(RelayHistory {
+                summary: serde_json::json!({"a": 1}),
+                hourly_hr: serde_json::json!({}),
+                updated_at_ms: 7,
+            })
+        };
+        assert!(history_response(304, None, body, &cache).is_err());
+        let first = history_response(200, Some("\"t1\""), body, &cache).unwrap().unwrap();
+        assert_eq!(cache.lock().unwrap().as_ref().unwrap().0, "\"t1\"");
+        let again = history_response(304, None, || unreachable!(), &cache).unwrap().unwrap();
+        assert_eq!((again.updated_at_ms, again.summary), (first.updated_at_ms, first.summary));
+        assert!(history_response(404, None, body, &cache).unwrap().is_none());
+        assert!(cache.lock().unwrap().is_none());
+        history_response(200, None, body, &cache).unwrap();
+        assert!(cache.lock().unwrap().is_none(), "no ETag, nothing cached");
     }
 
     #[test]

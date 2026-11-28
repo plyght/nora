@@ -23,21 +23,21 @@ struct DesktopBatteryCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if let level {
                         Text(level.formatted(.number) + "%")
-                            .font(.title2.weight(.semibold).monospacedDigit())
+                            .font(NoraFont.figure(26)).foregroundStyle(Palette.textPrimary)
                             .contentTransition(reduceMotion ? .identity : .numericText())
                             .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: level)
                     }
                     if let message = batteryStatus(level: level, latest: latest, estimate: estimate, now: now) {
-                        Text(message).font(.callout).foregroundStyle(.secondary)
+                        Text(message).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                     }
                 }
                 if readings.isEmpty {
                     Text("Battery history will appear after the ring syncs.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                 } else {
                     history(bands, selection: selected, bounds: start ... now)
                     HStack(spacing: 14) {
-                        legend("Battery", color: Palette.stageLight)
+                        legend("Battery", color: Palette.sleep)
                         if bands.contains(where: \.charging) {
                             legend("Charging", color: Palette.good)
                         }
@@ -49,8 +49,8 @@ struct DesktopBatteryCard: View {
                             Text("Last reading \(latest.date.formatted(.dateTime.month().day().hour().minute()))")
                         }
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(NoraFont.caption)
+                    .foregroundStyle(Palette.textSecondary)
                 }
             }
         }
@@ -84,7 +84,7 @@ struct DesktopBatteryCard: View {
                 }
             }
             if let selection {
-                RuleMark(x: .value("Selected reading", selection.date)).foregroundStyle(.secondary.opacity(0.45))
+                RuleMark(x: .value("Selected reading", selection.date)).foregroundStyle(Palette.textTertiary)
                 PointMark(x: .value("Time", selection.date), y: .value("Battery", selection.value))
                     .foregroundStyle(.primary)
             }
@@ -111,12 +111,12 @@ struct DesktopBatteryCard: View {
     }
 
     private func color(for segment: Segment) -> Color {
-        segment.charging ? Palette.good : Palette.stageLight
+        segment.charging ? Palette.good : Palette.sleep
     }
 
     private func legend(_ title: String, color: Color) -> some View {
         HStack(spacing: 4) {
-            Capsule().fill(color).frame(width: 12, height: 3).accessibilityHidden(true)
+            RoundedRectangle(cornerRadius: 1).fill(color).frame(width: 12, height: 3).accessibilityHidden(true)
             Text(title)
         }
     }

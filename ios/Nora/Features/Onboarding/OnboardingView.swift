@@ -150,11 +150,8 @@ struct OnboardingView: View {
         }
     }
 
-    private var connectLabel: String {
-        guard working else { return "Connect" }
-        if case .syncing(let stage) = model.ring.activity { return "\(stage)…" }
-        return "Connecting…"
-    }
+    /// Stays short and steady; the loading curtain shows sync progress.
+    private var connectLabel: String { working ? "Connecting…" : "Connect" }
 
     @ViewBuilder private var status: some View {
         if let error {

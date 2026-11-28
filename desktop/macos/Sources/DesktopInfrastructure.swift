@@ -20,8 +20,10 @@ nonisolated enum DesktopPaths {
 
     static func save(_ value: HealthSnapshot, at url: URL = snapshot) {
         guard let data = try? JSONEncoder().encode(value) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
         try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 
@@ -55,8 +57,8 @@ enum Keychain {
         }
     }
 
-    static func deleteKey() {
-        SecItemDelete(query("ring-auth-key") as CFDictionary)
+    static func deleteKey(_ account: String = "ring-auth-key") {
+        SecItemDelete(query(account) as CFDictionary)
     }
 
     static func normalized(_ input: String) -> String? {
@@ -71,16 +73,59 @@ nonisolated extension Comparable {
     }
 }
 
+/// Nora's colour system, matching the iPhone app's `Palette` (ios/Nora/Design/Palette.swift)
+/// hex for hex. Dark-first; every hue has a light variant tuned for paper-white.
+/// Stress uses a muted coral rather than the iPhone's wheat so nothing reads as gold.
 nonisolated enum Palette {
-    static let stageAwake = Color(red: 0.84, green: 0.64, blue: 0.43)
-    static let stageREM = Color(red: 0.65, green: 0.60, blue: 0.97)
-    static let stageLight = Color(red: 0.43, green: 0.55, blue: 0.89)
-    static let stageDeep = Color(red: 0.30, green: 0.35, blue: 0.67)
-    static let good = Color(red: 0.24, green: 0.63, blue: 0.44)
-    static let caution = Color(red: 0.80, green: 0.60, blue: 0.24)
-    static let attention = Color(red: 0.88, green: 0.42, blue: 0.35)
-    static let textSecondary = Color.secondary
-    static let heart = Color(red: 0.88, green: 0.33, blue: 0.43)
+    // Surfaces
+    static let canvas = dynamic(dark: 0x0F0F0F, light: 0xF5F3EF)
+    static let surface = dynamic(dark: 0x191918, light: 0xEDEBE6)
+    static let surfaceRaised = dynamic(dark: 0x242422, light: 0xE4E2DC)
+    static let hairline = dynamic(dark: 0xFFFFFF, darkAlpha: 0.08, light: 0x000000, lightAlpha: 0.08)
+
+    // Text
+    static let textPrimary = dynamic(dark: 0xF2F1EE, light: 0x161615)
+    static let textSecondary = dynamic(dark: 0xF2F1EE, darkAlpha: 0.70, light: 0x161615, lightAlpha: 0.64)
+    static let textTertiary = dynamic(dark: 0xF2F1EE, darkAlpha: 0.52, light: 0x161615, lightAlpha: 0.50)
+
+    // Metric hues
+    static let readiness = dynamic(dark: 0x7FD3A2, light: 0x2E8A57)
+    static let sleep = dynamic(dark: 0x8E9BFF, light: 0x4A57D6)
+    static let activity = dynamic(dark: 0xFFA463, light: 0xD9661E)
+    static let heart = dynamic(dark: 0xFF7B8C, light: 0xD63F58)
+    static let stress = dynamic(dark: 0xF2A48C, light: 0xC2553A)
+    static let oxygen = dynamic(dark: 0x9FD3DD, light: 0x3B8797)
+    static let temperature = dynamic(dark: 0xC9A9E8, light: 0x7E58B0)
+
+    // Sleep stages
+    static let stageAwake = dynamic(dark: 0xF1E7D8, light: 0xC9B79C)
+    static let stageREM = dynamic(dark: 0xB7C0FF, light: 0x7C88E6)
+    static let stageLight = dynamic(dark: 0x7486D9, light: 0x5466C4)
+    static let stageDeep = dynamic(dark: 0x3F4FA8, light: 0x2E3A86)
+
+    // Status
+    static let good = readiness
+    static let caution = activity
+    static let attention = dynamic(dark: 0xF2A48C, light: 0xC2553A)
+
+    static func dynamic(dark: UInt32, darkAlpha: Double = 1, light: UInt32, lightAlpha: Double = 1) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(hex: dark, alpha: darkAlpha)
+                : NSColor(hex: light, alpha: lightAlpha)
+        })
+    }
+}
+
+nonisolated extension NSColor {
+    convenience init(hex: UInt32, alpha: Double = 1) {
+        self.init(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: CGFloat(alpha)
+        )
+    }
 }
 
 @MainActor
@@ -114,9 +159,19 @@ final class LiveFeed {
     private(set) var beatCount = 0
     private(set) var last: LiveHeartRateReading?
     private var readings: [LiveHeartRateReading] = []
+    private var staleCheck: Task<Void, Never>?
 
     var samples: [(Date, Double)] {
         readings.map { ($0.date, $0.bpm) }
+    }
+
+    /// Shared ring code (RingConnection's sleep policy) reads these two.
+    var lastReadingAt: Date? {
+        last?.date
+    }
+
+    var trace: [(Date, Double)] {
+        samples
     }
 
     var stressSamples: [TimedValue] {
@@ -126,9 +181,14 @@ final class LiveFeed {
     }
 
     private let store: LiveHeartRateStore?
+    /// When set, a streaming feed that receives nothing for this long drops back to
+    /// waiting, so "Live" never sticks after the ring goes quiet. The relay feed leaves
+    /// this nil because the relay reports its own freshness.
+    private let staleAfter: Duration?
 
-    init(store: LiveHeartRateStore? = DesktopPaths.live) {
+    init(store: LiveHeartRateStore? = DesktopPaths.live, staleAfter: Duration? = nil) {
         self.store = store
+        self.staleAfter = staleAfter
     }
 
     func attach(stop _: @escaping () -> Void) -> UUID {
@@ -149,6 +209,8 @@ final class LiveFeed {
     }
 
     func detach() {
+        staleCheck?.cancel()
+        staleCheck = nil
         ringSessionID = nil
         state = .idle
     }
@@ -179,6 +241,13 @@ final class LiveFeed {
         if readings.count > 900 { readings.removeFirst(readings.count - 900) }
         beatCount += 1
         state = .streaming
+        guard let staleAfter else { return }
+        staleCheck?.cancel()
+        staleCheck = Task { [weak self] in
+            do { try await Task.sleep(for: staleAfter) } catch { return }
+            guard let self, self.state == .streaming, self.last?.date == reading.date else { return }
+            self.state = .waitingForSignal
+        }
     }
 }
 
@@ -260,7 +329,8 @@ final class RingDiscovery: NSObject, @preconcurrency CBCentralManagerDelegate {
 
     private func remember(_ peripheral: CBPeripheral, name: String, signal: Int) {
         if let index = candidates.firstIndex(where: { $0.id == peripheral.identifier }) {
-            guard candidates[index].signal != signal || candidates[index].name != name else { return }
+            // Advertisements arrive many times a second; only re-sort on a real change.
+            guard abs(candidates[index].signal - signal) >= 4 || candidates[index].name != name else { return }
             candidates[index] = Candidate(id: peripheral.identifier, name: name, signal: signal)
         } else {
             candidates.append(Candidate(id: peripheral.identifier, name: name, signal: signal))
