@@ -537,6 +537,37 @@ fn binned_in_bed_pulse(
         .collect()
 }
 
+/// 5-minute windows of a night's beat stream → (window end ds, median HR, RMSSD).
+/// RMSSD uses only successive good beats that differ by < 20 % (ectopic/artifact
+/// rejection) and needs 30 such pairs; HR needs 20 good beats.
+fn beat_windows(
+    start_ds: i64,
+    packets: &std::collections::BTreeMap<i64, Vec<Option<f64>>>,
+) -> Vec<(i64, f64, Option<f64>)> {
+    let mut windows = std::collections::BTreeMap::<i64, (i64, Vec<f64>, Vec<f64>)>::new();
+    for (&at, beats) in packets {
+        let w = windows.entry((at - start_ds).div_euclid(3_000)).or_default();
+        w.0 = w.0.max(at);
+        w.1.extend(beats.iter().flatten().map(|ibi| 60_000.0 / ibi));
+        for pair in beats.windows(2) {
+            if let [Some(a), Some(b)] = pair {
+                if (b - a).abs() < 0.2 * a {
+                    w.2.push((b - a) * (b - a));
+                }
+            }
+        }
+    }
+    windows
+        .into_values()
+        .filter(|(_, hr, _)| hr.len() >= 20)
+        .filter_map(|(at, hr, sq)| {
+            let median = median_of(&hr)?;
+            let rmssd = (sq.len() >= 30).then(|| (sq.iter().sum::<f64>() / sq.len() as f64).sqrt());
+            Some((at, median, rmssd))
+        })
+        .collect()
+}
+
 fn nightly_skin_temp(temps_c: &[f64]) -> Option<f64> {
     let centi: Vec<u16> = temps_c
         .iter()
@@ -569,6 +600,12 @@ struct Night {
     hrv_t: Vec<(i64, f64)>,
     hr_t: Vec<(i64, f64)>,
     in_bed_pulse: std::collections::BTreeMap<i64, Vec<f64>>,
+    // Good-quality inter-beat intervals (ms) per packet; None marks a rejected beat
+    // so successive differences never bridge a gap.
+    in_bed_ibi: std::collections::BTreeMap<i64, Vec<Option<f64>>>,
+    // hr/hrv above were rebuilt from the beat stream (the ring logged no nightly
+    // HRV records, e.g. because live mode kept it out of its night pipeline).
+    beat_derived: bool,
     // timestamped twins of `spo2`/`temp`/`motion` for the time-true `series_t` lanes;
     // samples packed in one event sit at that event's time.
     spo2_t: Vec<(i64, f64)>,
@@ -2401,6 +2438,19 @@ fn build_summary_from_store(
                 if !beats.is_empty() {
                     night.in_bed_pulse.insert(*ds, beats);
                 }
+                if let (Some(ibis), Some(quality)) = (v["ibi_ms"].as_array(), v["quality"].as_array()) {
+                    let beats: Vec<Option<f64>> = ibis
+                        .iter()
+                        .zip(quality)
+                        .map(|(ibi, q)| {
+                            let ibi = ibi.as_f64()?;
+                            (q.as_i64() == Some(1) && (300.0..=2000.0).contains(&ibi)).then_some(ibi)
+                        })
+                        .collect();
+                    if beats.iter().any(Option::is_some) {
+                        night.in_bed_ibi.insert(*ds, beats);
+                    }
+                }
             }
             "hrv_event" => {
                 // Each array element is an `interval_min`-minute average; the event's
@@ -2478,6 +2528,24 @@ fn build_summary_from_store(
             }
             _ => {}
         }
+    }
+
+    // A night the ring never summarised (no `hrv_event`) but that has a beat stream:
+    // rebuild the ring's 5-minute HR and RMSSD series from the beats themselves, so
+    // resting HR, HRV, staging and the score all work as they would on ring data.
+    for nt in nights.iter_mut() {
+        if !nt.hr_t.is_empty() || nt.in_bed_ibi.is_empty() {
+            continue;
+        }
+        for (at, hr, rmssd) in beat_windows(nt.start_ds, &nt.in_bed_ibi) {
+            nt.hr.push(hr);
+            nt.hr_t.push((at, hr));
+            if let Some(rmssd) = rmssd {
+                nt.rmssd.push(rmssd);
+                nt.hrv_t.push((at, rmssd));
+            }
+        }
+        nt.beat_derived = !nt.hr_t.is_empty();
     }
 
     // the model seam — sleep / cva / activity (Python subprocess or on-device .ptl)
@@ -2663,7 +2731,8 @@ fn build_summary_from_store(
                 (!bedside_pulse.is_empty()).then_some("in_bed_pulse"),
             )
         } else {
-            (nt.hr.clone(), nt.hr_t.as_slice(), Some("nightly_hrv"))
+            let source = if nt.beat_derived { "ring_beats" } else { "nightly_hrv" };
+            (nt.hr.clone(), nt.hr_t.as_slice(), Some(source))
         };
         let stage_cells = (!full_stages.is_empty()).then(|| downsample_codes(&full_stages, 120));
         let complete_staging =
@@ -3390,6 +3459,26 @@ mod tests {
             ]
         );
         assert!(battery_history(&[], 14).is_empty());
+    }
+
+    #[test]
+    fn beat_windows_rebuild_hr_and_rmssd_and_reject_artifacts() {
+        // One 5-min window: 60 beats alternating 1000/1040 ms (RMSSD 40 ms, ~59 bpm),
+        // with one artifact beat and one rejected-quality gap.
+        let mut beats: Vec<Option<f64>> =
+            (0..60).map(|i| Some(if i % 2 == 0 { 1000.0 } else { 1040.0 })).collect();
+        beats[30] = Some(1600.0); // artifact: both neighbouring diffs > 20 % rejected
+        beats[45] = None;
+        let packets = std::collections::BTreeMap::from([(10, beats)]);
+        let w = beat_windows(0, &packets);
+        assert_eq!(w.len(), 1);
+        let (at, hr, rmssd) = w[0];
+        assert_eq!(at, 10);
+        assert!((hr - 58.8).abs() < 1.5, "hr {hr}");
+        assert!((rmssd.unwrap() - 40.0).abs() < 0.5, "rmssd {rmssd:?}");
+        // Too few beats in a window → nothing.
+        let sparse = std::collections::BTreeMap::from([(10, vec![Some(1000.0); 5])]);
+        assert!(beat_windows(0, &sparse).is_empty());
     }
 
     #[test]
