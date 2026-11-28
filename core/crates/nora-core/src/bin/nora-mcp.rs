@@ -180,7 +180,7 @@ fn project_night(day: &str, night: &Map<String, Value>) -> Value {
         .flatten()
         .map(|segment| {
             json!({
-                "stage": segment["stage"].as_u64(),
+                "stage": swift_stage_name(&segment["stage"]),
                 "start_ms": swift_date(&segment["start"]),
                 "end_ms": swift_date(&segment["end"])
             })
@@ -197,6 +197,19 @@ fn project_night(day: &str, night: &Map<String, Value>) -> Value {
         "respiratory_rate": night.get("respiratoryRate").and_then(Value::as_f64),
         "spo2_mean": night.get("spo2").and_then(Value::as_f64)
     })
+}
+
+/// The iOS app stores `SleepStage` by its Swift raw value (`awake = 0, rem, light,
+/// deep`), which is *not* the core's stage numbering. Export names so MCP clients
+/// never have to know either; unknown values export as null.
+fn swift_stage_name(value: &Value) -> Option<&'static str> {
+    match value.as_u64()? {
+        0 => Some("awake"),
+        1 => Some("rem"),
+        2 => Some("light"),
+        3 => Some("deep"),
+        _ => None,
+    }
 }
 
 fn project_activity(activity: &Map<String, Value>) -> Value {
@@ -299,4 +312,24 @@ fn current_unix_ms() -> Result<i64, String> {
 fn unix_ms(time: SystemTime) -> Option<i64> {
     let since_epoch = time.duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(since_epoch.as_millis()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_swift_sleep_stages_by_name() {
+        let night = json!({"segments": [
+            {"stage": 0}, {"stage": 1}, {"stage": 2}, {"stage": 3}, {"stage": 9}
+        ]});
+        let projected = project_night("2026-11-27", night.as_object().unwrap());
+        let names: Vec<_> = projected["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|segment| segment["stage"].clone())
+            .collect();
+        assert_eq!(names, [json!("awake"), json!("rem"), json!("light"), json!("deep"), Value::Null]);
+    }
 }
