@@ -187,6 +187,47 @@ struct LinkModePolicyTests {
     }
 }
 
+struct SentenceTests {
+    private func day(slept: Double?, hrv: Double? = nil, readiness: Int? = nil, inBed: Double = 8 * 3600,
+                     estimated: Bool = false) -> DayRecord {
+        let start = Date(timeIntervalSince1970: 1_795_830_000)
+        let segments = slept.map { [StageSegment(stage: .light, start: start, end: start.addingTimeInterval($0))] } ?? []
+        let night = SleepNight(id: "2026-11-28", start: start, end: start.addingTimeInterval(inBed), segments: segments,
+                               heartRate: [], hrv: [], restingHR: nil, averageHRV: hrv, temperatureDelta: nil,
+                               respiratoryRate: nil, spo2: nil, coreScore: nil, stagingComplete: slept != nil,
+                               stagingSource: estimated ? "signals" : nil)
+        var d = DayRecord(id: "2026-11-28", date: start, night: night, activity: nil, heartRate: [], stress: [])
+        if let readiness { d.readiness = Score(value: readiness, contributors: []) }
+        return d
+    }
+
+    @Test func `today reads like a sentence with figures and icons`() {
+        let noon = Date(timeIntervalSince1970: 1_795_867_200)
+        var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC")!
+        let s = Sentences.today(day(slept: 5.9 * 3600, hrv: 30, readiness: 62),
+                                baselines: .population, now: noon, calendar: utc)
+        #expect(s.hasPrefix("Good afternoon."))
+        #expect(s.contains("{sleep} **5h 54m**"))
+        #expect(s.contains("{hrv} **HRV"))
+        #expect(s.split(separator: " ").count <= 24)
+        // Without a personal baseline, no HRV comparison at all.
+        #expect(!Sentences.today(day(slept: 5.9 * 3600, hrv: 30), baselines: nil).contains("HRV"))
+    }
+
+    @Test func `variants are stable within a day`() {
+        let a = Sentences.pick(["one", "two", "three"], "2026-11-28", "sleep")
+        #expect(a == Sentences.pick(["one", "two", "three"], "2026-11-28", "sleep"))
+        let all = Set((1...20).map { Sentences.pick(["one", "two", "three"], "2026-11-\($0)", "sleep") })
+        #expect(all.count > 1)
+    }
+
+    @Test func `sleep falls back to time in bed and marks estimates`() {
+        #expect(Sentences.sleep(day(slept: nil).night!, day: day(slept: nil)).contains("in bed for {sleep} **8h 0m**"))
+        let est = day(slept: 7 * 3600, estimated: true)
+        #expect(Sentences.sleep(est.night!, day: est).contains("**about 7h 0m**"))
+    }
+}
+
 struct TransportTests {
     @Test func `history bursts are recognised, control frames are not`() {
         #expect(RingLink.isHistoryPayload(Data([0x46, 0x02, 0x01, 0x02])))

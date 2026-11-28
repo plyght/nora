@@ -205,6 +205,7 @@ nonisolated enum SummaryMarkup {
     static let icons: Set<String> = ["sleep", "heart", "hrv", "readiness", "activity", "steps", "temp", "stress", "oxygen"]
 
     static func segments(_ text: String) -> [Segment] {
+        let text = keepingFiguresTogether(text)
         var out: [Segment] = []
         var buffer = ""
         var strong = false
@@ -237,6 +238,37 @@ nonisolated enum SummaryMarkup {
         return out
     }
 
+    /// Figures never break across lines: spaces inside **…** become no-break
+    /// spaces, and an icon stays on the line of the figure after it.
+    static func keepingFiguresTogether(_ text: String) -> String {
+        var out = ""
+        var strong = false
+        var i = text.startIndex
+        while i < text.endIndex {
+            if text[i...].hasPrefix("**") {
+                strong.toggle()
+                out += "**"
+                i = text.index(i, offsetBy: 2)
+                continue
+            }
+            let c = text[i]
+            if c == " ", strong || (out.hasSuffix("}") && text[text.index(after: i)...].hasPrefix("**")) {
+                out.append("\u{00A0}")
+            } else {
+                out.append(c)
+            }
+            i = text.index(after: i)
+        }
+        return out
+    }
+
+    /// Roughly how many glyphs `markdown` draws: characters minus whitespace and
+    /// inline markers (the text renderer counts drawn glyphs).
+    static func visibleCount(_ markdown: String) -> Int {
+        markdown.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            .filter { !$0.isWhitespace }.count
+    }
+
     /// The text with markup removed (for accessibility and plain contexts).
     static func plain(_ text: String) -> String {
         segments(text).map { seg -> String in
@@ -244,7 +276,49 @@ nonisolated enum SummaryMarkup {
             case .plain(let s), .strong(let s): s
             case .icon: ""
             }
-        }.joined().replacingOccurrences(of: "  ", with: " ")
+        }.joined()
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "  ", with: " ")
+    }
+}
+
+/// Decides how much streamed text to reveal at once: whole sentences (or a line)
+/// as soon as they close, otherwise a phrase of a few words when the stream
+/// pauses, so replies arrive in readable pieces rather than word by word.
+nonisolated enum StreamChunker {
+    /// Splits `pending` into what to show now and what to hold back.
+    /// `force`: the stream has paused long enough; show whole words if there are
+    /// at least `minWords`. `final`: show everything.
+    static func split(_ pending: String, force: Bool = false, final: Bool = false,
+                      minWords: Int = 4) -> (show: String, hold: String) {
+        if final { return (pending, "") }
+        if let end = lastSentenceEnd(in: pending) {
+            return (String(pending[..<end]), String(pending[end...]))
+        }
+        if force, let space = pending.lastIndex(where: \.isWhitespace),
+           pending[..<space].split(whereSeparator: \.isWhitespace).count >= minWords {
+            let cut = pending.index(after: space)
+            return (String(pending[..<cut]), String(pending[cut...]))
+        }
+        return ("", pending)
+    }
+
+    /// The index just past the last sentence end (". ", "! ", "? ", ": " or a
+    /// newline), including the whitespace after it.
+    static func lastSentenceEnd(in s: String) -> String.Index? {
+        var found: String.Index?
+        var i = s.startIndex
+        while i < s.endIndex {
+            let c = s[i]
+            let next = s.index(after: i)
+            if c == "\n" {
+                found = next
+            } else if ".!?:".contains(c), next < s.endIndex, s[next] == " " || s[next] == "\n" {
+                found = s.index(after: next)
+            }
+            i = next
+        }
+        return found
     }
 }
 

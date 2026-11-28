@@ -113,6 +113,11 @@ final class Intelligence {
     /// nothing touches the network.
     static let isDemo = UserDefaults.standard.bool(forKey: "NoraIntelligenceDemo")
 
+    /// Whether the model writes the screens' summary sentences. Off: Nora's own
+    /// sentences are instant, offline and use none of the plan; the model answers
+    /// questions in Ask Nora.
+    static let modelWritesSummaries = false
+
     private func enterDemo() {
         // `-NoraSignInPrompt YES`: the signed-out state, for its screenshot.
         guard !UserDefaults.standard.bool(forKey: "NoraSignInPrompt") else { status = .signedOut; return }
@@ -467,8 +472,8 @@ final class ChatSession: Identifiable {
     @ObservationIgnored private var pendingReasoning = ""
     @ObservationIgnored private var lastFlush = ContinuousClock.now
     @ObservationIgnored private var flushTask: Task<Void, Never>?
-    /// UI updates at most this often while streaming.
-    static let flushInterval = Duration.milliseconds(50)
+    /// How long the stream may pause before a partial phrase is shown anyway.
+    static let phrasePause = Duration.milliseconds(320)
 
     init(topic: AskTopic, intelligence: Intelligence) {
         self.topic = topic
@@ -559,17 +564,17 @@ final class ChatSession: Identifiable {
                 }
                 scheduleFlush(index)
             }
-            flush(index)
+            flush(index, final: true)
             messages[index].phase = .done
         } catch is CancellationError {
-            flush(index)
+            flush(index, final: true)
             messages[index].phase = .stopped
         } catch let e as ResponsesError {
-            flush(index)
+            flush(index, final: true)
             messages[index].phase = .failed(e.friendlyMessage)
             if e.kind == .usageLimit { messages[index].helpURL = ResponsesError.usageSettingsURL }
         } catch {
-            flush(index)
+            flush(index, final: true)
             messages[index].phase = .failed(ResponsesError().friendlyMessage)
         }
         if messages[index].thoughtFor == nil {
@@ -578,23 +583,28 @@ final class ChatSession: Identifiable {
         lastActivity = .now
     }
 
+    /// Reveals text a sentence (or a short phrase, after a pause) at a time.
     private func scheduleFlush(_ index: Int) {
-        if ContinuousClock.now - lastFlush >= Self.flushInterval {
-            flush(index)
-        } else if flushTask == nil {
-            flushTask = Task {
-                try? await Task.sleep(for: Self.flushInterval)
-                flush(index)
-            }
+        flush(index)
+        guard !pendingText.isEmpty, flushTask == nil else { return }
+        flushTask = Task {
+            try? await Task.sleep(for: Self.phrasePause)
+            guard !Task.isCancelled else { return }
+            flushTask = nil
+            flush(index, force: true)
         }
     }
 
-    private func flush(_ index: Int) {
-        flushTask?.cancel()
-        flushTask = nil
-        lastFlush = .now
+    private func flush(_ index: Int, force: Bool = false, final: Bool = false) {
         guard messages.indices.contains(index) else { return }
-        if !pendingText.isEmpty { messages[index].text += pendingText; pendingText = "" }
+        let (show, hold) = StreamChunker.split(pendingText, force: force, final: final)
+        if !show.isEmpty {
+            messages[index].text += show
+            pendingText = hold
+            flushTask?.cancel()
+            flushTask = nil
+        }
         if !pendingReasoning.isEmpty { messages[index].reasoning += pendingReasoning; pendingReasoning = "" }
+        lastFlush = .now
     }
 }

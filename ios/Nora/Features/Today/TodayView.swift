@@ -175,34 +175,7 @@ struct Digest: View {
     }
 
     private var sentence: Text {
-        let grey = Palette.textSecondary
-        let hi = Palette.textPrimary
-        var parts: [Text] = [Text("\(greeting). ").foregroundStyle(grey)]
-        if let n = day.night, let slept = n.totalSleep, slept >= 60 {
-            parts.append(Text(n.isEstimated ? "You slept about " : "You slept ").foregroundStyle(grey))
-            parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
-            parts.append(Text(" \(Format.duration(slept))").foregroundStyle(hi))
-            if let hrv = n.averageHRV {
-                parts.append(Text(", HRV ").foregroundStyle(grey))
-                if let baselines {
-                    parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
-                    parts.append(Text(" your usual").foregroundStyle(grey))
-                } else {
-                    parts.append(Text("\(Format.number(hrv)) ms").foregroundStyle(hi))
-                }
-            }
-            parts.append(Text(". ").foregroundStyle(grey))
-        } else if let n = day.night, n.totalSleep == nil, n.timeInBed >= 30 * 60 {
-            // Asleep time unknown: talk about time in bed rather than a "0m" night.
-            parts.append(Text("You were in bed ").foregroundStyle(grey))
-            parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
-            parts.append(Text(" \(Format.duration(n.timeInBed))").foregroundStyle(hi))
-            parts.append(Text(". ").foregroundStyle(grey))
-        }
-        if let r = day.readiness.value {
-            parts.append(Text(advice(r)).foregroundStyle(hi))
-        }
-        return parts.reduce(Text(verbatim: "")) { Text("\($0)\($1)") }
+        RichSummary.text(Sentences.today(day, baselines: baselines))
     }
 
     private var greeting: String {

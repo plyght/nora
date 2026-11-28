@@ -21,7 +21,7 @@ struct SleepView: View {
                     if let snapshot = model.snapshot, let day {
                         if let night = day.night {
                             IntelligentSummary(day: day, snapshot: snapshot, topic: .sleep) {
-                                SleepSentence(night: night)
+                                SleepSentence(night: night, day: day)
                             }
                             .padding(.horizontal, Layout.textInset)
                             hero(night, score: day.availableSleepScore).staggered(0)

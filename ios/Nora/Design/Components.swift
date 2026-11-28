@@ -326,3 +326,8 @@ struct NoraPrimaryButton: View {
         .disabled(disabled || busy)
     }
 }
+
+extension String {
+    /// Never breaks across lines ("5h 56m", "9,421 steps"): spaces become no-break.
+    var keptTogether: String { replacingOccurrences(of: " ", with: "\u{00A0}") }
+}

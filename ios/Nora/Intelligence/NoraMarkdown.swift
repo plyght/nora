@@ -7,27 +7,33 @@ import SwiftUI
 /// until it closes, so nothing above the growing tail changes shape.
 struct NoraMarkdown: View {
     let text: String
+    /// Streaming: how many glyphs at the end just arrived, and how far their fade
+    /// in has got. Only the last block is ever touched.
+    var freshTail = 0
+    var fadeProgress: Double = 1
 
     var body: some View {
+        let blocks = MarkdownBlocks.parse(text)
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MarkdownBlocks.parse(text).enumerated()), id: \.offset) { _, block in
-                view(for: block)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
+                view(for: block, fade: i == blocks.count - 1 ? TailFadeRenderer(fresh: freshTail, progress: fadeProgress)
+                                                            : TailFadeRenderer(fresh: 0, progress: 1))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
-    private func view(for block: MarkdownBlock) -> some View {
+    private func view(for block: MarkdownBlock, fade: TailFadeRenderer) -> some View {
         switch block {
         case .paragraph(let s):
-            Text(Self.inline(s))
+            Text(Self.inline(s)).textRenderer(fade)
         case .heading(let s):
-            Text(Self.inline(s)).fontWeight(.semibold)
+            Text(Self.inline(s)).fontWeight(.semibold).textRenderer(fade)
         case .bullet(let s, let level):
-            item(marker: Text(verbatim: "•").foregroundStyle(Palette.textTertiary), text: s, level: level)
+            item(marker: Text(verbatim: "•").foregroundStyle(Palette.textTertiary), text: s, level: level, fade: fade)
         case .numbered(let s, let marker, let level):
-            item(marker: Text(verbatim: marker).monospacedDigit().foregroundStyle(Palette.textSecondary), text: s, level: level)
+            item(marker: Text(verbatim: marker).monospacedDigit().foregroundStyle(Palette.textSecondary), text: s, level: level, fade: fade)
         case .code(let s):
             Text(verbatim: s)
                 .font(.system(.callout, design: .monospaced))
@@ -37,10 +43,10 @@ struct NoraMarkdown: View {
         }
     }
 
-    private func item(marker: Text, text: String, level: Int) -> some View {
+    private func item(marker: Text, text: String, level: Int, fade: TailFadeRenderer) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            marker.frame(minWidth: 14, alignment: .leading)
-            Text(Self.inline(text))
+            marker.frame(width: 14, alignment: .leading)
+            Text(Self.inline(text)).textRenderer(fade)
         }
         .padding(.leading, CGFloat(level) * 16)
     }

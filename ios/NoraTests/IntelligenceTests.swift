@@ -401,14 +401,14 @@ struct HealthContextTests {
 struct PromptTests {
     @Test func `summary prompt holds the voice and the shape`() {
         let s = NoraPrompt.summaryInstructions()
-        #expect(s.contains("ONE or TWO"))
+        #expect(s.contains("ONE short sentence"))
         #expect(s.contains("Never diagnose"))
-        #expect(s.contains("Good afternoon. You slept {sleep} **6h 12m**"))
+        #expect(s.contains("Good afternoon. You slept {sleep} **5h 56m**"))
         #expect(NoraPrompt.summaryInstructions(topic: .sleep).contains("{hrv} HRV"))
         let input = NoraPrompt.summaryInput(context: "CTX", greeting: "Good morning")
         #expect(input.contains("CTX") && input.contains("Start with \"Good morning.\""))
         #expect(NoraPrompt.summaryInput(context: "CTX", greeting: nil).contains("no greeting"))
-        #expect(NoraPrompt.summaryEffort == "medium" && NoraPrompt.chatEffort == "high")
+        #expect(NoraPrompt.summaryEffort == "low" && NoraPrompt.chatEffort == "high")
     }
 
     @Test func `chat prompt carries context and topic`() {
@@ -435,8 +435,17 @@ struct PromptTests {
 
     @Test func `summary markup splits figures and icons`() {
         let s = SummaryMarkup.segments("You slept {sleep} **6h 12m**, {nope} ok.")
-        #expect(s == [.plain("You slept "), .icon("sleep"), .plain(" "), .strong("6h 12m"), .plain(", {nope} ok.")])
+        #expect(s == [.plain("You slept "), .icon("sleep"), .plain("\u{00A0}"), .strong("6h\u{00A0}12m"), .plain(", {nope} ok.")])
         #expect(SummaryMarkup.plain("You slept {sleep} **6h 12m**.") == "You slept 6h 12m.")
+    }
+
+    @Test func `streams reveal sentences, then phrases on a pause`() {
+        #expect(StreamChunker.split("Last night you got 1h 42m. Deep sl") == ("Last night you got 1h 42m. ", "Deep sl"))
+        #expect(StreamChunker.split("Your pace was 6.4 km") == ("", "Your pace was 6.4 km"))
+        #expect(StreamChunker.split("Your resting heart rate settled", force: true) == ("Your resting heart rate ", "settled"))
+        #expect(StreamChunker.split("Two words", force: true) == ("", "Two words"))
+        #expect(StreamChunker.split("- one\n- tw") == ("- one\n", "- tw"))
+        #expect(StreamChunker.split("tail", final: true) == ("tail", ""))
     }
 
     @Test func `no lone last word`() {

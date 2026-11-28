@@ -121,3 +121,42 @@ nonisolated struct LineResolveRenderer: TextRenderer, Animatable {
         }
     }
 }
+
+/// Fades in the last `fresh` glyphs of a text: the piece of a streamed reply
+/// that just arrived. Quick and quiet: opacity with a touch of blur, no movement,
+/// so earlier text stays perfectly still while the new phrase settles in.
+nonisolated struct TailFadeRenderer: TextRenderer, Animatable {
+    var fresh: Int
+    /// 0 = the new glyphs are invisible, 1 = fully shown.
+    var progress: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        guard fresh > 0, progress < 1 else {
+            for line in layout { ctx.draw(line) }
+            return
+        }
+        let total = layout.reduce(0) { sum, line in sum + line.reduce(0) { $0 + $1.count } }
+        let firstFresh = max(0, total - fresh)
+        var index = 0
+        for line in layout {
+            for run in line {
+                for slice in run {
+                    if index >= firstFresh {
+                        var c = ctx
+                        c.opacity = progress
+                        if progress < 1 { c.addFilter(.blur(radius: (1 - progress) * 3)) }
+                        c.draw(slice)
+                    } else {
+                        ctx.draw(slice)
+                    }
+                    index += 1
+                }
+            }
+        }
+    }
+}

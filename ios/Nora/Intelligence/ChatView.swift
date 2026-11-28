@@ -17,6 +17,7 @@ struct ChatView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var chat: ChatSession?
     @State private var draft = ""
+    @State private var askedInitial = false
     @State private var atBottom = true
     @State private var position = ScrollPosition(edge: .bottom)
     @FocusState private var focused: Bool
@@ -41,14 +42,12 @@ struct ChatView: View {
                 }
             }
         }
-        .presentationDragIndicator(.visible)
         .onAppear {
             if chat == nil { chat = intelligence.chat(for: topic) }
-            if let question = initialQuestion, let chat, intelligence.isReady, !chat.isStreaming,
-               chat.messages.last(where: { $0.role == .user })?.text != question {
-                send(question, in: chat)
-            }
+            askInitialQuestionIfReady()
         }
+        // Picked a question before signing in: ask it as soon as sign-in finishes.
+        .onChange(of: intelligence.isReady) { _, _ in askInitialQuestionIfReady() }
     }
 
     // MARK: Conversation
@@ -114,6 +113,14 @@ struct ChatView: View {
             }
             .animation(Motion.quick, value: atBottom)
         }
+    }
+
+    private func askInitialQuestionIfReady() {
+        guard !askedInitial, let question = initialQuestion, intelligence.isReady else { return }
+        if chat == nil { chat = intelligence.chat(for: topic) }
+        guard let chat, !chat.isStreaming else { return }
+        askedInitial = true
+        if chat.messages.last(where: { $0.role == .user })?.text != question { send(question, in: chat) }
     }
 
     private func suggestions(_ chat: ChatSession) -> [String] {
@@ -196,13 +203,16 @@ private struct AssistantReply: View {
     var onRetry: () -> Void
     @State private var showReasoning = false
     @State private var copied = false
+    @State private var freshTail = 0
+    @State private var fade: Double = 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ThinkingRow(message: message, expanded: $showReasoning)
 
             if !message.text.isEmpty {
-                NoraMarkdown(text: message.text)
+                NoraMarkdown(text: message.text, freshTail: freshTail, fadeProgress: fade)
                     .font(NoraFont.body)
                     .foregroundStyle(Palette.textPrimary)
                     .lineSpacing(3)
@@ -229,6 +239,13 @@ private struct AssistantReply: View {
             actions
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Each revealed piece fades in quickly; what's already there never moves.
+        .onChange(of: message.text) { old, new in
+            guard message.isActive, !reduceMotion, new.count > old.count else { return }
+            freshTail = SummaryMarkup.visibleCount(String(new.dropFirst(old.count)))
+            fade = 0
+            withAnimation(.easeOut(duration: 0.28)) { fade = 1 }
+        }
     }
 
     /// Always laid out (only faded in) so it never pushes the answer when it appears.

@@ -6,7 +6,7 @@ import Foundation
 nonisolated enum NoraPrompt {
     /// Reasoning effort per use. Not user-facing; mapped to the nearest level the
     /// model supports (`ModelCatalog.effort`).
-    static let summaryEffort = "medium"
+    static let summaryEffort = "low"
     static let chatEffort = "high"
 
     static let voice = """
@@ -48,7 +48,10 @@ nonisolated enum NoraPrompt {
 
 
             Task: write the one-line summary shown at the top of the \(topic.screenName) screen.
-            - ONE sentence, at most about 25 words. No greeting.
+            - ONE sentence, about 18 words, never more than 22. No greeting.
+            - Talk about the person, never about the data: no mention of baselines, \
+            defaults, estimates or data quality; without a personal baseline, state \
+            numbers without comparing them.
             - \(topic.summaryFocus)
             - Name one or two real numbers; past tense for a finished night or day.
             \(summaryMarkup)
@@ -61,16 +64,20 @@ nonisolated enum NoraPrompt {
 
 
         Task: write the day summary shown at the top of the Today screen.
-        - ONE or TWO short sentences, at most about 35 words in total.
+        - The greeting, then ONE short sentence: about 20 words in total, never more \
+        than 25. Shorter is better.
         - For today, start with the greeting given. For a past day, no greeting; \
         describe that day in the past tense.
         - Lead with what matters most today (usually sleep and recovery), name one \
         or two real numbers, and end with a light, practical steer for the day.
+        - Talk about the person, never about the data: don't mention baselines, \
+        defaults, averages being rough, estimates or data quality. If their \
+        baseline isn't personal yet, state the number without comparing it.
         \(summaryMarkup)
         - Otherwise plain text: no other markdown, lists, quotes or preamble.
 
         Example of the style (numbers are illustrative only):
-        Good afternoon. You slept {sleep} **6h 12m**, a little short, and {hrv} **HRV is under your usual**, so keep today easy.
+        Good afternoon. You slept {sleep} **5h 56m**, a bit short, so keep today easy.
         """
     }
 

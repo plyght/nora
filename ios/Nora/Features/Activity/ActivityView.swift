@@ -16,7 +16,7 @@ struct ActivityView: View {
                     if let snapshot = model.snapshot, let day {
                         if let a = day.activity {
                             IntelligentSummary(day: day, snapshot: snapshot, topic: .activity) {
-                                ActivitySentence(activity: a)
+                                ActivitySentence(activity: a, day: day)
                             }
                             .padding(.horizontal, Layout.textInset)
                             hero(a).staggered(0)

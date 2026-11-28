@@ -21,6 +21,7 @@ struct IntelligentSummary<Fallback: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var asking = false
     @State private var launch: ChatLaunch?
+    @Namespace private var zoom
 
     init(day: DayRecord, snapshot: HealthSnapshot, topic: AskTopic = .general,
          @ViewBuilder fallback: () -> Fallback) {
@@ -31,7 +32,9 @@ struct IntelligentSummary<Fallback: View>: View {
     }
 
     var body: some View {
-        let text = intelligence.summary(for: day, topic: topic)
+        // The sentences are Nora's own (instant, offline, free); the model is for
+        // questions. Flip `modelWritesSummaries` to have the model write them.
+        let text = Intelligence.modelWritesSummaries ? intelligence.summary(for: day, topic: topic) : nil
         // The sentence is the way in: tap it to ask about what it says. No extra
         // chrome, so the page reads exactly as before.
         Button { asking = true } label: {
@@ -51,8 +54,10 @@ struct IntelligentSummary<Fallback: View>: View {
             .contentShape(.rect)
         }
         .buttonStyle(.pressable)
+        .matchedTransitionSource(id: "summary", in: zoom)
         .accessibilityHint("Ask Nora about this")
         .task(id: taskKey) {
+            guard Intelligence.modelWritesSummaries else { return }
             await intelligence.updateSummary(day: day, snapshot: snapshot, live: liveReading, topic: topic)
         }
         .popover(isPresented: $asking, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
@@ -61,8 +66,10 @@ struct IntelligentSummary<Fallback: View>: View {
                 launch = ChatLaunch(topic: topic, question: question)
             }
         }
-        .sheet(item: $launch) { l in
+        // The chat grows out of the sentence and folds back into it.
+        .fullScreenCover(item: $launch) { l in
             ChatView(topic: l.topic, day: day, initialQuestion: l.question)
+                .navigationTransition(.zoom(sourceID: "summary", in: zoom))
         }
     }
 
@@ -92,54 +99,23 @@ struct SummarySentence: View {
     }
 }
 
-/// Sleep's sentence until the model writes one: what the night came to.
+/// Sleep's sentence: one of Nora's own, from the night's data.
 struct SleepSentence: View {
     let night: SleepNight
+    let day: DayRecord
 
     var body: some View {
-        let grey = Palette.textSecondary, hi = Palette.textPrimary
-        var parts: [Text] = []
-        if let slept = night.totalSleep {
-            parts.append(Text(night.isEstimated ? "You slept about " : "You slept ").foregroundStyle(grey))
-            parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
-            parts.append(Text(" " + Format.duration(slept)).foregroundStyle(hi))
-            let deep = night.duration(.deep)
-            if deep > 0 {
-                parts.append(Text(", with ").foregroundStyle(grey))
-                parts.append(Text(Format.duration(deep) + " deep").foregroundStyle(hi))
-                parts.append(Text(".").foregroundStyle(grey))
-            } else {
-                parts.append(Text(".").foregroundStyle(grey))
-            }
-        } else {
-            parts.append(Text("You were in bed for ").foregroundStyle(grey))
-            parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
-            parts.append(Text(" " + Format.duration(night.timeInBed)).foregroundStyle(hi))
-            parts.append(Text(".").foregroundStyle(grey))
-        }
-        return SummarySentence(text: parts.reduce(Text(""), +))
+        SummarySentence(text: RichSummary.text(Sentences.sleep(night, day: day)))
     }
 }
 
-/// Activity's sentence until the model writes one: the day's movement in brief.
+/// Activity's sentence: one of Nora's own, from the day's movement.
 struct ActivitySentence: View {
     let activity: ActivityDay
+    let day: DayRecord
 
     var body: some View {
-        let grey = Palette.textSecondary, hi = Palette.textPrimary
-        var parts: [Text] = [
-            Text(Image(systemName: "figure.walk")).foregroundStyle(Palette.activity),
-            Text(" " + activity.steps.formatted() + " steps").foregroundStyle(hi),
-            Text(" and ").foregroundStyle(grey),
-            Text(Image(systemName: "flame.fill")).foregroundStyle(Palette.activity),
-            Text(" \(Int(activity.activeKcal.rounded())) active calories").foregroundStyle(hi),
-        ]
-        if let workout = activity.workouts.first {
-            parts.append(Text(", with a ").foregroundStyle(grey))
-            parts.append(Text(workout.kind.lowercased()).foregroundStyle(hi))
-        }
-        parts.append(Text(".").foregroundStyle(grey))
-        return SummarySentence(text: parts.reduce(Text(""), +))
+        SummarySentence(text: RichSummary.text(Sentences.activity(activity, day: day)))
     }
 }
 
@@ -208,6 +184,8 @@ struct ChatLaunch: Identifiable {
     let id = UUID()
     let topic: AskTopic
     var question: String?
+    /// Which tapped element the chat zooms out of.
+    var source: String = "summary"
 }
 
 /// The small "Ask Nora about sleep" popover: a few questions worth asking, and
@@ -221,10 +199,10 @@ struct AskNoraPopover: View {
             HStack(spacing: 8) {
                 Image(systemName: "sparkle")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(topic.tint)
+                    .foregroundStyle(topic == .general ? AnyShapeStyle(.primary) : AnyShapeStyle(topic.tint))
                 Text("Ask Nora about \(topic.subject)")
                     .font(NoraFont.label)
-                    .foregroundStyle(Palette.textSecondary)
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 18)
             .padding(.top, 16)
@@ -233,13 +211,15 @@ struct AskNoraPopover: View {
             ForEach(topic.suggestions, id: \.self) { question in
                 row(question, symbol: "arrow.up.right") { onPick(question) }
             }
-            Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, 18).padding(.vertical, 4)
+            Divider().padding(.horizontal, 18).padding(.vertical, 4)
             row("Ask something else", symbol: "square.and.pencil", muted: true) { onPick(nil) }
         }
         .padding(.bottom, 8)
         .frame(width: 300, alignment: .leading)
+        // Native glass draws the whole popover, arrow included. System label
+        // styles stay legible on it (Nora's translucent greys let the glass's
+        // colour bleed through the letters).
         .presentationCompactAdaptation(.popover)
-        .presentationBackground(Palette.surfaceRaised)
     }
 
     private func row(_ title: String, symbol: String, muted: Bool = false, action: @escaping () -> Void) -> some View {
@@ -247,12 +227,12 @@ struct AskNoraPopover: View {
             HStack(spacing: 12) {
                 Text(title)
                     .font(NoraFont.body)
-                    .foregroundStyle(muted ? Palette.textSecondary : Palette.textPrimary)
+                    .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
                 Image(systemName: symbol)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Palette.textTertiary)
+                    .foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 18)
             .frame(minHeight: 46)
@@ -265,7 +245,8 @@ struct AskNoraPopover: View {
 /// Set once per tab: tapping any `Card` inside offers to ask Nora about it.
 struct AskNoraAction {
     let topic: AskTopic
-    let ask: (String?) -> Void
+    let zoom: Namespace.ID
+    let ask: (_ question: String?, _ source: String) -> Void
 }
 
 extension EnvironmentValues {
@@ -288,26 +269,35 @@ private struct AskNoraHost: ViewModifier {
     let topic: AskTopic
     let day: DayRecord?
     @State private var launch: ChatLaunch?
+    @Namespace private var zoom
 
     func body(content: Content) -> some View {
         content
-            .environment(\.askNora, AskNoraAction(topic: topic, ask: { launch = ChatLaunch(topic: topic, question: $0) }))
-            .sheet(item: $launch) { l in ChatView(topic: l.topic, day: day, initialQuestion: l.question) }
+            .environment(\.askNora, AskNoraAction(topic: topic, zoom: zoom, ask: { question, source in
+                launch = ChatLaunch(topic: topic, question: question, source: source)
+            }))
+            // The chat grows out of the card that was tapped and folds back into it.
+            .fullScreenCover(item: $launch) { l in
+                ChatView(topic: l.topic, day: day, initialQuestion: l.question)
+                    .navigationTransition(.zoom(sourceID: l.source, in: zoom))
+            }
     }
 }
 
 private struct AskNoraTap: ViewModifier {
     let action: AskNoraAction?
     @State private var asking = false
+    @State private var source = UUID().uuidString
 
     func body(content: Content) -> some View {
         if let action {
             content
+                .matchedTransitionSource(id: source, in: action.zoom)
                 .onTapGesture { asking = true }
                 .popover(isPresented: $asking, arrowEdge: .top) {
                     AskNoraPopover(topic: action.topic) { question in
                         asking = false
-                        action.ask(question)
+                        action.ask(question, source)
                     }
                 }
         } else {
