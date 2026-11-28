@@ -253,6 +253,12 @@ pub fn sliding_value(
     );
 }
 
+pub struct PlotTime {
+    pub bounds: (f64, f64),
+    pub labels: [String; 3],
+    pub minimum_y_span: f64,
+}
+
 pub fn plot(
     ui: &mut Ui,
     samples: &[Option<(f64, f64)>],
@@ -260,16 +266,64 @@ pub fn plot(
     color: Color32,
     maximum_gap: Option<f64>,
 ) -> Response {
+    paint_plot(ui, samples, height, color, maximum_gap, None)
+}
+
+pub fn timed_plot(
+    ui: &mut Ui,
+    samples: &[Option<(f64, f64)>],
+    height: f32,
+    color: Color32,
+    maximum_gap: f64,
+    time: &PlotTime,
+) -> Response {
+    paint_plot(ui, samples, height, color, Some(maximum_gap), Some(time))
+}
+
+fn paint_plot(
+    ui: &mut Ui,
+    samples: &[Option<(f64, f64)>],
+    height: f32,
+    color: Color32,
+    maximum_gap: Option<f64>,
+    time: Option<&PlotTime>,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), height),
         egui::Sense::hover(),
     );
     let painter = ui.painter_at(rect);
+    let bottom_padding = if time.is_some() { 22.0 } else { 8.0 };
+    let area = Rect::from_min_max(
+        rect.min + vec2(31.0, 5.0),
+        rect.max - vec2(5.0, bottom_padding),
+    );
+    if let Some(time) = time {
+        for (index, (alignment, label)) in [
+            Align2::LEFT_BOTTOM,
+            Align2::CENTER_BOTTOM,
+            Align2::RIGHT_BOTTOM,
+        ]
+        .into_iter()
+        .zip(&time.labels)
+        .enumerate()
+        {
+            let x = area.left() + area.width() * index as f32 / 2.0;
+            painter.text(
+                pos2(x, rect.bottom()),
+                alignment,
+                label,
+                FontId::monospace(10.0),
+                SECONDARY,
+            );
+        }
+    }
+    let in_range = |x: f64| time.is_none_or(|time| x >= time.bounds.0 && x <= time.bounds.1);
     let valid: Vec<_> = samples
         .iter()
         .flatten()
         .copied()
-        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .filter(|(x, y)| x.is_finite() && y.is_finite() && in_range(*x))
         .collect();
     if valid.is_empty() {
         painter.text(
@@ -293,11 +347,14 @@ pub fn plot(
         min_y = min_y.min(y);
         max_y = max_y.max(y);
     }
+    if let Some(time) = time {
+        (min_x, max_x) = time.bounds;
+    }
     let span = max_y - min_y;
-    let padding = (span * 0.1).max((4.0 - span) * 0.5);
+    let minimum_span = time.map_or(4.0, |axis| axis.minimum_y_span);
+    let padding = (span * 0.1).max((minimum_span - span) * 0.5);
     min_y -= padding;
     max_y += padding;
-    let area = Rect::from_min_max(rect.min + vec2(31.0, 5.0), rect.max - vec2(5.0, 8.0));
     for index in 0..=3 {
         let ratio = index as f32 / 3.0;
         let y = area.bottom() - ratio * area.height();
@@ -333,7 +390,8 @@ pub fn plot(
         }
     };
     for sample in samples {
-        if let Some((x, y)) = sample.filter(|(x, y)| x.is_finite() && y.is_finite()) {
+        if let Some((x, y)) = sample.filter(|(x, y)| x.is_finite() && y.is_finite() && in_range(*x))
+        {
             if previous
                 .zip(maximum_gap)
                 .is_some_and(|(prior, limit)| x - prior > limit)

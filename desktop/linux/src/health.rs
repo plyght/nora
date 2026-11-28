@@ -1,4 +1,4 @@
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use nora_desktop::Reading;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -310,6 +310,57 @@ pub fn hourly_values(data: &Value, day: &str) -> Vec<Option<(f64, f64)>> {
         .collect()
 }
 
+pub fn day_plot_bounds(day: &str) -> Option<(f64, f64)> {
+    let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    let start_of_day = |date: NaiveDate| {
+        (0..1_440).find_map(|minute| {
+            let time = date.and_hms_opt(minute / 60, minute % 60, 0)?;
+            Local.from_local_datetime(&time).earliest()
+        })
+    };
+    let start = start_of_day(date)?;
+    let end = start_of_day(date.succ_opt()?)?;
+    Some((start.timestamp() as f64, end.timestamp() as f64))
+}
+
+pub fn recent_trace(
+    readings: &[&Reading],
+    (start, end): (f64, f64),
+    bucket_seconds: u64,
+    value: impl Fn(&Reading) -> Option<f64>,
+) -> Vec<Option<(f64, f64)>> {
+    let Some(bucket_ms) = i64::try_from(bucket_seconds)
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1_000))
+        .filter(|millis| *millis > 0)
+    else {
+        return Vec::new();
+    };
+    let mut buckets = BTreeMap::<i64, (f64, f64, u32)>::new();
+    for reading in readings {
+        let seconds = reading.unix_ms as f64 / 1_000.0;
+        if !(start..=end).contains(&seconds) {
+            continue;
+        }
+        let Some(sample) = value(reading).filter(|sample| sample.is_finite()) else {
+            continue;
+        };
+        let (time_sum, value_sum, count) = buckets
+            .entry(reading.unix_ms.div_euclid(bucket_ms))
+            .or_default();
+        *time_sum += seconds;
+        *value_sum += sample;
+        *count += 1;
+    }
+    buckets
+        .into_values()
+        .map(|(time, value, count)| {
+            let count = f64::from(count);
+            Some((time / count, value / count))
+        })
+        .collect()
+}
+
 pub fn heart_values(hourly: &Value, day: &str, readings: &[&Reading]) -> Vec<Option<(f64, f64)>> {
     if readings.is_empty() {
         return hourly_values(hourly, day);
@@ -612,6 +663,59 @@ mod tests {
                 [Some((1000.0, 62.0)), None]
             );
         }
+    }
+
+    #[test]
+    fn day_plot_bounds_use_local_calendar_dates() {
+        let (start, end) = day_plot_bounds("2026-03-08").unwrap();
+        let local_date = |seconds: f64| {
+            Local
+                .timestamp_opt(seconds as i64, 0)
+                .single()
+                .unwrap()
+                .date_naive()
+        };
+        assert_eq!(
+            local_date(start),
+            NaiveDate::from_ymd_opt(2026, 3, 8).unwrap()
+        );
+        assert_eq!(
+            local_date(end),
+            NaiveDate::from_ymd_opt(2026, 3, 9).unwrap()
+        );
+        assert!(day_plot_bounds("2026-02-30").is_none());
+    }
+
+    #[test]
+    fn recent_trace_filters_the_fixed_window_and_averages_each_bucket() {
+        let reading = |unix_ms, bpm| Reading {
+            unix_ms,
+            bpm,
+            hrv: None,
+            stress: None,
+        };
+        let history = [
+            reading(136_000, 83.0),
+            reading(100_000, 70.0),
+            reading(105_000, f64::NAN),
+            reading(102_000, 74.0),
+            reading(99_999, 200.0),
+            reading(140_001, 200.0),
+            reading(140_000, 80.0),
+        ];
+        let readings: Vec<_> = history.iter().collect();
+        assert_eq!(
+            recent_trace(&readings, (100.0, 140.0), 5, |reading| Some(reading.bpm)),
+            [
+                Some((101.0, 72.0)),
+                Some((136.0, 83.0)),
+                Some((140.0, 80.0))
+            ]
+        );
+        assert!(recent_trace(&readings, (100.0, 140.0), 5, |reading| reading.stress).is_empty());
+        let longer_bucket =
+            recent_trace(&readings, (100.0, 140.0), 300, |reading| Some(reading.bpm));
+        assert_eq!(longer_bucket, [Some((119.5, 76.75))]);
     }
 
     #[test]

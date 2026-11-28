@@ -6,13 +6,13 @@ use std::{
 };
 
 use eframe::egui::{self, Color32, RichText, Ui};
-use nora_desktop::{Command, Desktop, Phase, Snapshot};
+use nora_desktop::{Command, Desktop, Phase, Reading, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     health::{self, BatteryStatus, Day, LiveDays, Score},
-    visual::{self, ACTIVITY, Finish, HEART, READINESS, SECONDARY, SLEEP},
+    visual::{self, ACTIVITY, Finish, HEART, PlotTime, READINESS, SECONDARY, SLEEP},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,6 +117,38 @@ enum ScoreFocus {
     Activity,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChartRange {
+    Day,
+    TwoMinutes,
+    TenMinutes,
+}
+
+impl ChartRange {
+    const RECENT: [Self; 2] = [Self::TwoMinutes, Self::TenMinutes];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Day => "Day",
+            Self::TwoMinutes => "2 min",
+            Self::TenMinutes => "10 min",
+        }
+    }
+
+    fn recent_axis(self, end: f64, end_label: String, minimum_y_span: f64) -> PlotTime {
+        let minutes = if self == Self::TwoMinutes { 2 } else { 10 };
+        PlotTime {
+            bounds: (end - f64::from(minutes * 60), end),
+            labels: [
+                format!("−{minutes} min"),
+                format!("−{} min", minutes / 2),
+                end_label,
+            ],
+            minimum_y_span,
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct DisplaySettings {
@@ -140,6 +172,8 @@ pub struct Nora {
     trend: Trend,
     trend_range: usize,
     score_focus: ScoreFocus,
+    day_chart_range: ChartRange,
+    live_chart_range: ChartRange,
     day: Option<String>,
     key: String,
     backup: String,
@@ -175,6 +209,8 @@ impl Nora {
             trend: Trend::Heart,
             trend_range: 14,
             score_focus: ScoreFocus::Readiness,
+            day_chart_range: ChartRange::Day,
+            live_chart_range: ChartRange::TwoMinutes,
             day: None,
             key: String::new(),
             backup: home_file("nora-backup.sqlite"),
@@ -406,22 +442,7 @@ impl Nora {
                 };
                 contributor_list(ui, score, color);
             });
-            visual::card(ui, |ui| {
-                visual::section(ui, "Your day");
-                visual::hint(ui, "Heart rate");
-                visual::plot(
-                    ui,
-                    &health::heart_values(&snapshot.hourly_hr, date, day_readings),
-                    164.0,
-                    HEART,
-                    Some(7_200.0),
-                );
-                let stress = health::stress_values(day_readings);
-                if !stress.is_empty() {
-                    visual::hint(ui, "Recorded stress");
-                    visual::plot(ui, &stress, 112.0, SLEEP, Some(900.0));
-                }
-            });
+            self.day_chart(ui, snapshot, date, day_readings);
             if let Some(night) = current.night {
                 visual::card(ui, |ui| {
                     visual::section(ui, "Last night");
@@ -817,6 +838,81 @@ impl Nora {
         });
     }
 
+    fn day_chart(&mut self, ui: &mut Ui, snapshot: &Snapshot, date: &str, readings: &[&Reading]) {
+        let Some((start, end)) = health::day_plot_bounds(date) else {
+            return;
+        };
+        visual::card(ui, |ui| {
+            visual::section(ui, "Your day");
+            ui.horizontal_wrapped(|ui| {
+                for range in std::iter::once(ChartRange::Day).chain(ChartRange::RECENT) {
+                    ui.selectable_value(&mut self.day_chart_range, range, range.title());
+                }
+            });
+            let (heart, mut axis, gap, bucket) = if self.day_chart_range == ChartRange::Day {
+                visual::hint(ui, "Hourly heart rate · bpm");
+                let midpoint = health::clock(((start + (end - start) / 2.0) * 1000.0) as u64)
+                    .unwrap_or_default();
+                (
+                    health::hourly_values(&snapshot.hourly_hr, date),
+                    PlotTime {
+                        bounds: (start, end),
+                        labels: ["00:00".into(), midpoint, "24:00".into()],
+                        minimum_y_span: 40.0,
+                    },
+                    5_400.0,
+                    300,
+                )
+            } else {
+                visual::hint(ui, "Recorded live heart rate · bpm · 5-second averages");
+                let now = unix_ms() as f64 / 1000.0;
+                let (window_end, label) = if (start..end).contains(&now) {
+                    (now, "Now".into())
+                } else {
+                    let last = readings
+                        .last()
+                        .map(|reading| reading.unix_ms as f64 / 1000.0);
+                    (
+                        last.unwrap_or(end),
+                        last.and_then(|timestamp| health::clock((timestamp * 1000.0) as u64))
+                            .unwrap_or_else(|| "End of day".into()),
+                    )
+                };
+                let axis = self.day_chart_range.recent_axis(window_end, label, 40.0);
+                (
+                    health::recent_trace(readings, axis.bounds, 5, |reading| Some(reading.bpm)),
+                    axis,
+                    20.0,
+                    5,
+                )
+            };
+            visual::timed_plot(ui, &heart, 175.0, HEART, gap, &axis);
+
+            let stress = health::recent_trace(readings, axis.bounds, bucket, |reading| {
+                reading.stress.filter(|value| (0.0..=100.0).contains(value))
+            });
+            if !stress.is_empty() {
+                visual::hint(
+                    ui,
+                    if bucket == 300 {
+                        "Recorded stress · 5-minute averages"
+                    } else {
+                        "Recorded stress · 5-second averages"
+                    },
+                );
+                axis.minimum_y_span = 20.0;
+                visual::timed_plot(
+                    ui,
+                    &stress,
+                    130.0,
+                    SLEEP,
+                    if bucket == 300 { 450.0 } else { gap },
+                    &axis,
+                );
+            }
+        });
+    }
+
     fn live(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
         let last = snapshot.history.last();
         let bpm = snapshot.bpm.or_else(|| last.map(|reading| reading.bpm));
@@ -870,15 +966,19 @@ impl Nora {
         });
         visual::card(ui, |ui| {
             visual::section(ui, "Heart rate trace");
-            let newest = last.map(|reading| reading.unix_ms as u64).unwrap_or(0);
-            let samples = snapshot
-                .history
-                .iter()
-                .filter(|reading| newest.saturating_sub(reading.unix_ms as u64) <= 90_000)
-                .map(|reading| Some((reading.unix_ms as f64 / 1000.0, reading.bpm)))
-                .collect::<Vec<_>>();
-            visual::plot(ui, &samples, 154.0, HEART, Some(9.0));
-            visual::hint(ui, "90 seconds of readings");
+            ui.horizontal_wrapped(|ui| {
+                for range in ChartRange::RECENT {
+                    ui.selectable_value(&mut self.live_chart_range, range, range.title());
+                }
+            });
+            let axis =
+                self.live_chart_range
+                    .recent_axis(unix_ms() as f64 / 1000.0, "Now".into(), 40.0);
+            let readings = snapshot.history.iter().collect::<Vec<_>>();
+            let samples =
+                health::recent_trace(&readings, axis.bounds, 5, |reading| Some(reading.bpm));
+            visual::timed_plot(ui, &samples, 170.0, HEART, 20.0, &axis);
+            visual::hint(ui, "Beats per minute · 5-second averages");
         });
         visual::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
