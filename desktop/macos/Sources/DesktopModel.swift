@@ -238,14 +238,15 @@ final class DesktopModel {
         let path = sourceDatabase.path
         let usingArchive = archive != nil
         guard FileManager.default.fileExists(atPath: path) else { return }
-        let offset = Int64(TimeZone.current.secondsFromGMT() / 3600)
+        // Minutes, not whole hours: half-hour zones (India, Adelaide, Newfoundland…)
+        let offset = Int32(TimeZone.current.secondsFromGMT() / 60)
         let lastSync = usingArchive ? nil : RingService.lastSync
         do {
             let liveHistory = usingArchive ? [] : await DesktopPaths.live.history()
             let result = try await Task.detached(priority: .utility) {
                 try SummaryAdapter.snapshot(
-                    summary: Data(summaryJson(dbPath: path, tzOffset: offset).utf8),
-                    hourlyHR: Data(hourlyHrJson(dbPath: path, tzOffset: offset, days: 30).utf8),
+                    summary: Data(summaryJsonMinutes(dbPath: path, tzOffsetMinutes: offset).utf8),
+                    hourlyHR: Data(hourlyHrJsonMinutes(dbPath: path, tzOffsetMinutes: offset, days: 30).utf8),
                     liveHeartRate: liveHistory,
                     device: DeviceStatus(name: "Oura Ring", lastSync: lastSync)
                 )

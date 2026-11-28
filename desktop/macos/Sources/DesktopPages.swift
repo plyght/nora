@@ -50,7 +50,7 @@ struct TodayPage: View {
                            value: Format.number(day.hrv), unit: "ms", series: snapshot.trend(\.hrv),
                            footnote: baselineNote(day.hrv, snapshot.baselines.hrv, unit: "ms"))
                 MetricTile(symbol: "thermometer.medium", tint: Palette.temperature, label: "Temperature",
-                           value: Format.signed(day.temperatureDelta), unit: "°C", series: snapshot.trend(\.temperatureDelta),
+                           value: Format.temperatureDelta(day.temperatureDelta), unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta),
                            footnote: day.temperatureDelta == nil ? "Needs a few nights of data" : "Against your baseline")
                 MetricTile(symbol: "drop", tint: Palette.oxygen, label: "Blood oxygen",
                            value: Format.number(day.spo2), unit: "%", series: snapshot.trend(\.spo2),
@@ -147,7 +147,7 @@ struct SleepPage: View {
                 MetricTile(symbol: "drop", tint: Palette.oxygen, label: "Blood oxygen",
                            value: Format.number(night.spo2), unit: "%")
                 MetricTile(symbol: "thermometer.medium", tint: Palette.temperature, label: "Temperature",
-                           value: Format.signed(night.temperatureDelta), unit: "°C")
+                           value: Format.temperatureDelta(night.temperatureDelta), unit: Preferences.temperature.symbol)
             }
         }
         .staggered(3)
@@ -189,7 +189,7 @@ struct ActivityPage: View {
             }
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 28) {
-                    HeroStat(title: "Active", value: "\(Format.number(activity.activeKcal)) kcal")
+                    HeroStat(title: "Active", value: Format.energy(activity.activeKcal))
                     if activity.goalKcal > 0 {
                         HeroStat(title: "Goal",
                                  value: activity.goalProgress.formatted(.percent.precision(.fractionLength(0))))
@@ -218,7 +218,8 @@ struct ActivityPage: View {
             let steps = snapshot.days.suffix(14).compactMap { day in
                 day.steps.map { TimedValue(date: day.date, value: $0) }
             }
-            TimeSeries(series: steps, tint: Palette.activity, unit: "steps", bars: true, emphasizes: day.date)
+            TimeSeries(series: steps, tint: Palette.activity, unit: "steps", baseline: Double(Preferences.stepGoal),
+                       bars: true, emphasizes: day.date)
         }
         .staggered(3)
 
@@ -248,14 +249,15 @@ struct TrendsPage: View {
             trend("Heart rate variability", days, color: Palette.readiness, key: \.hrv, unit: "ms", baseline: baselines.hrv)
             trend("Resting heart rate", days, color: Palette.heart, key: \.restingHR, unit: "bpm", baseline: baselines.restingHR)
             trend("Sleep", days, color: Palette.sleep, key: \.sleepHours, unit: "h", baseline: baselines.sleepHours, digits: 1)
-            trend("Temperature", days, color: Palette.temperature, key: \.temperatureDelta, unit: "°C", baseline: 0, digits: 1)
+            trend("Temperature", days, color: Palette.temperature, key: \.temperatureDelta, unit: Preferences.temperature.symbol, baseline: 0, digits: 1,
+                  scale: Preferences.temperature.delta(fromCelsius: 1))
             trend("Breathing", days, color: Palette.oxygen, key: \.respiratoryRate, unit: "br/min",
                   baseline: baselines.respiratoryRate, digits: 1)
             trend("Blood oxygen", days, color: Palette.oxygen, key: \.spo2, unit: "%")
             if days.contains(where: { $0.averageStress != nil }) {
                 trend("Daytime stress", days, color: Palette.stress, key: \.averageStress)
             }
-            trend("Steps", days, color: Palette.activity, key: \.steps, bars: true)
+            trend("Steps", days, color: Palette.activity, key: \.steps, baseline: Double(Preferences.stepGoal), bars: true)
         } else {
             ContentUnavailableView("No trends yet", systemImage: "chart.xyaxis.line",
                                    description: Text("Trends appear after a few nights with your ring."))
@@ -264,11 +266,12 @@ struct TrendsPage: View {
     }
 
     private func trend(_ title: String, _ days: [DayRecord], color: Color, key: KeyPath<DayRecord, Double?>,
-                       unit: String? = nil, baseline: Double? = nil, digits: Int = 0, bars: Bool = false) -> some View
+                       unit: String? = nil, baseline: Double? = nil, digits: Int = 0, bars: Bool = false,
+                       scale: Double = 1) -> some View
     {
-        let points = days.compactMap { day in day[keyPath: key].map { TimedValue(date: day.date, value: $0) } }
+        let points = days.compactMap { day in day[keyPath: key].map { TimedValue(date: day.date, value: $0 * scale) } }
         let detail = baseline.flatMap { value in
-            points.isEmpty ? nil : "Usual \(Format.number(value, digits: digits))\(unit.map { " " + $0 } ?? "")"
+            points.isEmpty ? nil : "\(bars ? "Goal" : "Usual") \(Format.number(value, digits: digits))\(unit.map { " " + $0 } ?? "")"
         }
         return DataCard(title, detail: detail) {
             TimeSeries(series: points, tint: color, unit: unit, baseline: baseline, bars: bars, digits: digits)

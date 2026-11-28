@@ -84,7 +84,7 @@ struct DesktopBatteryCard: View {
                 }
             }
             if let selection {
-                RuleMark(x: .value("Selected reading", selection.date)).foregroundStyle(Palette.textTertiary)
+                RuleMark(x: .value("Selected reading", selection.date)).foregroundStyle(Palette.textSecondary)
                 PointMark(x: .value("Time", selection.date), y: .value("Battery", selection.value))
                     .foregroundStyle(.primary)
             }

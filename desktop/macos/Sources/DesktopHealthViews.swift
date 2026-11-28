@@ -467,40 +467,57 @@ struct Digest: View {
             .accessibilityElement(children: .combine)
     }
 
+    /// The iPhone's own day sentence (Sentences.swift, copied in by the build), so
+    /// both apps say the same thing: **figures** bright, {icons} inline.
     private var sentence: Text {
-        let quiet = Palette.textSecondary
-        let loud = Palette.textPrimary
-        var parts = [Text("\(greeting). ").foregroundStyle(quiet)]
-        if let night = day.night, let asleep = night.totalSleep {
-            parts.append(Text("You slept ").foregroundStyle(quiet))
-            parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
-            parts.append(Text(" \(Format.duration(asleep))").foregroundStyle(loud))
-            if let hrv = night.averageHRV {
-                parts.append(Text(", HRV ").foregroundStyle(quiet))
-                parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(loud))
-                parts.append(Text(" your usual").foregroundStyle(quiet))
+        Self.render(Sentences.today(day, baselines: baselines))
+    }
+
+    static func render(_ markup: String) -> Text {
+        var result = Text(verbatim: "")
+        var rest = Substring(markup)
+        while !rest.isEmpty {
+            if rest.hasPrefix("**"), let end = rest.dropFirst(2).range(of: "**") {
+                result = Text("\(result)\(Text(String(rest[rest.index(rest.startIndex, offsetBy: 2)..<end.lowerBound])).foregroundStyle(Palette.textPrimary))")
+                rest = rest[end.upperBound...]
+            } else if rest.hasPrefix("{"), let close = rest.firstIndex(of: "}") {
+                let name = String(rest[rest.index(after: rest.startIndex)..<close])
+                result = Text("\(result)\(Text(Image(systemName: symbol(name))).foregroundStyle(tint(name)))")
+                rest = rest[rest.index(after: close)...]
+            } else {
+                let next = rest.dropFirst().firstIndex { $0 == "*" || $0 == "{" } ?? rest.endIndex
+                result = Text("\(result)\(Text(String(rest[..<next])).foregroundStyle(Palette.textSecondary))")
+                rest = rest[next...]
             }
-            parts.append(Text(". ").foregroundStyle(quiet))
         }
-        if let readiness = day.readiness.value {
-            parts.append(Text(advice(readiness)).foregroundStyle(loud))
-        } else if day.night == nil {
-            parts.append(Text("Wear your ring tonight for a full picture.").foregroundStyle(quiet))
-        }
-        return parts.reduce(Text(verbatim: "")) { Text("\($0)\($1)") }
+        return result
     }
 
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: .now)
-        return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"
+    private static func symbol(_ name: String) -> String {
+        switch name {
+        case "sleep": "moon.fill"
+        case "heart": "heart.fill"
+        case "hrv": "waveform.path.ecg"
+        case "readiness": "leaf.fill"
+        case "activity": "flame.fill"
+        case "steps": "figure.walk"
+        case "temp": "thermometer.medium"
+        case "stress": "wind"
+        case "oxygen": "drop.fill"
+        default: "circle.fill"
+        }
     }
 
-    private func advice(_ readiness: Int) -> String {
-        switch readiness {
-        case 85...: "Primed. A good day to push."
-        case 70 ..< 85: "Steady. Train as planned."
-        case 60 ..< 70: "Keep it light today."
-        default: "Rest. Your body is asking for it."
+    private static func tint(_ name: String) -> Color {
+        switch name {
+        case "sleep": Palette.sleep
+        case "heart": Palette.heart
+        case "hrv", "readiness": Palette.readiness
+        case "activity", "steps": Palette.activity
+        case "temp": Palette.temperature
+        case "stress": Palette.stress
+        case "oxygen": Palette.oxygen
+        default: Palette.textSecondary
         }
     }
 }
@@ -541,8 +558,8 @@ struct TimeSeries: View {
                 Chart {
                     if let baseline {
                         RuleMark(y: .value("Usual", baseline))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                            .foregroundStyle(Palette.textTertiary)
+                            .lineStyle(ChartStyle.referenceLine)
+                            .foregroundStyle(ChartStyle.reference)
                     }
                     ForEach(Array(ordered.enumerated()), id: \.offset) { _, point in
                         if bars {
@@ -561,8 +578,8 @@ struct TimeSeries: View {
                     }
                     if let selected {
                         RuleMark(x: .value("Selected", selected.date))
-                            .foregroundStyle(Palette.textTertiary)
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .foregroundStyle(Palette.textSecondary)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round))
                         if !bars {
                             PointMark(x: .value("Time", selected.date), y: .value("Reading", selected.value))
                                 .foregroundStyle(tint)
@@ -573,7 +590,6 @@ struct TimeSeries: View {
                 .chartYScale(domain: .automatic(includesZero: bars))
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                        AxisGridLine().foregroundStyle(Palette.hairline)
                         AxisValueLabel().foregroundStyle(Palette.textSecondary)
                     }
                 }
@@ -647,7 +663,7 @@ struct DesktopWorkoutRow: View {
                     Text("\(Format.number(heartRate)) bpm").foregroundStyle(Palette.textPrimary)
                 }
                 if let energy = workout.kcal {
-                    Text("\(Format.number(energy)) kcal").foregroundStyle(Palette.textSecondary)
+                    Text(Format.energy(energy)).foregroundStyle(Palette.textSecondary)
                 }
             }
             .font(NoraFont.caption.monospacedDigit())
