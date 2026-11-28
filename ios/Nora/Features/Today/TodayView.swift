@@ -59,43 +59,27 @@ struct TodayView: View {
                 .font(NoraFont.callout.weight(.medium))
                 .foregroundStyle(Palette.textSecondary)
 
-            // Score switcher — the three scores as small rings.
-            HStack(spacing: 10) {
-                ForEach([Metric.readiness, .sleep, .activity]) { m in
-                    let s = self.score(for: m, day)
-                    Button {
-                        withAnimation(Motion.standard) { focus = m }
-                    } label: {
-                        HStack(spacing: 8) {
-                            RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 4, compact: true) {
-                                EmptyView()
-                            }
-                            .frame(width: 22, height: 22)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(s.value.map(String.init) ?? "–")
-                                    .font(.system(size: 17, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(Palette.textPrimary)
-                                Text(m.title)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(Palette.textSecondary)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity)
-                        .background {
-                            if focus == m {
-                                Capsule().fill(Palette.surfaceRaised)
-                                    .overlay(Capsule().strokeBorder(Palette.hairline))
-                            }
-                        }
+            // Score switcher: the three scores as small rings, with a Liquid Glass
+            // lens on the chosen one (tap, or hold and slide).
+            GlassSelector(options: [Metric.readiness, .sleep, .activity], selection: $focus) { m, _ in
+                let s = self.score(for: m, day)
+                HStack(spacing: 8) {
+                    RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 4, compact: true) {
+                        EmptyView()
                     }
-                    .buttonStyle(.pressable)
-                    .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
+                    .frame(width: 22, height: 22)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(s.value.map(String.init) ?? "–")
+                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Palette.textPrimary)
+                        Text(m.title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Palette.textSecondary)
+                    }
                 }
+                .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
             }
             .padding(.horizontal, Layout.gutter)
-            .sensoryFeedback(.selection, trigger: focus)
         }
         .padding(.top, 4)
     }

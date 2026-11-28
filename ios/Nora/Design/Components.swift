@@ -333,3 +333,82 @@ extension String {
     /// Never breaks across lines ("5h 56m", "9,421 steps"): spaces become no-break.
     var keptTogether: String { replacingOccurrences(of: " ", with: "\u{00A0}") }
 }
+
+// MARK: - Glass selector
+
+/// A row of options with one Liquid Glass lens marking the selection. Tap an
+/// option to move the lens there, or hold and slide it across: it follows the
+/// finger, lifts a little while held, and snaps to the nearest option on release.
+/// The options themselves stay plain; only the lens is glass.
+struct GlassSelector<Option: Hashable, Label: View>: View {
+    let options: [Option]
+    @Binding var selection: Option
+    var height: CGFloat = 52
+    /// A quiet capsule behind the row (for controls that need a visible track).
+    var track = false
+    @ViewBuilder var label: (Option, Bool) -> Label
+
+    @State private var dragX: CGFloat?
+    @State private var holding = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            let count = max(options.count, 1)
+            let slot = geo.size.width / CGFloat(count)
+            let index = options.firstIndex(of: selection) ?? 0
+            let restX = slot * (CGFloat(index) + 0.5)
+            let lensX = min(max(dragX ?? restX, slot / 2), geo.size.width - slot / 2)
+
+            ZStack(alignment: .topLeading) {
+                if track {
+                    Capsule().fill(Palette.surface)
+                }
+                Color.clear
+                    .frame(width: slot - (track ? 6 : 0), height: geo.size.height - (track ? 6 : 0))
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .scaleEffect(holding && !reduceMotion ? 1.06 : 1)
+                    .position(x: lensX, y: geo.size.height / 2)
+                    .animation(dragX == nil ? Motion.momentum : nil, value: lensX)
+                    .animation(Motion.quick, value: holding)
+                    .accessibilityHidden(true)
+
+                HStack(spacing: 0) {
+                    ForEach(options, id: \.self) { option in
+                        let selected = option == selection
+                        label(option, selected)
+                            .frame(width: slot, height: geo.size.height)
+                            .contentShape(.rect)
+                            .onTapGesture { choose(option) }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityAction { choose(option) }
+                    }
+                }
+            }
+            // Hold, then slide: a brief hold first so vertical scrolling is never caught.
+            .gesture(
+                LongPressGesture(minimumDuration: 0.18)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { value in
+                        guard case .second(true, let drag) = value else { return }
+                        holding = true
+                        guard let drag else { return }
+                        dragX = drag.location.x
+                        let i = min(max(Int(drag.location.x / slot), 0), count - 1)
+                        if options[i] != selection { selection = options[i] }
+                    }
+                    .onEnded { _ in
+                        holding = false
+                        withAnimation(Motion.momentum) { dragX = nil }
+                    }
+            )
+        }
+        .frame(height: height)
+        .sensoryFeedback(.selection, trigger: selection)
+    }
+
+    private func choose(_ option: Option) {
+        withAnimation(Motion.momentum) { selection = option }
+    }
+}

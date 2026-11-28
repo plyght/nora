@@ -12,12 +12,12 @@ struct TrendsView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     ScreenHeader(title: "Trends", date: nil, showRing: $showRing)
-                    Picker("Range", selection: $range) {
-                        Text("2 weeks").tag(14)
-                        Text("Month").tag(30)
+                    GlassSelector(options: [14, 30], selection: $range, height: 44, track: true) { days, selected in
+                        Text(days == 14 ? "2 weeks" : "Month")
+                            .font(NoraFont.label)
+                            .foregroundStyle(selected ? Palette.textPrimary : Palette.textSecondary)
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, Layout.textInset)
+                    .padding(.horizontal, Layout.gutter)
 
                     if let snapshot = model.snapshot {
                         let days = Array(snapshot.days.suffix(range))
