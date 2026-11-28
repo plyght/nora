@@ -176,7 +176,7 @@ final class Intelligence {
     /// Refetches the catalog (it changes server-side as new models ship). Cheap with
     /// the ETag; automatic refreshes happen at most every few hours.
     func refreshModels(force: Bool = false) async {
-        guard status == .signedIn || status == .planUnavailable, !isLoadingModels else { return }
+        guard !Self.isDemo, status == .signedIn || status == .planUnavailable, !isLoadingModels else { return }
         if !force, let at = modelsFetchedAt, Date.now.timeIntervalSince(at) < 6 * 3600, !allModels.isEmpty { return }
         isLoadingModels = true
         defer { isLoadingModels = false }
@@ -270,6 +270,7 @@ final class Intelligence {
     }
 
     private func handle(_ error: any Error) {
+        if Self.isDemo { return }
         if let auth = error as? ChatGPTAuthError {
             if auth == .reauthRequired || auth == .signedOut { status = .needsSignIn }
             return

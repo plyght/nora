@@ -30,7 +30,7 @@ for APPEARANCE in dark light; do
   shoot 5-trends     5 -NoraDemo YES -NoraTab trends -NoraFinish silver
   shoot 6-live       9 -NoraDemo YES -NoraLive YES -NoraFinish silver
   shoot 7-ring       6 -NoraDemo YES -NoraRing YES -NoraFinish roseGold
-  shoot 8-summary    6 -NoraDemo YES -NoraIntelligenceDemo YES -NoraTab today -NoraFinish silver
-  shoot 9-chat       6 -NoraDemo YES -NoraIntelligenceDemo YES -NoraChat YES -NoraFinish silver
+  shoot 8-summary    10 -NoraDemo YES -NoraIntelligenceDemo YES -NoraTab today -NoraFinish silver
+  shoot 9-chat       9 -NoraDemo YES -NoraIntelligenceDemo YES -NoraChat YES -NoraFinish silver
   shoot 10-intelligence 6 -NoraDemo YES -NoraIntelligenceDemo YES -NoraIntelligenceSettings YES -NoraFinish silver
 done
