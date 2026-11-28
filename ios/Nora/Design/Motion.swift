@@ -10,8 +10,11 @@ enum Motion {
     static let quick = Animation.spring(response: 0.22, dampingFraction: 1.0)
     /// For things the user flicked — a little life.
     static let momentum = Animation.spring(response: 0.4, dampingFraction: 0.82)
-    /// Data drawing in (rings filling, lines tracing).
-    static let reveal = Animation.spring(response: 0.9, dampingFraction: 1.0)
+    /// Data drawing in (rings filling, bars rising). Starts once the screen has
+    /// resolved, so content arrives first and the numbers fill after it.
+    static let reveal = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 1.0).delay(0.55)
+    /// "Resolve": content sharpens from a slight blur into place.
+    static let resolve = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.8)
 
     static func adaptive(_ animation: Animation, reduceMotion: Bool) -> Animation {
         reduceMotion ? .easeOut(duration: 0.2) : animation
@@ -43,15 +46,45 @@ struct StaggeredAppear: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .blur(radius: shown || reduceMotion ? 0 : 8)
-            .onAppear {
-                withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.7).delay(Double(index) * 0.05)) {
-                    shown = true
-                }
+            .blur(radius: shown || reduceMotion ? 0 : 6)
+            // Resolve the first time it scrolls into view, not all at once on load.
+            .onScrollVisibilityChange(threshold: 0.1) { visible in
+                guard visible, !shown else { return }
+                withAnimation(Motion.resolve.delay(Double(index) * 0.06)) { shown = true }
+            }
+            // Safety net: never leave content hidden if visibility isn't reported.
+            .task {
+                try? await Task.sleep(for: .seconds(1.2))
+                if !shown { withAnimation(Motion.resolve) { shown = true } }
             }
     }
 }
 
 extension View {
     func staggered(_ index: Int) -> some View { modifier(StaggeredAppear(index: index)) }
+}
+
+/// Resolves text into focus line by line: each line fades in from a slight blur,
+/// one after another — the opening lines of a page arriving in sequence.
+nonisolated struct LineResolveRenderer: TextRenderer, Animatable {
+    /// 0 = hidden, 1 = fully resolved.
+    var progress: Double
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        let count = max(layout.count, 1)
+        for (i, line) in layout.enumerated() {
+            // Each line starts a little after the previous one.
+            let start = Double(i) / Double(count) * 0.45
+            let p = min(max((progress - start) / 0.55, 0), 1)
+            var c = ctx
+            c.opacity = p
+            if p < 1 { c.addFilter(.blur(radius: (1 - p) * 6)) }
+            c.draw(line)
+        }
+    }
 }

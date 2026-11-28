@@ -22,7 +22,6 @@ struct TodayView: View {
                             .padding(.horizontal, 16)
                         Digest(day: day, baselines: snapshot.baselines)
                             .padding(.horizontal, 20)
-                            .staggered(0)
                         hero(day)
                             .staggered(1)
                         content(day, snapshot: snapshot)
@@ -146,9 +145,19 @@ struct TodayView: View {
 struct Digest: View {
     let day: DayRecord
     let baselines: Baselines
+    @State private var resolved: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         sentence
+            .textRenderer(LineResolveRenderer(progress: reduceMotion ? 1 : resolved))
+            .onAppear {
+                withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 1.4)) { resolved = 1 }
+            }
+            .onChange(of: day.id) { _, _ in
+                resolved = 0
+                withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 1.1)) { resolved = 1 }
+            }
             .font(.system(size: 26, weight: .regular, design: .serif))
             .tracking(-0.25)
             .lineSpacing(3)
