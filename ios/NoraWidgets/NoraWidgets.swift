@@ -82,23 +82,25 @@ private struct LockScreenView: View {
             }
             .frame(width: 48, height: 48)
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(context.state.bpm)")
-                        .font(.system(size: 34, weight: .semibold).monospacedDigit())
-                        .contentTransition(.numericText(value: Double(context.state.bpm)))
-                    Text("bpm").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text("\(context.state.bpm)")
+                            .font(.system(size: 34, weight: .semibold).monospacedDigit())
+                            .contentTransition(.numericText(value: Double(context.state.bpm)))
+                        Text("bpm").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+                    }
+                    Text(context.state.streaming ? "Live from your ring" : "Paused — syncing")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 }
-                Text(context.state.streaming ? "Live from your ring" : "Paused — syncing")
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 6) {
-                if let hrv = context.state.hrv {
-                    stat("\(hrv) ms", "HRV")
-                }
-                if let s = context.state.stress {
-                    stat("\(s)", "Stress").foregroundStyle(stressTint)
+                Spacer()
+                VStack(alignment: .trailing, spacing: 6) {
+                    if let hrv = context.state.hrv {
+                        stat("\(hrv) ms", "HRV")
+                    }
+                    if let s = context.state.stress {
+                        stat("\(s)", "Stress").foregroundStyle(stressTint)
+                    }
                 }
             }
         }
@@ -107,7 +109,7 @@ private struct LockScreenView: View {
     }
 
     private func stat(_ value: String, _ label: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             Text(value).font(.system(size: 15, weight: .semibold).monospacedDigit())
         }

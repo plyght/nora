@@ -25,6 +25,7 @@ final class LiveFeed {
 
     private(set) var state: State = .idle
     private(set) var bpm: Double?
+    private(set) var lastReadingAt: Date?
     private(set) var rmssd: Double?
     private(set) var stress: Double?
     /// Monotonic beat counter — views key pulses off it.
@@ -97,6 +98,18 @@ final class LiveFeed {
         stressTrace = Array((older.compactMap { r in r.stress.map { (r.date, $0) } } + stressTrace).suffix(900))
         minBPM = trace.map(\.1).min()
         maxBPM = trace.map(\.1).max()
+        if let latest = older.last, lastReadingAt == nil {
+            bpm = latest.bpm
+            rmssd = latest.hrv
+            stress = latest.stress
+            lastReadingAt = latest.date
+        }
+    }
+
+    func refreshSignalState() {
+        if state == .streaming, let lastReadingAt, Date.now.timeIntervalSince(lastReadingAt) > 8 {
+            state = .waitingForSignal
+        }
     }
 
     func clearRingHistory() {
@@ -107,6 +120,7 @@ final class LiveFeed {
 
     private func ingest(_ beat: LiveBeat) {
         let t = Date(timeIntervalSince1970: beat.unixMs / 1000)
+        lastReadingAt = t
         bpm = beat.smoothedBpm
         rmssd = beat.rmssdMs
         stress = beat.stress
@@ -137,6 +151,7 @@ final class LiveFeed {
     private func reset() {
         ringSessionID = nil
         demoTask?.cancel()
+        lastReadingAt = nil
         bpm = nil; rmssd = nil; stress = nil
         beatCount = 0; trace = []; stressTrace = []
         minBPM = nil; maxBPM = nil

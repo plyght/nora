@@ -126,8 +126,8 @@ final class RingConnection {
         return Date.now.timeIntervalSince(lastSync) < 120
     }
 
-    func requestSyncIfStale() -> Bool {
-        guard let loop, !loop.isCancelled, !hasFreshHistory else { return false }
+    func requestForegroundSync() -> Bool {
+        if let lastSync = RingService.lastSync, Date.now.timeIntervalSince(lastSync) < 10 { return false }
         return requestSync()
     }
 
@@ -182,6 +182,7 @@ final class RingConnection {
                         let meter = SyncMeter.shared
                         syncSession = sync
                         meter.begin()
+                        RingTrace.record("History sync started")
                         defer {
                             syncSession = nil
                             meter.end()
@@ -198,6 +199,7 @@ final class RingConnection {
                             })
                         if Task.isCancelled { break }
                         meter.building()
+                        RingTrace.record("History sync received")
                         lastSync = .now
                         lastError = nil
                         UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")

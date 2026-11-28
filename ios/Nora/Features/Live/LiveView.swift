@@ -67,7 +67,7 @@ struct LiveView: View {
                     .contentTransition(.numericText(value: bpm ?? 0))
                     .animation(Motion.quick, value: bpm.map { Int($0.rounded()) })
                 Text("BPM").sectionLabel()
-                Text(zoneName(bpm, resting: resting))
+                gaugeSubtitle(live, resting: resting)
                     .font(NoraFont.caption)
                     .foregroundStyle(Palette.textSecondary)
                     .padding(.top, 6)
@@ -76,7 +76,22 @@ struct LiveView: View {
         .frame(width: 260, height: 260)
         .padding(.top, 8)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(bpm.map { "Heart rate \(Int($0)) beats per minute" } ?? "Waiting for heart rate")
+        .accessibilityLabel(gaugeAccessibilityLabel(live))
+    }
+
+    private func gaugeSubtitle(_ live: LiveFeed, resting: Double) -> Text {
+        if live.state != .streaming, let date = live.lastReadingAt {
+            return Text("Last at \(date, format: .dateTime.hour().minute())")
+        }
+        return Text(zoneName(live.bpm, resting: resting))
+    }
+
+    private func gaugeAccessibilityLabel(_ live: LiveFeed) -> Text {
+        guard let bpm = live.bpm else { return Text("Waiting for heart rate") }
+        if live.state != .streaming, let date = live.lastReadingAt {
+            return Text("Last heart rate \(Int(bpm.rounded())) beats per minute at \(date, format: .dateTime.hour().minute())")
+        }
+        return Text("Heart rate \(Int(bpm.rounded())) beats per minute")
     }
 
     private func trace(_ live: LiveFeed) -> some View {

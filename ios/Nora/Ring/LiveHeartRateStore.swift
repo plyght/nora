@@ -41,7 +41,8 @@ nonisolated final class LiveHeartRateStore: @unchecked Sendable {
     func recent() async -> [LiveHeartRateReading] {
         await read("""
             SELECT captured_ms, bpm, hrv, stress FROM live_beats
-            WHERE captured_ms >= ? ORDER BY captured_ms DESC LIMIT 900
+            WHERE captured_ms >= min(?, (SELECT max(captured_ms) FROM live_beats))
+            ORDER BY captured_ms DESC LIMIT 900
             """, since: .now.addingTimeInterval(-600)) { row in
             LiveHeartRateReading(
                 date: Self.date(row), bpm: sqlite3_column_double(row, 1),

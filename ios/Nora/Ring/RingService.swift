@@ -184,7 +184,6 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
             switch state {
             case "auth": feed.update(state: .connecting)
             case "starting": feed.update(state: .waitingForSignal)
-            case "streaming": feed.update(state: .streaming)
             case "no_signal": feed.update(state: .noSignal)
             default: break
             }

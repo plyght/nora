@@ -239,9 +239,10 @@ final class AppModel {
     /// Foreground: show cached data instantly, then connect, sync and go live.
     func appBecameActive() {
         guard mode == .ring else { return }
+        live.refreshSignalState()
         let reusedLink = connection.isConnected
+        let queuedRefresh = connection.requestForegroundSync()
         ensureRingConnection()
-        let queuedRefresh = connection.requestSyncIfStale()
         RingTrace.record("Foreground ring reusedLink=\(reusedLink) queuedRefresh=\(queuedRefresh)")
     }
 

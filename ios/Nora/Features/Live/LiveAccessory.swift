@@ -13,7 +13,7 @@ struct LiveAccessory: View {
         Button(action: open) {
             HStack(spacing: 10) {
                 HeartDot(beat: live.beatCount, active: live.state == .streaming)
-                if live.isActive, let bpm = live.bpm {
+                if let bpm = live.bpm {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             Text("\(Int(bpm.rounded()))")
@@ -21,7 +21,12 @@ struct LiveAccessory: View {
                                 .contentTransition(.numericText())
                             Text("bpm").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                         }
-                        if let s = live.stress {
+                        if live.state != .streaming, let date = live.lastReadingAt {
+                            Text("Last at \(date, format: .dateTime.hour().minute())")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if let s = live.stress {
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
                                 Text("Stress").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                                 Text("\(Int(s))").font(.system(size: 15, weight: .semibold).monospacedDigit())
