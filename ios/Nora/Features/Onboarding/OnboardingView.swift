@@ -21,23 +21,27 @@ struct OnboardingView: View {
             VStack(spacing: 0) {
                 topBar
 
-                Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
-                           interactive: true, modelRevision: model.modelRevision)
-                    .frame(height: page == .welcome ? 340 : 230)
-                    .padding(.top, page == .welcome ? 24 : 0)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
+                                   interactive: true, modelRevision: model.modelRevision)
+                            .frame(height: page == .welcome ? 340 : 230)
+                            .padding(.top, page == .welcome ? 24 : 0)
 
-                Group {
-                    switch page {
-                    case .welcome: welcome
-                    case .ring: ring($model.finish, $model.shape, $model.ringSize)
-                    case .connect: connect
+                        Group {
+                            switch page {
+                            case .welcome: welcome
+                            case .ring: ring($model.finish, $model.shape, $model.ringSize)
+                            case .connect: connect
+                            }
+                        }
+                        .padding(.horizontal, 24)
+                        .id(page)
+                        .transition(.opacity.combined(with: .resolveBlur))
                     }
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 24)
-                .id(page)
-                .transition(.opacity.combined(with: .resolveBlur))
-
-                Spacer(minLength: 0)
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .animation(Motion.resolve, value: page)
@@ -127,8 +131,11 @@ struct OnboardingView: View {
             case .key:
                 TextField("00112233 44556677 8899aabb ccddeeff", text: $keyText, axis: .vertical)
                     .font(.system(size: 17, weight: .medium, design: .monospaced))
+                    .lineLimit(2...3)
+                    .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .accessibilityLabel("Ring key")
                     .padding(16)
                     .background(Palette.surface, in: .rect(cornerRadius: 18, style: .continuous))
                 Text("Stored in the iOS Keychain on this device only.")
