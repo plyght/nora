@@ -419,9 +419,28 @@ pub fn add_research_marker(db_path: String, label: String) -> Result<f64, SyncEr
 /// feeds inbound BLE frames via `push_frame`, then awaits `sync`.
 #[derive(uniffi::Object)]
 pub struct RingSession {
+    commands: tokio::sync::Mutex<SessionCommands>,
     stop: watch::Sender<Option<String>>,
     tx: broadcast::Sender<Vec<u8>>,
     writer: Arc<dyn BleWriter>,
+}
+
+#[derive(Default)]
+struct SessionCommands {
+    authenticated_key: Option<[u8; 16]>,
+    app_stream_ready: bool,
+}
+
+impl SessionCommands {
+    async fn authenticate(&mut self, client: &OuraClient<FfiTransport>, key: &[u8; 16]) -> oura_link::Result<()> {
+        if self.authenticated_key.as_ref() != Some(key) {
+            self.authenticated_key = None;
+            self.app_stream_ready = false;
+            client.authenticate(key).await?;
+            self.authenticated_key = Some(*key);
+        }
+        Ok(())
+    }
 }
 
 /// Bridges oura-link's `Transport` onto the Swift writer + the inbound frame channel.
@@ -529,6 +548,7 @@ impl RingSession {
         let (tx, _) = broadcast::channel(8192);
         let (stop, _) = watch::channel(None);
         Arc::new(Self {
+            commands: tokio::sync::Mutex::new(SessionCommands::default()),
             stop,
             tx,
             writer: Arc::from(writer),
@@ -727,16 +747,14 @@ impl RingSession {
         };
         let client = OuraClient::new(transport);
 
+        let mut commands = self.commands.lock().await;
         progress.on_progress("auth".into(), 0, 0);
-        client
-            .authenticate(&key)
-            .await
-            .map_err(|e| fail(e.to_string()))?;
-        progress.on_progress("setup".into(), 0, 0);
-        client
-            .setup_app_stream()
-            .await
-            .map_err(|e| fail(e.to_string()))?;
+        commands.authenticate(&client, &key).await.map_err(|e| fail(e.to_string()))?;
+        if !commands.app_stream_ready {
+            progress.on_progress("setup".into(), 0, 0);
+            client.setup_app_stream().await.map_err(|e| fail(e.to_string()))?;
+            commands.app_stream_ready = true;
+        }
         // Push the phone's clock to the ring so this boot logs a `time_sync` anchor.
         // Without one, a rebooted ring's nights have no bridge to wall-clock time:
         // `time_sync` is the only wall-clock anchor in the event stream, and it is

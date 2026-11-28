@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oura_link::client::{parse_acm_frame, parse_live_hr_frame};
+use oura_link::client::{parse_acm_frame, parse_live_hr_frames};
 use oura_link::transport::Transport;
 use oura_link::OuraClient;
 use oura_protocol::protocol::{self, feature, feature_mode, subscription_mode};
@@ -279,13 +279,18 @@ impl RingSession {
             return Err(SyncError::Interrupted { reason });
         }
 
+        let mut commands = tokio::select! {
+            biased;
+            _ = stop.changed() => return Err(SyncError::Interrupted { reason: "cancelled before live setup".into() }),
+            commands = self.commands.lock() => commands,
+        };
         listener.on_state("auth".into());
         tokio::select! {
             biased;
             _ = stop.changed() => {
                 return Err(SyncError::Interrupted { reason: "cancelled during auth".into() });
             }
-            r = client.authenticate(&key) => { r.map_err(|e| SyncError::Failed(e.to_string()))?; }
+            r = commands.authenticate(&client, &key) => { r.map_err(|e| SyncError::Failed(e.to_string()))?; }
         }
 
         listener.on_state("starting".into());
@@ -349,6 +354,8 @@ impl RingSession {
                 .await;
         }
 
+        drop(commands);
+        listener.on_state("ready".into());
         let mut metrics = LiveMetrics::new(baseline);
         let mut reassert = tokio::time::interval(REASSERT_EVERY);
         reassert.tick().await; // first tick is immediate; we just sent it
@@ -362,7 +369,9 @@ impl RingSession {
                 biased;
                 _ = stop.changed() => break,
                 _ = reassert.tick() => {
-                    let _ = transport.write(&live_on).await;
+                    if let Ok(_commands) = self.commands.try_lock() {
+                        let _ = transport.write(&live_on).await;
+                    }
                 }
                 _ = watchdog.tick() => {
                     let timeout = if waiting_for_first_beat { FIRST_SIGNAL_AFTER } else { NO_SIGNAL_AFTER };
@@ -375,7 +384,7 @@ impl RingSession {
                 }
                 frame = rx.recv() => match frame {
                     Ok(frame) => {
-                        if let Some(s) = parse_live_hr_frame(&frame) {
+                        for s in parse_live_hr_frames(&frame) {
                             if let Some(beat) = metrics.push(now_ms(), s.ibi_ms) {
                                 last_beat = tokio::time::Instant::now();
                                 waiting_for_first_beat = false;
@@ -385,7 +394,8 @@ impl RingSession {
                                 }
                                 listener.on_beat(beat);
                             }
-                        } else if with_motion {
+                        }
+                        if with_motion {
                             for m in parse_acm_frame(&frame) {
                                 listener.on_motion(LiveMotion {
                                     unix_ms: now_ms(),
@@ -402,6 +412,7 @@ impl RingSession {
         }
 
         // Teardown — always, even when cancelled.
+        let _commands = self.commands.lock().await;
         if let Some(subscription) = restore_subscription {
             let _ = transport
                 .write(&protocol::req_set_feature_subscription(

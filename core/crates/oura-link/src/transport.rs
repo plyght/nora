@@ -9,8 +9,31 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::broadcast;
+use tokio::time::Instant;
+
+use oura_protocol::protocol::feature;
 
 use crate::error::Result;
+
+pub(crate) fn complete_packets(mut frame: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let length = usize::from(*frame.get(1)?) + 2;
+        let packet = frame.get(..length)?;
+        frame = &frame[length..];
+        Some(packet)
+    })
+}
+
+fn is_live_heart_rate_only(frame: &[u8]) -> bool {
+    let mut length = 0;
+    for packet in complete_packets(frame) {
+        if packet.len() < 10 || packet[0] != 0x2f || packet[2..4] != [0x28, feature::DAYTIME_HR] {
+            return false;
+        }
+        length += packet.len();
+    }
+    length != 0 && length == frame.len()
+}
 
 /// A bidirectional link to a ring.
 #[async_trait]
@@ -57,9 +80,12 @@ where
     transport.write(request).await?;
 
     let mut frames = Vec::new();
+    let mut deadline = Instant::now() + quiet;
     loop {
-        match tokio::time::timeout(quiet, rx.recv()).await {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Ok(frame)) if is_live_heart_rate_only(&frame) => continue,
             Ok(Ok(frame)) => {
+                deadline = Instant::now() + quiet;
                 let done = is_terminal(&frame);
                 frames.push(frame);
                 if done {
@@ -72,6 +98,23 @@ where
         }
     }
     Ok(frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn skips_heartbeats_but_keeps_notifications_with_command_responses() {
+        let transport = mock::MockTransport::new();
+        transport.on("01", &[
+            "2f082802000200005913",
+            "2f0828020002000059132f021901",
+        ]);
+        let frames = transact(&transport, &[0x01], Duration::from_millis(5)).await.unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].len(), 14);
+    }
 }
 
 #[cfg(test)]

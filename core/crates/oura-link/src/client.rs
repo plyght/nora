@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{Error, Result};
 use crate::history::{decode_batch, validate_batch};
-use crate::transport::{transact_until, Transport};
+use crate::transport::{complete_packets, transact_until, Transport};
 use oura_protocol::auth::{encrypt_nonce, AuthResult};
 use oura_protocol::device::{self, Battery, Capability, DeviceInfo};
 use oura_protocol::events::RingEvent;
@@ -932,6 +932,10 @@ pub fn parse_live_hr_frame(frame: &[u8]) -> Option<HeartRateSample> {
     bpm_from_ibi(ibi_ms).map(|bpm| HeartRateSample { bpm, ibi_ms })
 }
 
+pub fn parse_live_hr_frames(frame: &[u8]) -> impl Iterator<Item = HeartRateSample> + '_ {
+    complete_packets(frame).filter_map(parse_live_hr_frame)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,6 +1110,15 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!((s[0].x, s[0].y, s[0].z), (1, 2, 3));
         assert_eq!((s[1].x, s[1].y, s[1].z), (4, 5, 6));
+    }
+
+    #[test]
+    fn live_heart_rate_inside_a_mixed_notification() {
+        let mut frame = vec![0x11, 0x01, 0x00, 0x2f, 0x08, 0x28, 0x02, 0x00, 0x02, 0, 0, 0x59, 0x13];
+        frame.extend_from_slice(&[0x2f, 0x09, 0x28, 0x02, 0, 0x02, 0, 0, 0x59, 0x13]);
+        let samples = parse_live_hr_frames(&frame).collect::<Vec<_>>();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].bpm, 70);
     }
 
     #[test]

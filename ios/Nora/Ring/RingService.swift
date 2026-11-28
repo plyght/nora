@@ -159,10 +159,12 @@ nonisolated final class ProgressBridge: SyncProgressListener, @unchecked Sendabl
 nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
     private weak var feed: LiveFeed?
     private let sessionID: UUID
+    private let onReady: @MainActor @Sendable () -> Void
 
-    init(feed: LiveFeed, sessionID: UUID) {
+    init(feed: LiveFeed, sessionID: UUID, onReady: @escaping @MainActor @Sendable () -> Void) {
         self.feed = feed
         self.sessionID = sessionID
+        self.onReady = onReady
     }
 
     func onBeat(beat: LiveBeat) {
@@ -174,16 +176,17 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
 
     func onState(state: String) {
         switch state {
-        case "auth", "starting", "streaming", "no_signal", "stopped":
+        case "auth", "starting", "ready", "streaming", "no_signal", "stopped":
             RingTrace.record("Live stream state=\(state)")
         default:
             break
         }
-        Task { @MainActor [weak feed, sessionID] in
+        Task { @MainActor [weak feed, sessionID, onReady] in
             guard let feed, feed.ringSessionID == sessionID else { return }
             switch state {
             case "auth": feed.update(state: .connecting)
             case "starting": feed.update(state: .waitingForSignal)
+            case "ready": onReady()
             case "no_signal": feed.update(state: .noSignal)
             default: break
             }
