@@ -34,8 +34,9 @@ struct TrendsView: View {
                                   value: \.temperatureDelta, baseline: 0, digits: 1, signed: true).staggered(4)
                         TrendCard(metric: .stress, title: "Daytime stress", unit: nil, days: days,
                                   value: \.averageStress, baseline: nil, higherIsBetter: false).staggered(5)
-                        TrendCard(metric: .activity, title: "Estimated steps", unit: nil, days: days,
-                                  value: \.steps, baseline: nil, bars: true).staggered(6)
+                        TrendCard(metric: .activity, title: "Steps", unit: nil, days: days,
+                                  value: \.steps, baseline: nil, bars: true,
+                                  footnote: "Estimated from ring motion").staggered(6)
                     }
                 }
                 .padding(.bottom, 32)
@@ -57,6 +58,7 @@ struct TrendCard: View {
     var digits = 0
     var signed = false
     var bars = false
+    var footnote: String?
 
     @State private var selected: Date?
 
@@ -93,6 +95,9 @@ struct TrendCard: View {
                     }
                 }
                 chart.frame(height: 120)
+                if let footnote {
+                    Text(footnote).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
             }
         }
         .padding(.horizontal, 16)

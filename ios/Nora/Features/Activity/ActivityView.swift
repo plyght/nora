@@ -42,7 +42,7 @@ struct ActivityView: View {
                         .heroTracking(48)
                         .foregroundStyle(Palette.textPrimary)
                         .minimumScaleFactor(0.6)
-                    Text("Estimated steps").sectionLabel()
+                    Text("Steps").sectionLabel()
                 }
                 .padding(.horizontal, 24)
             }
@@ -93,25 +93,29 @@ struct ActivityView: View {
         .staggered(2)
 
         VStack(spacing: 14) {
-            SectionHeader(title: "Estimated steps", detail: "Last 14 days")
+            SectionHeader(title: "Steps", detail: "Last 14 days")
             Card {
-                Chart(snapshot.days.suffix(14)) { d in
-                    BarMark(x: .value("day", d.date, unit: .day), y: .value("estimated steps", d.activity?.steps ?? 0))
-                        .foregroundStyle(d.id == day.id ? Palette.activity : Palette.activity.opacity(0.35))
-                        .clipShape(.rect(cornerRadius: 3))
-                }
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                        AxisGridLine().foregroundStyle(Palette.hairline)
-                        AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    Chart(snapshot.days.suffix(14)) { d in
+                        BarMark(x: .value("day", d.date, unit: .day), y: .value("steps", d.activity?.steps ?? 0))
+                            .foregroundStyle(d.id == day.id ? Palette.activity : Palette.activity.opacity(0.35))
+                            .clipShape(.rect(cornerRadius: 3))
                     }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .stride(by: .day, count: 2)) { _ in
-                        AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textSecondary)
+                    .chartYAxis {
+                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                            AxisGridLine().foregroundStyle(Palette.hairline)
+                            AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                        }
                     }
+                    .chartXAxis {
+                        AxisMarks(values: .stride(by: .day, count: 2)) { _ in
+                            AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textSecondary)
+                        }
+                    }
+                    .frame(height: 130)
+                    Text("Estimated from ring motion")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
-                .frame(height: 130)
             }
         }
         .padding(.horizontal, 16)
