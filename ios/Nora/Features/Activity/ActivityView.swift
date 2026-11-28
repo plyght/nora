@@ -34,7 +34,8 @@ struct ActivityView: View {
 
     private func hero(_ a: ActivityDay) -> some View {
         VStack(spacing: 18) {
-            RingGauge(progress: min(a.goalProgress, 1), tint: Palette.activity) {
+            SegmentedGauge(segments: model.selectedDay?.activityScore.contributors ?? [],
+                           weights: [0.4, 0.3, 0.15, 0.15], tint: Palette.activity) {
                 VStack(spacing: 2) {
                     Text(a.steps.formatted())
                         .font(NoraFont.hero(48))

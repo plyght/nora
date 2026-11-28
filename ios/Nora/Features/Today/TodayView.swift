@@ -44,9 +44,12 @@ struct TodayView: View {
     private func hero(_ day: DayRecord) -> some View {
         let score = score(for: focus, day)
         return VStack(spacing: 22) {
-            ScoreGauge(score: score.value, label: focus.title, tint: focus.tint, size: 228)
-                .id(focus)
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            ScoreRings(
+                rings: [.init(metric: .readiness, value: day.readiness.value),
+                        .init(metric: .sleep, value: day.sleepScore.value),
+                        .init(metric: .activity, value: day.activityScore.value)],
+                focus: focus, size: 236,
+                onSelect: { m in withAnimation(Motion.standard) { focus = m } })
             Text(score.verdict)
                 .font(NoraFont.callout.weight(.medium))
                 .foregroundStyle(Palette.textSecondary)

@@ -34,7 +34,8 @@ struct SleepView: View {
 
     private func hero(_ night: SleepNight, score: Score) -> some View {
         VStack(spacing: 18) {
-            RingGauge(progress: Double(score.value ?? 0) / 100, tint: Palette.sleep) {
+            SegmentedGauge(segments: score.contributors, weights: [0.35, 0.15, 0.15, 0.15, 0.10, 0.10],
+                           tint: Palette.sleep) {
                 VStack(spacing: 2) {
                     Text(Format.duration(night.totalSleep))
                         .font(NoraFont.hero(46))
