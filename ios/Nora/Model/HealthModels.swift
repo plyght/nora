@@ -1,0 +1,241 @@
+import SwiftUI
+
+// Nora's own health model. Both data sources produce it: the demo generator
+// directly, and the ring source by adapting the Rust core's summary JSON. Screens
+// only ever see these types.
+
+nonisolated struct TimedValue: Identifiable, Hashable, Sendable {
+    let date: Date
+    let value: Double
+    var id: Date { date }
+}
+
+// MARK: - Sleep
+
+nonisolated enum SleepStage: Int, CaseIterable, Sendable {
+    case awake = 0, rem, light, deep
+
+    /// Hypnogram lane, top to bottom.
+    var lane: Int { rawValue }
+
+    static let displayOrder: [SleepStage] = [.deep, .light, .rem, .awake]
+
+    var title: String {
+        switch self {
+        case .awake: "Awake"
+        case .rem: "REM"
+        case .light: "Light"
+        case .deep: "Deep"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .awake: Palette.stageAwake
+        case .rem: Palette.stageREM
+        case .light: Palette.stageLight
+        case .deep: Palette.stageDeep
+        }
+    }
+}
+
+nonisolated struct StageSegment: Hashable, Sendable {
+    let stage: SleepStage
+    let start: Date
+    let end: Date
+    var duration: TimeInterval { end.timeIntervalSince(start) }
+}
+
+nonisolated struct SleepNight: Identifiable, Hashable, Sendable {
+    let id: String
+    let start: Date
+    let end: Date
+    let segments: [StageSegment]
+    let heartRate: [TimedValue]
+    let hrv: [TimedValue]
+    let restingHR: Double?
+    let averageHRV: Double?
+    let temperatureDelta: Double?
+    let respiratoryRate: Double?
+    let spo2: Double?
+    /// Score straight from the core when it computed one.
+    let coreScore: Int?
+
+    var timeInBed: TimeInterval { end.timeIntervalSince(start) }
+
+    func duration(_ stage: SleepStage) -> TimeInterval {
+        segments.filter { $0.stage == stage }.reduce(0) { $0 + $1.duration }
+    }
+
+    var totalSleep: TimeInterval {
+        segments.filter { $0.stage != .awake }.reduce(0) { $0 + $1.duration }
+    }
+
+    func fraction(_ stage: SleepStage) -> Double {
+        let total = segments.reduce(0) { $0 + $1.duration }
+        return total > 0 ? duration(stage) / total : 0
+    }
+
+    var efficiency: Double { timeInBed > 0 ? totalSleep / timeInBed : 0 }
+
+    /// Time from lights-out to the first non-awake segment.
+    var latency: TimeInterval {
+        guard let first = segments.first(where: { $0.stage != .awake }) else { return 0 }
+        return first.start.timeIntervalSince(start)
+    }
+
+    var lowestHR: Double? { heartRate.map(\.value).min() }
+}
+
+// MARK: - Activity
+
+nonisolated struct Workout: Identifiable, Hashable, Sendable {
+    let id: String
+    let kind: String
+    let symbol: String
+    let start: Date
+    let end: Date
+    let averageHR: Double?
+    let kcal: Double?
+    var duration: TimeInterval { end.timeIntervalSince(start) }
+}
+
+nonisolated struct ActivityDay: Hashable, Sendable {
+    let steps: Int
+    let activeKcal: Double
+    let totalKcal: Double
+    let distanceMeters: Double
+    let goalKcal: Double
+    /// MET intensity through the day (15-minute buckets).
+    let intensity: [TimedValue]
+    let workouts: [Workout]
+
+    var goalProgress: Double { goalKcal > 0 ? activeKcal / goalKcal : 0 }
+}
+
+// MARK: - Scores
+
+nonisolated struct Contributor: Identifiable, Hashable, Sendable {
+    let title: String
+    let value: String
+    /// 0…1 — how well this factor is doing.
+    let fraction: Double
+    var id: String { title }
+
+    var status: (String, Color) {
+        switch fraction {
+        case 0.85...: ("Optimal", Palette.good)
+        case 0.65..<0.85: ("Good", Palette.textSecondary)
+        case 0.45..<0.65: ("Fair", Palette.caution)
+        default: ("Pay attention", Palette.attention)
+        }
+    }
+}
+
+nonisolated struct Score: Hashable, Sendable {
+    let value: Int?
+    let contributors: [Contributor]
+
+    static let empty = Score(value: nil, contributors: [])
+
+    var verdict: String {
+        guard let value else { return "Not enough data" }
+        switch value {
+        case 85...: return "Optimal"
+        case 70..<85: return "Good"
+        case 60..<70: return "Fair"
+        default: return "Pay attention"
+        }
+    }
+}
+
+// MARK: - Day
+
+nonisolated struct DayRecord: Identifiable, Hashable, Sendable {
+    /// yyyy-MM-dd of the (wake) day.
+    let id: String
+    let date: Date
+    let night: SleepNight?
+    let activity: ActivityDay?
+    /// Daytime heart rate, ~5-minute resolution.
+    let heartRate: [TimedValue]
+    /// Daytime stress 0–100, ~15-minute resolution.
+    let stress: [TimedValue]
+    var readiness: Score = .empty
+    var sleepScore: Score = .empty
+    var activityScore: Score = .empty
+}
+
+nonisolated struct Baselines: Hashable, Sendable {
+    var restingHR: Double
+    var hrv: Double
+    var respiratoryRate: Double
+    var sleepHours: Double
+
+    static let population = Baselines(restingHR: 60, hrv: 45, respiratoryRate: 14.5, sleepHours: 7.5)
+}
+
+nonisolated struct DeviceStatus: Hashable, Sendable {
+    var name: String
+    var serial: String?
+    var firmware: String?
+    var battery: Int?
+    var charging: Bool = false
+    var lastSync: Date?
+}
+
+/// Everything the app shows, in one value.
+nonisolated struct HealthSnapshot: Hashable, Sendable {
+    /// Ascending by date; the last is today.
+    var days: [DayRecord]
+    var baselines: Baselines
+    var device: DeviceStatus
+
+    var today: DayRecord? { days.last }
+
+    func trend(_ keyPath: KeyPath<DayRecord, Double?>, last n: Int = 14) -> [Double] {
+        days.suffix(n).compactMap { $0[keyPath: keyPath] }
+    }
+}
+
+nonisolated extension DayRecord {
+    var readinessValue: Double? { readiness.value.map(Double.init) }
+    var sleepValue: Double? { sleepScore.value.map(Double.init) }
+    var activityValue: Double? { activityScore.value.map(Double.init) }
+    var restingHR: Double? { night?.restingHR }
+    var hrv: Double? { night?.averageHRV }
+    var temperatureDelta: Double? { night?.temperatureDelta }
+    var spo2: Double? { night?.spo2 }
+    var respiratoryRate: Double? { night?.respiratoryRate }
+    var sleepHours: Double? { night.map { $0.totalSleep / 3600 } }
+    var steps: Double? { activity.map { Double($0.steps) } }
+    var averageStress: Double? {
+        stress.isEmpty ? nil : stress.map(\.value).reduce(0, +) / Double(stress.count)
+    }
+}
+
+// MARK: - Formatting
+
+nonisolated enum Format {
+    static func duration(_ t: TimeInterval) -> String {
+        let minutes = Int((t / 60).rounded())
+        let h = minutes / 60, m = minutes % 60
+        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
+    }
+
+    static func number(_ v: Double?, digits: Int = 0) -> String {
+        guard let v, v.isFinite else { return "–" }
+        return v.formatted(.number.precision(.fractionLength(digits)))
+    }
+
+    static func signed(_ v: Double?, digits: Int = 1) -> String {
+        guard let v, v.isFinite else { return "–" }
+        return v.formatted(.number.precision(.fractionLength(digits)).sign(strategy: .always()))
+    }
+
+    static func relative(_ date: Date?, now: Date = .now) -> String {
+        guard let date else { return "Never" }
+        if now.timeIntervalSince(date) < 60 { return "Just now" }
+        return date.formatted(.relative(presentation: .named))
+    }
+}

@@ -1,0 +1,240 @@
+import SwiftUI
+
+struct TodayView: View {
+    @Binding var showRing: Bool
+    @Environment(AppModel.self) private var model
+    @State private var focus: Metric = .readiness
+
+    var body: some View {
+        @Bindable var model = model
+        let day = model.selectedDay
+
+        ZStack(alignment: .top) {
+            Atmosphere(mood: focus.tint)
+                .animation(Motion.standard, value: focus)
+
+            ScrollView {
+                VStack(spacing: 24) {
+                    ScreenHeader(title: (day?.date ?? .now).formatted(.dateTime.weekday(.abbreviated)),
+                                 date: day?.date ?? .now, showRing: $showRing)
+                    if let snapshot = model.snapshot, let day {
+                        DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
+                            .padding(.horizontal, 16)
+                        Digest(day: day, baselines: snapshot.baselines)
+                            .padding(.horizontal, 20)
+                            .staggered(0)
+                        hero(day)
+                            .staggered(1)
+                        content(day, snapshot: snapshot)
+                    } else if model.snapshot != nil {
+                        EmptyState()
+                    } else {
+                        ProgressView().padding(.top, 120)
+                    }
+                }
+                .padding(.bottom, 32)
+            }
+            .scrollIndicators(.hidden)
+            .refreshable { await model.refresh() }
+        }
+    }
+
+    // MARK: Hero
+
+    private func hero(_ day: DayRecord) -> some View {
+        let score = score(for: focus, day)
+        return VStack(spacing: 22) {
+            ScoreGauge(score: score.value, label: focus.title, tint: focus.tint, size: 228)
+                .id(focus)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            Text(score.verdict)
+                .font(NoraFont.callout.weight(.medium))
+                .foregroundStyle(Palette.textSecondary)
+
+            // Score switcher — the three scores as small rings.
+            HStack(spacing: 10) {
+                ForEach([Metric.readiness, .sleep, .activity]) { m in
+                    let s = self.score(for: m, day)
+                    Button {
+                        withAnimation(Motion.standard) { focus = m }
+                    } label: {
+                        HStack(spacing: 8) {
+                            RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 3) {
+                                EmptyView()
+                            }
+                            .frame(width: 22, height: 22)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(s.value.map(String.init) ?? "–")
+                                    .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(Palette.textPrimary)
+                                Text(m.title)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Palette.textSecondary)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background {
+                            if focus == m {
+                                Capsule().fill(Palette.surfaceRaised)
+                                    .overlay(Capsule().strokeBorder(Palette.hairline))
+                            }
+                        }
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
+                }
+            }
+            .padding(.horizontal, 16)
+            .sensoryFeedback(.selection, trigger: focus)
+        }
+        .padding(.top, 4)
+    }
+
+    private func score(for metric: Metric, _ day: DayRecord) -> Score {
+        switch metric {
+        case .sleep: day.sleepScore
+        case .activity: day.activityScore
+        default: day.readiness
+        }
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private func content(_ day: DayRecord, snapshot: HealthSnapshot) -> some View {
+        VStack(spacing: 14) {
+            SectionHeader(title: "Your day")
+            Card { DayTimeline(day: day) }
+        }
+        .padding(.horizontal, 16)
+        .staggered(2)
+
+        VStack(spacing: 14) {
+            SectionHeader(title: "Vitals", detail: "Last night")
+            VitalsGrid(day: day, snapshot: snapshot)
+        }
+        .padding(.horizontal, 16)
+        .staggered(3)
+
+        let s = score(for: focus, day)
+        if !s.contributors.isEmpty {
+            VStack(spacing: 14) {
+                SectionHeader(title: "\(focus.title) contributors")
+                Card {
+                    VStack(spacing: 18) {
+                        ForEach(s.contributors) { c in
+                            ContributorRow(title: c.title, value: c.value, fraction: c.fraction, tint: focus.tint)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .staggered(4)
+        }
+    }
+}
+
+// MARK: - Digest
+
+/// One sentence about the day, in the voice of a calm friend. Grey connective
+/// words, primary-weight facts, small inline symbols — readable in one glance.
+struct Digest: View {
+    let day: DayRecord
+    let baselines: Baselines
+
+    var body: some View {
+        sentence
+            .font(.system(size: 24, weight: .medium))
+            .tracking(-0.4)
+            .lineSpacing(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+
+    private var sentence: Text {
+        let grey = Palette.textTertiary
+        var t = Text(greeting + ". ").foregroundStyle(grey)
+        if let n = day.night {
+            t = t + Text("You slept ").foregroundStyle(grey)
+                + Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep)
+                + Text(" " + Format.duration(n.totalSleep)).foregroundStyle(Palette.textPrimary)
+            if let hrv = n.averageHRV {
+                let up = hrv >= baselines.hrv
+                t = t + Text(", HRV ").foregroundStyle(grey)
+                    + Text(up ? "above" : "below").foregroundStyle(Palette.textPrimary)
+                    + Text(" your usual").foregroundStyle(grey)
+            }
+            t = t + Text(". ").foregroundStyle(grey)
+        }
+        if let r = day.readiness.value {
+            t = t + Text(advice(r)).foregroundStyle(Palette.textPrimary)
+        }
+        return t
+    }
+
+    private var greeting: String {
+        let h = Calendar.current.component(.hour, from: .now)
+        return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"
+    }
+
+    private func advice(_ readiness: Int) -> String {
+        switch readiness {
+        case 85...: "You're primed — a good day to push."
+        case 70..<85: "Steady. Train as planned."
+        case 60..<70: "Keep it light today."
+        default: "Your body is asking for rest."
+        }
+    }
+}
+
+// MARK: - Vitals
+
+struct VitalsGrid: View {
+    let day: DayRecord
+    let snapshot: HealthSnapshot
+
+    var body: some View {
+        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            GridRow {
+                MetricTile(metric: .heart, label: "Resting HR", value: Format.number(day.restingHR), unit: "bpm",
+                           series: snapshot.trend(\.restingHR), footnote: footnote(day.restingHR, snapshot.baselines.restingHR, "bpm"))
+                MetricTile(metric: .readiness, label: "HRV", value: Format.number(day.hrv), unit: "ms",
+                           series: snapshot.trend(\.hrv), footnote: footnote(day.hrv, snapshot.baselines.hrv, "ms"))
+            }
+            GridRow {
+                MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(day.temperatureDelta), unit: "°C",
+                           series: snapshot.trend(\.temperatureDelta), footnote: "vs. your baseline")
+                MetricTile(metric: .oxygen, label: "Blood oxygen", value: Format.number(day.spo2), unit: "%",
+                           series: snapshot.trend(\.spo2), footnote: "Average overnight")
+            }
+        }
+    }
+
+    private func footnote(_ value: Double?, _ base: Double, _ unit: String) -> String {
+        guard let value else { return "No reading" }
+        let d = value - base
+        if abs(d) < 1 { return "At your baseline" }
+        return "\(Format.signed(d, digits: 0)) \(unit) vs. baseline"
+    }
+}
+
+struct EmptyState: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Palette.textTertiary)
+            Text("Waiting for your first sync")
+                .font(NoraFont.title)
+                .foregroundStyle(Palette.textPrimary)
+            Text("Wear your ring tonight. Pull down to sync any time — Nora works fully offline.")
+                .font(NoraFont.callout)
+                .foregroundStyle(Palette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(40)
+        .padding(.top, 60)
+    }
+}

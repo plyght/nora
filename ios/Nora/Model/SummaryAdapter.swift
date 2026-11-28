@@ -1,0 +1,168 @@
+import Foundation
+
+/// Turns the Rust core's JSON (`summary_json` + `hourly_hr_json`) into Nora's model.
+///
+/// Deliberately tolerant: every field is optional, unknown keys are ignored, and a
+/// missing section yields an empty part of the snapshot rather than an error — the
+/// core grows fields over time and a partially synced ring is the normal case.
+nonisolated enum SummaryAdapter {
+    typealias JSON = [String: Any]
+
+    static func snapshot(summary: Data, hourlyHR: Data?, device fallback: DeviceStatus) throws -> HealthSnapshot {
+        guard let root = try JSONSerialization.jsonObject(with: summary) as? JSON else {
+            throw AdapterError.malformed
+        }
+        if let message = root["error"] as? String { throw AdapterError.core(message) }
+
+        let nights = (root["nights"] as? [JSON] ?? []).compactMap(night)
+        let dailies = root["activity_daily"] as? JSON ?? [:]
+        let profiles = root["activity_profile"] as? JSON ?? [:]
+        let hourly = hourlyHR.flatMap { try? JSONSerialization.jsonObject(with: $0) as? JSON }
+        let hrBins = (hourly?["bins"] as? [JSON] ?? []).compactMap { bin -> (String, TimedValue)? in
+            guard let unix = num(bin["unix"]), let ymd = bin["ymd"] as? String,
+                  let v = num(bin["median"]) ?? num(bin["mean"]) else { return nil }
+            return (ymd, TimedValue(date: Date(timeIntervalSince1970: unix), value: v))
+        }
+
+        // One record per wake day that has anything at all.
+        var ymds = Set(nights.map(\.id)).union(dailies.keys).union(hrBins.map(\.0))
+        ymds = ymds.filter { !$0.isEmpty }
+        let fmt = DateFormatter.ymd
+        var days: [DayRecord] = ymds.sorted().compactMap { ymd in
+            guard let date = fmt.date(from: ymd) else { return nil }
+            let n = nights.filter { $0.id == ymd }.max { $0.timeInBed < $1.timeInBed }
+            let act = (dailies[ymd] as? JSON).map { activity($0, profile: profiles[ymd] as? [Any], day: date) }
+            let hr = hrBins.filter { $0.0 == ymd }.map(\.1).sorted { $0.date < $1.date }
+            return DayRecord(id: ymd, date: date, night: n, activity: act, heartRate: hr, stress: [])
+        }
+
+        var baselines = Baselines.population
+        if let vitals = root["vitals"] as? JSON {
+            if let b = num((vitals["rhr"] as? JSON)?["baseline"]) { baselines.restingHR = b }
+            if let b = num((vitals["hrv"] as? JSON)?["baseline"]) { baselines.hrv = b }
+        }
+        let sleepHours = nights.suffix(14).map { $0.totalSleep / 3600 }.filter { $0 > 3 }
+        if !sleepHours.isEmpty { baselines.sleepHours = sleepHours.reduce(0, +) / Double(sleepHours.count) }
+
+        days = Scoring.apply(to: days, baselines: baselines)
+
+        var device = fallback
+        if let d = root["device"] as? JSON {
+            device.serial = d["serial"] as? String ?? device.serial
+            device.firmware = d["firmware"] as? String ?? device.firmware
+            device.battery = num(d["battery_pct"]).map { Int($0) } ?? device.battery
+        }
+        return HealthSnapshot(days: days, baselines: baselines, device: device)
+    }
+
+    // MARK: Pieces
+
+    static func night(_ j: JSON) -> SleepNight? {
+        guard let s = num(j["start_unix"]), let e = num(j["end_unix"]), e > s else { return nil }
+        let start = Date(timeIntervalSince1970: s), end = Date(timeIntervalSince1970: e)
+        let ymd = j["wake_ymd"] as? String ?? DateFormatter.ymd.string(from: end)
+
+        // stages_full: one code per 30 s epoch; 0=unknown 1=deep 2=light 3=rem 4=wake.
+        var segments: [StageSegment] = []
+        if let codes = j["stages_full"] as? [Any] {
+            let epoch = 30.0
+            var current: SleepStage?
+            var runStart = start
+            for (i, raw) in codes.enumerated() {
+                let stage = stage(code: Int(num(raw) ?? 0))
+                let t = start.addingTimeInterval(Double(i) * epoch)
+                if stage != current {
+                    if let c = current { segments.append(StageSegment(stage: c, start: runStart, end: t)) }
+                    current = stage
+                    runStart = t
+                }
+            }
+            if let c = current {
+                let t = min(end, start.addingTimeInterval(Double(codes.count) * epoch))
+                segments.append(StageSegment(stage: c, start: runStart, end: t))
+            }
+        }
+
+        let series = j["series_t"] as? JSON
+        let score = num((j["sleep_score"] as? JSON)?["score"])
+        let skin = num(j["skin_temp"])
+        let temps = (series?["temp"] as? [Any]).map(timed) ?? []
+        let tempDelta: Double? = skin.flatMap { s in
+            temps.isEmpty ? nil : ((s - temps.map(\.value).reduce(0, +) / Double(temps.count)) * 10).rounded() / 10
+        }
+
+        return SleepNight(
+            id: ymd, start: start, end: end, segments: segments,
+            heartRate: (series?["hr"] as? [Any]).map(timed) ?? [],
+            hrv: (series?["hrv"] as? [Any]).map(timed) ?? [],
+            restingHR: num(j["rhr"]), averageHRV: num(j["hrv_ms"]),
+            temperatureDelta: num(j["temp_delta"]) ?? tempDelta,
+            respiratoryRate: num(j["breath_rate"]),
+            spo2: num(j["spo2_pct"]) ?? num(j["spo2"]),
+            coreScore: score.map { Int($0) }
+        )
+    }
+
+    static func activity(_ j: JSON, profile: [Any]?, day: Date) -> ActivityDay {
+        let intensity = (profile ?? []).enumerated().compactMap { i, v -> TimedValue? in
+            guard let met = num(v) else { return nil }
+            return TimedValue(date: day.addingTimeInterval(Double(i) * 900), value: met + 1)
+        }
+        let steps = Int(num(j["steps"]) ?? 0)
+        let active = num(j["active_kcal"]) ?? 0
+        return ActivityDay(steps: steps, activeKcal: active, totalKcal: num(j["total_kcal"]) ?? active,
+                           distanceMeters: num(j["distance_m"]) ?? 0, goalKcal: 500,
+                           intensity: intensity, workouts: [])
+    }
+
+    private static func stage(code: Int) -> SleepStage? {
+        switch code {
+        case 1: .deep
+        case 2: .light
+        case 3: .rem
+        case 4: .awake
+        default: nil
+        }
+    }
+
+    /// `[[unix, value], …]` → timed values (gaps arrive as null and are dropped).
+    private static func timed(_ arr: [Any]) -> [TimedValue] {
+        arr.compactMap { item in
+            guard let pair = item as? [Any], pair.count >= 2,
+                  let t = num(pair[0]), let v = num(pair[1]) else { return nil }
+            return TimedValue(date: Date(timeIntervalSince1970: t), value: v)
+        }
+    }
+
+    static func num(_ any: Any?) -> Double? {
+        switch any {
+        case let n as NSNumber: n.doubleValue
+        case let d as Double: d
+        case let i as Int: Double(i)
+        case let s as String: Double(s)
+        default: nil
+        }
+    }
+
+    enum AdapterError: LocalizedError {
+        case malformed
+        case core(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .malformed: "The ring data could not be read."
+            case .core(let m): m
+            }
+        }
+    }
+}
+
+nonisolated extension DateFormatter {
+    nonisolated(unsafe) static let ymd: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+}

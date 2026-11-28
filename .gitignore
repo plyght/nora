@@ -4,7 +4,7 @@ core/target/
 ios/build/
 ios/DerivedData/
 ios/*.xcodeproj/
-ios/Generated/NoraCore.xcframework/
+ios/Generated/
 *.xcuserstate
 xcuserdata/
 .DS_Store

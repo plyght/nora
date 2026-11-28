@@ -1,0 +1,88 @@
+import Foundation
+import Testing
+@testable import Nora
+
+struct DemoDataTests {
+    @Test func `same seed gives the same month`() {
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        let a = DemoData.snapshot(now: now), b = DemoData.snapshot(now: now)
+        #expect(a == b)
+        #expect(a.days.count == 30)
+    }
+
+    @Test func `every demo day is scored and plausible`() throws {
+        let snap = DemoData.snapshot(now: Date(timeIntervalSince1970: 1_790_000_000))
+        for day in snap.days {
+            let night = try #require(day.night)
+            #expect((5...10).contains(night.totalSleep / 3600))
+            let r = try #require(day.readiness.value)
+            #expect((35...100).contains(r))
+            #expect(day.sleepScore.value != nil)
+        }
+    }
+}
+
+struct ScoringTests {
+    @Test(arguments: [(4.5, 7.5, 0.0), (7.5, 7.5, 1.0), (6.0, 7.5, 0.5), (9.0, 7.5, 1.0)])
+    func `ramp clamps and interpolates`(x: Double, to: Double, expected: Double) {
+        #expect(abs(Scoring.ramp(x, from: 4.5, to: to) - expected) < 1e-9)
+    }
+
+    @Test func `descending ramps work`() {
+        #expect(Scoring.ramp(0, from: 8, to: 0) == 1)
+        #expect(Scoring.ramp(8, from: 8, to: 0) == 0)
+    }
+}
+
+struct SummaryAdapterTests {
+    @Test func `adapts a core summary`() throws {
+        let json = """
+        {
+          "nights": [{
+            "wake_ymd": "2026-11-20", "start_unix": 1795129200, "end_unix": 1795156200,
+            "rhr": 52, "hrv_ms": 61, "breath_rate": 14.1,
+            "stages_full": [4,4,2,2,1,1,1,2,3,3,4],
+            "series_t": { "hr": [[1795129200, 60], [1795132800, 52]], "hrv": [[1795129200, 50]] },
+            "sleep_score": { "score": 82 }
+          }],
+          "activity_daily": { "2026-11-20": { "steps": 8400, "active_kcal": 410, "total_kcal": 2200, "distance_m": 6400 } },
+          "activity_profile": { "2026-11-20": [0.1, 0.2, 3.5] },
+          "vitals": { "hrv": { "baseline": 58 }, "rhr": { "baseline": 54 } },
+          "device": { "serial": "ABC123", "firmware": "2.1.3", "battery_pct": 64 }
+        }
+        """
+        let snap = try SummaryAdapter.snapshot(summary: Data(json.utf8), hourlyHR: nil,
+                                               device: DeviceStatus(name: "Ring"))
+        let day = try #require(snap.days.first)
+        let night = try #require(day.night)
+        #expect(night.segments.first?.stage == .awake)
+        #expect(night.segments.map(\.stage) == [.awake, .light, .deep, .light, .rem, .awake])
+        #expect(night.coreScore == 82)
+        #expect(day.sleepScore.value == 82)
+        #expect(day.activity?.steps == 8400)
+        #expect(snap.baselines.hrv == 58)
+        #expect(snap.device.battery == 64)
+    }
+
+    @Test func `surfaces core errors`() {
+        #expect(throws: SummaryAdapter.AdapterError.self) {
+            try SummaryAdapter.snapshot(summary: Data(#"{"error":"no db"}"#.utf8), hourlyHR: nil,
+                                        device: DeviceStatus(name: "Ring"))
+        }
+    }
+}
+
+struct TransportTests {
+    @Test func `history bursts are recognised, control frames are not`() {
+        #expect(RingLink.isHistoryPayload(Data([0x46, 0x02, 0x01, 0x02])))
+        #expect(RingLink.isHistoryPayload(Data([0x2F, 0x02, 0x43, 0x00, 0x50, 0x00])))
+        #expect(!RingLink.isHistoryPayload(Data([0x2F, 0x02, 0x42, 0x00])))   // batch summary
+        #expect(!RingLink.isHistoryPayload(Data([0x46, 0x05, 0x01])))         // truncated
+        #expect(!RingLink.isHistoryPayload(Data()))
+    }
+
+    @Test func `auth keys are normalised`() {
+        #expect(Keychain.normalize("00112233 44556677 8899AABB CCDDEEFF") == "00112233445566778899aabbccddeeff")
+        #expect(Keychain.normalize("abc") == nil)
+    }
+}

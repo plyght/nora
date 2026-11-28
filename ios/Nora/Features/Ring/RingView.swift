@@ -1,0 +1,279 @@
+import UniformTypeIdentifiers
+import SwiftUI
+
+struct RingView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmForget = false
+    @State private var importing = false
+    @State private var hasCustomModel = Ring3DScene.customModelURL != nil
+    @AppStorage("ring.keepModelMaterials") private var keepModelMaterials = false
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 24) {
+                    RingCard(device: model.snapshot?.device, finish: model.finish, shape: model.shape, usSize: model.ringSize, mode: model.mode,
+                             modelRevision: model.modelRevision)
+                        .padding(.horizontal, 16)
+
+                    syncSection
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionHeader(title: "Finish")
+                        FinishPicker(selection: $model.finish)
+                        Picker("Model", selection: $model.shape) {
+                            ForEach(RingModel.allCases) { Text($0.name).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(hasCustomModel)
+                        SizeStepper(size: $model.ringSize, range: model.shape.sizes)
+                        customModelCard
+                    }
+                    .padding(.horizontal, 16)
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionHeader(title: "Data")
+                        Card(padding: 4) {
+                            VStack(spacing: 0) {
+                                row("lock.shield", "Stored on this iPhone only",
+                                    detail: "Nora never uploads your health data.")
+                                Divider().overlay(Palette.hairline).padding(.leading, 52)
+                                row("square.and.arrow.up", "Export database", detail: "SQLite, readable by open_oura tools")
+                                    .opacity(model.mode == .ring ? 1 : 0.4)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+
+                    Button(role: .destructive) { confirmForget = true } label: {
+                        Text(model.mode == .demo ? "Leave demo" : "Forget this ring")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .padding(.horizontal, 16)
+                    .confirmationDialog("Forget this ring?", isPresented: $confirmForget, titleVisibility: .visible) {
+                        Button("Forget ring and erase data", role: .destructive) {
+                            dismiss()
+                            model.resetApp()
+                        }
+                    } message: {
+                        Text("Removes the ring's key and all synced data from this iPhone. The ring itself is not reset.")
+                    }
+
+                    Text("Nora is independent and isn't affiliated with Oura.")
+                        .font(NoraFont.caption)
+                        .foregroundStyle(Palette.textTertiary)
+                        .padding(.bottom, 24)
+                }
+                .padding(.top, 8)
+            }
+            .background(Palette.canvas)
+            .navigationTitle("Ring")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .ringFinish(model.finish)
+    }
+
+    @ViewBuilder
+    private var syncSection: some View {
+        if model.mode == .ring {
+            Card {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(syncTitle).font(NoraFont.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+                        Text("Last synced \(Format.relative(RingService.lastSync))")
+                            .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await model.refresh() }
+                    } label: {
+                        if model.isRefreshing { ProgressView() } else { Text("Sync") }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(model.isRefreshing)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var customModelCard: some View {
+        Card(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Custom 3D model").font(NoraFont.callout.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+                        Text(hasCustomModel ? (Ring3DScene.customModelURL?.lastPathComponent ?? "") : "USDZ, SCN, DAE or OBJ — stays on this iPhone")
+                            .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button(hasCustomModel ? "Replace" : "Import") { importing = true }
+                        .buttonStyle(.glass)
+                }
+                if hasCustomModel {
+                    Toggle("Keep the model's own materials", isOn: $keepModelMaterials)
+                        .font(NoraFont.callout)
+                        .onChange(of: keepModelMaterials) { _, _ in model.modelRevision += 1 }
+                    Button("Remove custom model", role: .destructive) {
+                        Ring3DScene.removeCustomModel()
+                        hasCustomModel = false
+                        model.modelRevision += 1
+                    }
+                    .font(NoraFont.callout)
+                }
+            }
+        }
+        .fileImporter(isPresented: $importing,
+                      allowedContentTypes: [.usdz, .threeDContent, .sceneKitScene, .data]) { result in
+            guard case .success(let url) = result else { return }
+            do {
+                try Ring3DScene.importCustomModel(from: url)
+                hasCustomModel = true
+                model.modelRevision += 1
+            } catch {
+                model.banner = error.localizedDescription
+            }
+        }
+    }
+
+    private var syncTitle: String {
+        if case .syncing(let stage) = model.ring.activity { return stage }
+        return model.ring.lastError == nil ? "Up to date" : "Last sync failed"
+    }
+
+    private func row(_ symbol: String, _ title: String, detail: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.tint)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(NoraFont.callout).foregroundStyle(Palette.textPrimary)
+                Text(detail).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+            }
+            Spacer()
+        }
+        .padding(14)
+    }
+}
+
+/// The ring as a card: brushed metal surface in the ring's finish, the ring itself
+/// turning on it, and its vitals in small type — like a card in Wallet.
+struct RingCard: View {
+    let device: DeviceStatus?
+    let finish: RingFinish
+    var shape: RingModel = .ring4
+    var usSize = 9
+    let mode: AppModel.Mode?
+    var modelRevision = 0
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(LinearGradient(colors: [finish.metal[1].opacity(0.55), finish.metal[2].opacity(0.9), Color(hex: 0x0D0E11)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .strokeBorder(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0.05)],
+                                                     startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                )
+
+            Ring3DView(finish: finish, shape: shape, usSize: usSize, interactive: false, modelRevision: modelRevision)
+                .frame(width: 230, height: 230)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                .offset(x: 46, y: 8)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(mode == .demo ? "DEMO" : "NORA")
+                    .font(.system(size: 11, weight: .bold))
+                    .tracking(2.5)
+                    .foregroundStyle(.white.opacity(0.6))
+                Text(device?.name ?? "Your ring")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("\(shape.name) · \(finish.name) · Size \(usSize)").font(NoraFont.callout).foregroundStyle(.white.opacity(0.7))
+                Spacer()
+                HStack(spacing: 18) {
+                    label("battery.75percent", device?.battery.map { "\($0)%" } ?? "–")
+                    if let fw = device?.firmware { label("cpu", fw) }
+                    if let serial = device?.serial { label("number", String(serial.suffix(6))) }
+                }
+            }
+            .padding(22)
+        }
+        .frame(height: 210)
+        .clipShape(.rect(cornerRadius: 28, style: .continuous))
+        .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func label(_ symbol: String, _ text: String) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.system(size: 13, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.8))
+    }
+}
+
+/// Horizontal finish swatches; selecting one re-themes the whole app live.
+struct FinishPicker: View {
+    @Binding var selection: RingFinish
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 12) {
+                ForEach(RingFinish.allCases) { f in
+                    Button {
+                        withAnimation(Motion.standard) { selection = f }
+                    } label: {
+                        VStack(spacing: 8) {
+                            Circle()
+                                .fill(AngularGradient(colors: f.metal + [f.metal[0]], center: .center, angle: .degrees(-40)))
+                                .frame(width: 52, height: 52)
+                                .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
+                                .padding(4)
+                                .overlay(Circle().strokeBorder(selection == f ? Color.primary.opacity(0.85) : .clear, lineWidth: 2))
+                            Text(f.name)
+                                .font(.system(size: 12, weight: selection == f ? .semibold : .regular))
+                                .foregroundStyle(selection == f ? Palette.textPrimary : Palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 84)
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel(f.name)
+                    .accessibilityAddTraits(selection == f ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .scrollIndicators(.hidden)
+        .sensoryFeedback(.selection, trigger: selection)
+    }
+}
+
+/// Ring size stepper with the real dimensions it implies.
+struct SizeStepper: View {
+    @Binding var size: Int
+    let range: ClosedRange<Int>
+
+    var body: some View {
+        Stepper(value: $size, in: range) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Size \(size)").font(NoraFont.callout.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+                Text(String(format: "%.1f mm inside", RingModel.innerDiameterMM(usSize: size)))
+                    .font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textSecondary)
+            }
+        }
+        .onChange(of: range) { _, r in size = size.clamped(to: r) }
+    }
+}

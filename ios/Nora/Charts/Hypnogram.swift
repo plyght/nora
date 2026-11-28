@@ -1,0 +1,85 @@
+import SwiftUI
+
+/// Sleep stages as stepped rounded bars on four lanes (Awake on top, Deep at the
+/// bottom), one colour family, with time labels underneath.
+struct Hypnogram: View {
+    let night: SleepNight
+    var showsAxis = true
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Canvas { ctx, size in
+                let total = night.end.timeIntervalSince(night.start)
+                guard total > 0 else { return }
+                let lanes = SleepStage.allCases.count
+                let laneH = size.height / CGFloat(lanes)
+                let barH = laneH * 0.62
+
+                for lane in 1..<lanes {
+                    var line = Path()
+                    let y = CGFloat(lane) * laneH
+                    line.move(to: CGPoint(x: 0, y: y))
+                    line.addLine(to: CGPoint(x: size.width, y: y))
+                    ctx.stroke(line, with: .color(.primary.opacity(0.05)), lineWidth: 1)
+                }
+
+                for seg in night.segments {
+                    let x0 = size.width * seg.start.timeIntervalSince(night.start) / total
+                    let x1 = size.width * seg.end.timeIntervalSince(night.start) / total
+                    let y = CGFloat(seg.stage.lane) * laneH + (laneH - barH) / 2
+                    let rect = CGRect(x: x0, y: y, width: max(x1 - x0, 1.5), height: barH)
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: min(barH / 2, 3)), with: .color(seg.stage.color))
+                }
+            }
+            if showsAxis {
+                HStack {
+                    Text(night.start, format: .dateTime.hour().minute())
+                    Spacer()
+                    Text(night.end, format: .dateTime.hour().minute())
+                }
+                .font(NoraFont.caption.monospacedDigit())
+                .foregroundStyle(Palette.textTertiary)
+            }
+        }
+        .accessibilityLabel("Sleep stages from \(night.start.formatted(.dateTime.hour().minute())) to \(night.end.formatted(.dateTime.hour().minute()))")
+    }
+}
+
+/// Proportional stage bar with legend values.
+struct StageBreakdown: View {
+    let night: SleepNight
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    ForEach(SleepStage.displayOrder, id: \.self) { stage in
+                        let f = night.fraction(stage)
+                        if f > 0 {
+                            Rectangle().fill(stage.color).frame(width: max(2, geo.size.width * f - 2))
+                        }
+                    }
+                }
+                .clipShape(.capsule)
+            }
+            .frame(height: 8)
+
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                ForEach(SleepStage.displayOrder, id: \.self) { stage in
+                    GridRow {
+                        HStack(spacing: 8) {
+                            Circle().fill(stage.color).frame(width: 8, height: 8)
+                            Text(stage.title).font(NoraFont.callout).foregroundStyle(Palette.textPrimary)
+                        }
+                        Text(Format.duration(night.duration(stage)))
+                            .font(NoraFont.callout.monospacedDigit())
+                            .foregroundStyle(Palette.textPrimary)
+                        Text("\(Int((night.fraction(stage) * 100).rounded()))%")
+                            .font(NoraFont.callout.monospacedDigit())
+                            .foregroundStyle(Palette.textSecondary)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,64 @@
+import SwiftUI
+
+/// Lives in the tab bar's bottom accessory slot — like Now Playing, but for your
+/// heart. Idle: an invitation to go live. Streaming: current BPM, beating.
+struct LiveAccessory: View {
+    let open: () -> Void
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let live = model.live
+        Button(action: open) {
+            HStack(spacing: 10) {
+                HeartDot(beat: live.beatCount, active: live.state == .streaming)
+                if live.isActive, let bpm = live.bpm {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("\(Int(bpm.rounded()))")
+                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                            .contentTransition(.numericText())
+                        Text("bpm").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    }
+                    if let s = live.stress {
+                        Text("· stress \(Int(s))").font(.system(size: 13)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(live.isActive ? live.state.label : "Live heart rate")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                Spacer(minLength: 0)
+                Image(systemName: live.isActive ? "stop.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(.rect)
+                    .onTapGesture { model.toggleLive() }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(live.isActive ? "Stop live" : "Start live")
+            }
+            .padding(.horizontal, 14)
+            .animation(Motion.quick, value: live.bpm)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A small heart that beats in time with the ring.
+struct HeartDot: View {
+    let beat: Int
+    let active: Bool
+    @State private var scale: CGFloat = 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: "heart.fill")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(active ? Palette.heart : .secondary)
+            .scaleEffect(scale)
+            .onChange(of: beat) { _, _ in
+                guard active, !reduceMotion else { return }
+                withAnimation(.easeOut(duration: 0.1)) { scale = 1.22 }
+                withAnimation(.easeOut(duration: 0.35).delay(0.1)) { scale = 1 }
+            }
+            .accessibilityHidden(true)
+    }
+}

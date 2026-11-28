@@ -1,0 +1,129 @@
+import Foundation
+import NoraCore
+import Observation
+
+/// What the live screen and the live accessory render. Fed by the ring (via
+/// `RingService.startLive`) or by the demo simulator — both push beats through the
+/// same Rust `LiveMetricsHandle`, so demo numbers behave exactly like real ones.
+@Observable
+final class LiveFeed {
+    enum State: Equatable {
+        case idle, connecting, waitingForSignal, streaming, noSignal
+        case failed(String)
+
+        var label: String {
+            switch self {
+            case .idle: "Live"
+            case .connecting: "Connecting"
+            case .waitingForSignal: "Finding your pulse"
+            case .streaming: "Live"
+            case .noSignal: "No signal — check the fit"
+            case .failed(let m): m
+            }
+        }
+    }
+
+    private(set) var state: State = .idle
+    private(set) var bpm: Double?
+    private(set) var rmssd: Double?
+    private(set) var stress: Double?
+    /// Monotonic beat counter — views key pulses off it.
+    private(set) var beatCount = 0
+    private(set) var trace: [(Date, Double)] = []
+    private(set) var stressTrace: [(Date, Double)] = []
+    private(set) var startedAt: Date?
+    private(set) var minBPM: Double?
+    private(set) var maxBPM: Double?
+
+    var isActive: Bool {
+        switch state {
+        case .connecting, .waitingForSignal, .streaming, .noSignal: true
+        default: false
+        }
+    }
+
+    private var demoTask: Task<Void, Never>?
+    private var stopper: (() -> Void)?
+
+    // MARK: Inputs
+
+    func begin(stop: @escaping () -> Void) {
+        reset()
+        stopper = stop
+        startedAt = .now
+        state = .connecting
+    }
+
+    func update(state new: State) { state = new }
+
+    func ingest(_ beat: LiveBeat) {
+        let t = Date(timeIntervalSince1970: beat.unixMs / 1000)
+        bpm = beat.smoothedBpm
+        rmssd = beat.rmssdMs
+        stress = beat.stress
+        beatCount += 1
+        trace.append((t, beat.smoothedBpm))
+        if let s = beat.stress { stressTrace.append((t, s)) }
+        minBPM = min(minBPM ?? beat.smoothedBpm, beat.smoothedBpm)
+        maxBPM = max(maxBPM ?? beat.smoothedBpm, beat.smoothedBpm)
+        // Keep ~10 minutes; the trace view shows the last 90 s.
+        if trace.count > 900 { trace.removeFirst(trace.count - 900) }
+        if stressTrace.count > 900 { stressTrace.removeFirst(stressTrace.count - 900) }
+        if state != .streaming { state = .streaming }
+    }
+
+    func stop() {
+        demoTask?.cancel()
+        demoTask = nil
+        stopper?()
+        stopper = nil
+        if case .failed = state { return }
+        state = .idle
+    }
+
+    private func reset() {
+        demoTask?.cancel()
+        bpm = nil; rmssd = nil; stress = nil
+        beatCount = 0; trace = []; stressTrace = []
+        minBPM = nil; maxBPM = nil
+    }
+
+    // MARK: Demo
+
+    /// A believable resting-to-light-activity heartbeat: slow drift, respiratory
+    /// sinus arrhythmia (HR rises on inhale), small beat-to-beat noise.
+    func startDemo(baseline: Baselines) {
+        begin(stop: {})
+        let metrics = LiveMetricsHandle(baseline: LiveBaseline(restingHr: baseline.restingHR, rmssdMs: baseline.hrv))
+        demoTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            self?.update(state: .waitingForSignal)
+            try? await Task.sleep(for: .milliseconds(900))
+            var rng = SplitMix64(seed: UInt64(Date.now.timeIntervalSince1970))
+            var phase = 0.0
+            var drift = 0.0
+            // Pre-roll ~40 beats so HRV and the trace are populated immediately.
+            var t = Date.now.addingTimeInterval(-40)
+            func nextIBI() -> UInt16 {
+                phase += 0.9
+                drift += rng.double(-0.6...0.6)
+                drift = drift.clamped(to: -6...10)
+                let hr = baseline.restingHR + 12 + drift + 4 * sin(phase / 4.2) + rng.double(-1.2...1.2)
+                return UInt16(60_000 / hr)
+            }
+            for _ in 0..<40 {
+                let ibi = nextIBI()
+                t = t.addingTimeInterval(Double(ibi) / 1000)
+                if let beat = metrics.push(unixMs: t.timeIntervalSince1970 * 1000, ibiMs: ibi) { self?.ingest(beat) }
+            }
+            while !Task.isCancelled {
+                let ibi = nextIBI()
+                try? await Task.sleep(for: .milliseconds(Int(ibi)))
+                guard !Task.isCancelled else { break }
+                if let beat = metrics.push(unixMs: Date.now.timeIntervalSince1970 * 1000, ibiMs: ibi) {
+                    self?.ingest(beat)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,184 @@
+import Charts
+import SwiftUI
+
+struct SleepView: View {
+    @Binding var showRing: Bool
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        let day = model.selectedDay
+
+        ZStack(alignment: .top) {
+            Atmosphere(mood: Palette.sleep, intensity: 0.6)
+            ScrollView {
+                VStack(spacing: 24) {
+                    ScreenHeader(title: "Sleep", date: day?.date ?? .now, showRing: $showRing)
+                    if let snapshot = model.snapshot, let day {
+                        DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
+                            .padding(.horizontal, 16)
+                        if let night = day.night {
+                            hero(night, score: day.sleepScore).staggered(0)
+                            sections(night, score: day.sleepScore, snapshot: snapshot)
+                        } else {
+                            EmptyState()
+                        }
+                    }
+                }
+                .padding(.bottom, 32)
+            }
+            .scrollIndicators(.hidden)
+            .refreshable { await model.refresh() }
+        }
+    }
+
+    private func hero(_ night: SleepNight, score: Score) -> some View {
+        VStack(spacing: 18) {
+            RingGauge(progress: Double(score.value ?? 0) / 100, tint: Palette.sleep, lineWidth: 14) {
+                VStack(spacing: 2) {
+                    Text(Format.duration(night.totalSleep))
+                        .font(NoraFont.hero(46))
+                        .heroTracking(46)
+                        .foregroundStyle(Palette.textPrimary)
+                    Text("Asleep").sectionLabel()
+                }
+            }
+            .frame(width: 228, height: 228)
+
+            HStack(spacing: 28) {
+                stat("Score", score.value.map(String.init) ?? "–")
+                stat("In bed", Format.duration(night.timeInBed))
+                stat("Efficiency", "\(Int((night.efficiency * 100).rounded()))%")
+            }
+        }
+    }
+
+    private func stat(_ title: String, _ value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(.system(size: 20, weight: .semibold).monospacedDigit()).foregroundStyle(Palette.textPrimary)
+            Text(title).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+        }
+    }
+
+    @ViewBuilder
+    private func sections(_ night: SleepNight, score: Score, snapshot: HealthSnapshot) -> some View {
+        VStack(spacing: 14) {
+            SectionHeader(title: "Stages",
+                          detail: "\(night.start.formatted(.dateTime.hour().minute())) – \(night.end.formatted(.dateTime.hour().minute()))")
+            Card {
+                VStack(alignment: .leading, spacing: 20) {
+                    if night.segments.isEmpty {
+                        Text("Stages appear once the ring finishes analysing the night.")
+                            .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                    } else {
+                        Hypnogram(night: night).frame(height: 132)
+                        StageBreakdown(night: night)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .staggered(1)
+
+        VStack(spacing: 14) {
+            SectionHeader(title: "Overnight")
+            Card {
+                VStack(alignment: .leading, spacing: 22) {
+                    NightSignal(title: "Heart rate", unit: "bpm", values: night.heartRate, tint: Palette.heart,
+                                highlight: night.lowestHR.map { "Lowest \(Int($0)) bpm" })
+                    Divider().overlay(Palette.hairline)
+                    NightSignal(title: "HRV", unit: "ms", values: night.hrv, tint: Palette.readiness,
+                                highlight: night.averageHRV.map { "Average \(Int($0)) ms" })
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .staggered(2)
+
+        VStack(spacing: 14) {
+            SectionHeader(title: "Details")
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                GridRow {
+                    MetricTile(metric: .sleep, label: "Latency", value: "\(Int(night.latency / 60))", unit: "min",
+                               footnote: "Time to fall asleep")
+                    MetricTile(metric: .oxygen, label: "Breathing", value: Format.number(night.respiratoryRate, digits: 1),
+                               unit: "/min", series: snapshot.trend(\.respiratoryRate))
+                }
+                GridRow {
+                    MetricTile(metric: .heart, label: "Lowest HR", value: Format.number(night.lowestHR), unit: "bpm",
+                               series: snapshot.trend(\.restingHR))
+                    MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(night.temperatureDelta),
+                               unit: "°C", series: snapshot.trend(\.temperatureDelta))
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .staggered(3)
+
+        if !score.contributors.isEmpty {
+            VStack(spacing: 14) {
+                SectionHeader(title: "Sleep contributors")
+                Card {
+                    VStack(spacing: 18) {
+                        ForEach(score.contributors) { c in
+                            ContributorRow(title: c.title, value: c.value, fraction: c.fraction, tint: Palette.sleep)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .staggered(4)
+        }
+    }
+}
+
+/// One overnight signal: label, highlight, compact line chart.
+struct NightSignal: View {
+    let title: String
+    let unit: String
+    let values: [TimedValue]
+    let tint: Color
+    var highlight: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).sectionLabel()
+                Spacer()
+                if let highlight {
+                    Text(highlight).font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textSecondary)
+                }
+            }
+            if values.count > 1 {
+                Chart(values) { v in
+                    AreaMark(x: .value("t", v.date), yStart: .value("min", lo), yEnd: .value(unit, v.value))
+                        .foregroundStyle(LinearGradient(colors: [tint.opacity(0.28), tint.opacity(0)],
+                                                        startPoint: .top, endPoint: .bottom))
+                        .interpolationMethod(.monotone)
+                    LineMark(x: .value("t", v.date), y: .value(unit, v.value))
+                        .foregroundStyle(tint)
+                        .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                        .interpolationMethod(.monotone)
+                }
+                .chartYScale(domain: lo...hi)
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                        AxisGridLine().foregroundStyle(Palette.hairline)
+                        AxisValueLabel().foregroundStyle(Palette.textTertiary)
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .hour, count: 2)) { _ in
+                        AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textTertiary)
+                    }
+                }
+                .frame(height: 96)
+            } else {
+                Text("No readings").font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+            }
+        }
+    }
+
+    private var lo: Double { (values.map(\.value).min() ?? 0) - 4 }
+    private var hi: Double { (values.map(\.value).max() ?? 1) + 4 }
+}

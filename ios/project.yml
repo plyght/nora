@@ -1,0 +1,93 @@
+# XcodeGen spec for Nora.
+#   1. scripts/build-core.sh      # Rust core → ios/Generated (xcframework + bindings)
+#   2. cd ios && xcodegen generate
+#   3. open Nora.xcodeproj
+name: Nora
+options:
+  bundleIdPrefix: com.plyght
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+
+schemes:
+  Nora:
+    build:
+      targets:
+        Nora: all
+    test:
+      targets: [NoraTests]
+    run:
+      config: Debug
+      commandLineArguments:
+        "-NoraDemo": false
+
+targets:
+  # UniFFI bindings for the Rust core, compiled in Swift 5 mode: the generated code
+  # predates strict Swift 6 concurrency checking, and isolating it here lets the app
+  # itself stay in the Swift 6 language mode.
+  NoraCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Generated/Bindings
+      - path: NoraCoreSupport
+    dependencies:
+      - framework: Generated/NoraCoreFFI.xcframework
+        embed: false
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.plyght.nora.core
+        GENERATE_INFOPLIST_FILE: YES
+        DEFINES_MODULE: YES
+        OTHER_LDFLAGS: [-lsqlite3]
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/headers
+
+  Nora:
+    type: application
+    platform: iOS
+    sources:
+      - path: Nora
+    dependencies:
+      - target: NoraCore
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        PRODUCT_BUNDLE_IDENTIFIER: com.plyght.nora
+        INFOPLIST_FILE: Nora/Support/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+        CODE_SIGN_ENTITLEMENTS: Nora/Support/Nora.entitlements
+        OTHER_LDFLAGS: [-lsqlite3]
+        LD_RUNPATH_SEARCH_PATHS: [$(inherited), "@executable_path/Frameworks"]
+
+  NoraTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: NoraTests
+    dependencies:
+      - target: Nora
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.plyght.nora.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Nora.app/Nora
+        BUNDLE_LOADER: $(TEST_HOST)

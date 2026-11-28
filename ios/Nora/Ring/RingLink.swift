@@ -1,0 +1,280 @@
+import CoreBluetooth
+import Foundation
+import NoraCore
+
+/// GATT layout shared by Oura Gen 3 / Ring 4 / Ring 5 (see core/README).
+enum RingGATT {
+    static let service = CBUUID(string: "98ED0001-A541-11E4-B6A0-0002A5D5C51B")
+    static let write = CBUUID(string: "98ED0002-A541-11E4-B6A0-0002A5D5C51B")
+    /// Gen 3/4 notify on …0003; Ring 5 adds …0004/5/6. Subscribe to all present.
+    static let notify: Set<CBUUID> = [
+        CBUUID(string: "98ED0003-A541-11E4-B6A0-0002A5D5C51B"),
+        CBUUID(string: "98ED0004-A541-11E4-B6A0-0002A5D5C51B"),
+        CBUUID(string: "98ED0005-A541-11E4-B6A0-0002A5D5C51B"),
+        CBUUID(string: "98ED0006-A541-11E4-B6A0-0002A5D5C51B"),
+    ]
+}
+
+enum RingLinkError: LocalizedError {
+    case bluetoothUnavailable(String)
+    case notFound
+    case missingCharacteristics
+    case disconnected
+    case timedOut(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .bluetoothUnavailable(let s): "Bluetooth is \(s)."
+        case .notFound: "No ring found nearby. Make sure it's on your finger or the charger."
+        case .missingCharacteristics: "This doesn't look like a supported ring."
+        case .disconnected: "The ring disconnected."
+        case .timedOut(let stage): "Timed out while \(stage)."
+        }
+    }
+}
+
+/// One BLE connection to a ring: write request frames, receive every notification
+/// as one merged stream. Pure byte transport — the protocol lives in Rust.
+///
+/// All CoreBluetooth state is confined to `queue`; continuations are guarded by
+/// `lock`. Hence `@unchecked Sendable`.
+nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
+    struct Connected: Sendable {
+        let id: UUID
+        let name: String
+    }
+
+    private let queue = DispatchQueue(label: "nora.ring.ble", qos: .userInitiated)
+    private let lock = NSLock()
+    private var central: CBCentralManager!
+    private var peripheral: CBPeripheral?
+    private var writeChar: CBCharacteristic?
+    private var pendingNotify: Set<CBUUID> = []
+    private let preferredID: UUID?
+
+    private var connectCont: CheckedContinuation<Connected, Error>?
+    private var writeCont: CheckedContinuation<Void, Error>?
+    private var frameCont: AsyncStream<Data>.Continuation?
+    private var closed = false
+
+    /// History bursts arrive as thousands of tiny notifications; coalescing them
+    /// keeps the stream (and Rust's channel) from drowning.
+    private var historyBuffer = Data()
+    private static let historyFlushBytes = 16 * 1024
+
+    let frames: AsyncStream<Data>
+
+    init(preferredID: UUID?) {
+        self.preferredID = preferredID
+        var cont: AsyncStream<Data>.Continuation!
+        frames = AsyncStream(bufferingPolicy: .bufferingNewest(16_384)) { cont = $0 }
+        super.init()
+        frameCont = cont
+    }
+
+    // MARK: Connect
+
+    func connect(timeout: TimeInterval = 30) async throws -> Connected {
+        try await withThrowingTaskGroup(of: Connected.self) { group in
+            group.addTask {
+                try await withCheckedThrowingContinuation { cont in
+                    self.lock.withLock { self.connectCont = cont }
+                    self.queue.async {
+                        self.central = CBCentralManager(delegate: self, queue: self.queue,
+                                                        options: [CBCentralManagerOptionShowPowerAlertKey: true])
+                    }
+                }
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw RingLinkError.timedOut(self.peripheral == nil ? "looking for your ring" : "connecting")
+            }
+            defer { group.cancelAll() }
+            do {
+                let result = try await group.next()!
+                return result
+            } catch {
+                close(error)
+                throw error
+            }
+        }
+    }
+
+    func disconnect() { queue.async { self.close(RingLinkError.disconnected) } }
+
+    // MARK: Write
+
+    func write(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            queue.async {
+                guard !self.closed, let p = self.peripheral, let c = self.writeChar else {
+                    cont.resume(throwing: RingLinkError.disconnected)
+                    return
+                }
+                self.lock.withLock { self.writeCont = cont }
+                p.writeValue(data, for: c, type: .withResponse)
+            }
+        }
+    }
+
+    // MARK: Central delegate
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        switch central.state {
+        case .poweredOn:
+            if let id = preferredID, let known = central.retrievePeripherals(withIdentifiers: [id]).first {
+                attach(known)
+            } else if let connected = central.retrieveConnectedPeripherals(withServices: [RingGATT.service]).first {
+                attach(connected)
+            } else {
+                central.scanForPeripherals(withServices: [RingGATT.service])
+            }
+        case .poweredOff: failConnect(.bluetoothUnavailable("off"))
+        case .unauthorized: failConnect(.bluetoothUnavailable("not allowed for Nora"))
+        case .unsupported: failConnect(.bluetoothUnavailable("not supported on this device"))
+        default: break
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard self.peripheral == nil else { return }
+        central.stopScan()
+        attach(peripheral)
+    }
+
+    private func attach(_ p: CBPeripheral) {
+        peripheral = p
+        p.delegate = self
+        central.connect(p)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        peripheral.discoverServices([RingGATT.service])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        failConnect(.disconnected)
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        close(RingLinkError.disconnected)
+    }
+
+    // MARK: Peripheral delegate
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard let s = peripheral.services?.first(where: { $0.uuid == RingGATT.service }) else {
+            return failConnect(.missingCharacteristics)
+        }
+        peripheral.discoverCharacteristics(nil, for: s)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        let chars = service.characteristics ?? []
+        writeChar = chars.first { $0.uuid == RingGATT.write }
+        let notifying = chars.filter { RingGATT.notify.contains($0.uuid) }
+        guard writeChar != nil, !notifying.isEmpty else { return failConnect(.missingCharacteristics) }
+        pendingNotify = Set(notifying.map(\.uuid))
+        notifying.forEach { peripheral.setNotifyValue(true, for: $0) }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        pendingNotify.remove(characteristic.uuid)
+        guard pendingNotify.isEmpty else { return }
+        let info = Connected(id: peripheral.identifier, name: peripheral.name ?? "Ring")
+        lock.withLock {
+            connectCont?.resume(returning: info)
+            connectCont = nil
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard !closed, error == nil, let value = characteristic.value else { return }
+        if Self.isHistoryPayload(value) {
+            historyBuffer.append(value)
+            if historyBuffer.count >= Self.historyFlushBytes { flushHistory() }
+            return
+        }
+        // Anything else (a response, a batch summary) ends a burst: keep byte order.
+        flushHistory()
+        frameCont?.yield(value)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        lock.withLock {
+            if let error { writeCont?.resume(throwing: error) } else { writeCont?.resume() }
+            writeCont = nil
+        }
+    }
+
+    // MARK: Helpers
+
+    /// True when every length-prefixed packet in the notification is history data
+    /// (legacy event tags ≥ 0x41, or extended `2f … 43`). One notification can hold
+    /// several packets; any control packet means deliver now.
+    static func isHistoryPayload(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        var offset = 0
+        while offset < bytes.count {
+            guard offset + 2 <= bytes.count else { return false }
+            let tag = bytes[offset], length = Int(bytes[offset + 1])
+            let end = offset + 2 + length
+            guard end <= bytes.count else { return false }
+            let history = tag >= 0x41 || (tag == 0x2F && length >= 1 && bytes[offset + 2] == 0x43)
+            guard history else { return false }
+            offset = end
+        }
+        return offset > 0
+    }
+
+    private func flushHistory() {
+        guard !historyBuffer.isEmpty else { return }
+        frameCont?.yield(historyBuffer)
+        historyBuffer.removeAll(keepingCapacity: true)
+    }
+
+    private func failConnect(_ error: RingLinkError) {
+        lock.withLock {
+            connectCont?.resume(throwing: error)
+            connectCont = nil
+        }
+        close(error)
+    }
+
+    private func close(_ error: Error) {
+        guard !closed else { return }
+        closed = true
+        flushHistory()
+        central?.stopScan()
+        if let p = peripheral { central?.cancelPeripheralConnection(p) }
+        lock.withLock {
+            connectCont?.resume(throwing: error); connectCont = nil
+            writeCont?.resume(throwing: error); writeCont = nil
+        }
+        frameCont?.finish()
+    }
+}
+
+/// Bridges Rust's synchronous `BleWriter.write` onto the link's async write,
+/// chaining writes FIFO: CoreBluetooth rejects a write-with-response while another
+/// is in flight.
+nonisolated final class LinkWriter: BleWriter, @unchecked Sendable {
+    private let link: RingLink
+    private let lock = NSLock()
+    private var tail: Task<Void, Never> = Task {}
+
+    init(_ link: RingLink) { self.link = link }
+
+    func write(data: Data) {
+        lock.withLock {
+            let previous = tail
+            let link = link
+            tail = Task {
+                await previous.value
+                do { try await link.write(data) } catch { link.disconnect() }
+            }
+        }
+    }
+}
