@@ -6,43 +6,49 @@ struct OnboardingView: View {
     enum Path { case choose, pair, key }
 
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page: Page = .welcome
     @State private var path: Path = .choose
     @State private var keyText = ""
     @State private var working = false
     @State private var error: String?
     @State private var success = false
+    @FocusState private var keyFocused: Bool
 
     var body: some View {
         @Bindable var model = model
+        let previewHeight: CGFloat = page == .welcome ? 340 : 230
         ZStack(alignment: .top) {
             Palette.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
 
-                ScrollView {
-                    VStack(spacing: 0) {
-                        Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
-                                   interactive: true, modelRevision: model.modelRevision)
-                            .frame(height: page == .welcome ? 340 : 230)
-                            .padding(.top, page == .welcome ? 24 : 0)
+                Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
+                           interactive: true, modelRevision: model.modelRevision)
+                    .frame(height: previewHeight)
+                    .scaleEffect(keyFocused && !reduceMotion ? 0.82 : 1)
+                    .opacity(keyFocused ? 0 : 1)
+                    .frame(height: keyFocused ? 0 : previewHeight)
+                    .clipped()
+                    .allowsHitTesting(!keyFocused)
+                    .accessibilityHidden(keyFocused)
+                    .padding(.top, page == .welcome ? 24 : 0)
 
-                        Group {
-                            switch page {
-                            case .welcome: welcome
-                            case .ring: ring($model.finish, $model.shape, $model.ringSize)
-                            case .connect: connect
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                        .id(page)
-                        .transition(.opacity.combined(with: .resolveBlur))
+                Group {
+                    switch page {
+                    case .welcome: welcome
+                    case .ring: ring($model.finish, $model.shape, $model.ringSize)
+                    case .connect: connect
                     }
-                    .padding(.bottom, 24)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .padding(.horizontal, 24)
+                .id(page)
+                .transition(.opacity.combined(with: .resolveBlur))
+
+                Spacer(minLength: 0)
             }
+            .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: keyFocused)
         }
         .animation(Motion.resolve, value: page)
         .animation(Motion.standard, value: path)
@@ -129,13 +135,14 @@ struct OnboardingView: View {
                 primary(working ? "Pairing…" : "Pair", disabled: working) { Task { await runPair(key: nil) } }
                 secondary("Choose another way") { path = .choose }
             case .key:
-                TextField("00112233 44556677 8899aabb ccddeeff", text: $keyText, axis: .vertical)
+                TextField("00112233 44556677 8899aabb ccddeeff", text: $keyText)
                     .font(.system(size: 17, weight: .medium, design: .monospaced))
-                    .lineLimit(2...3)
                     .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityLabel("Ring key")
+                    .focused($keyFocused)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(16)
                     .background(Palette.surface, in: .rect(cornerRadius: 18, style: .continuous))
                 Text("Stored in the iOS Keychain on this device only.")
@@ -144,7 +151,7 @@ struct OnboardingView: View {
                 primary(working ? "Connecting…" : "Connect", disabled: working || Keychain.normalize(keyText) == nil) {
                     Task { await runPair(key: Keychain.normalize(keyText)) }
                 }
-                secondary("Choose another way") { path = .choose }
+                secondary("Choose another way") { back() }
             }
         }
     }
@@ -160,6 +167,7 @@ struct OnboardingView: View {
     // MARK: Actions
 
     private func runPair(key: String?) async {
+        keyFocused = false
         working = true
         error = nil
         defer { working = false }
@@ -177,6 +185,7 @@ struct OnboardingView: View {
     }
 
     private func back() {
+        keyFocused = false
         error = nil
         if page == .connect && path != .choose { path = .choose; return }
         if let prev = Page(rawValue: page.rawValue - 1) { page = prev }
