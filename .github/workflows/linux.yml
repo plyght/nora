@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable && rustup component add rustfmt clippy --toolchain stable
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config libgl1-mesa-dri xvfb xdotool
+      - run: sudo apt-get update && sudo apt-get install -y desktop-file-utils libdbus-1-dev pkg-config libegl1 libgl1-mesa-dri libx11-xcb1 libxkbcommon-x11-0 xvfb xdotool
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -51,6 +51,7 @@ jobs:
           done
       - name: Build and verify launch
         run: |
+          desktop-file-validate desktop/linux/com.plyght.nora.desktop
           cargo +stable build --manifest-path desktop/linux/Cargo.toml --locked --release
           app="$CARGO_TARGET_DIR/release/nora-linux"
           "$app" --data-dir "$RUNNER_TEMP/nora-headless" --check

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    health::{self, BatteryStatus, Day, Score},
+    health::{self, BatteryStatus, Day, LiveDays, Score},
     visual::{self, ACTIVITY, Finish, HEART, READINESS, SECONDARY, SLEEP},
 };
 
@@ -49,30 +49,39 @@ impl Page {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trend {
+    Readiness,
     Heart,
     RestingHeart,
     Hrv,
     Sleep,
+    Temperature,
+    Stress,
     Steps,
     Activity,
 }
 
 impl Trend {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 9] = [
+        Self::Readiness,
         Self::Heart,
         Self::RestingHeart,
         Self::Hrv,
         Self::Sleep,
+        Self::Temperature,
+        Self::Stress,
         Self::Steps,
         Self::Activity,
     ];
 
     fn title(self) -> &'static str {
         match self {
+            Self::Readiness => "Readiness",
             Self::Heart => "Heart rate",
             Self::RestingHeart => "Resting HR",
             Self::Hrv => "HRV",
-            Self::Sleep => "Sleep",
+            Self::Sleep => "Total sleep",
+            Self::Temperature => "Temperature",
+            Self::Stress => "Recorded stress",
             Self::Steps => "Steps",
             Self::Activity => "Active energy",
         }
@@ -80,9 +89,12 @@ impl Trend {
 
     fn unit(self) -> &'static str {
         match self {
+            Self::Readiness => "",
             Self::Heart | Self::RestingHeart => "bpm",
             Self::Hrv => "ms",
             Self::Sleep => "hours",
+            Self::Temperature => "°C",
+            Self::Stress => "/ 100",
             Self::Steps => "steps",
             Self::Activity => "kcal",
         }
@@ -91,11 +103,18 @@ impl Trend {
     fn color(self) -> Color32 {
         match self {
             Self::Heart | Self::RestingHeart => HEART,
-            Self::Hrv => READINESS,
-            Self::Sleep => SLEEP,
+            Self::Hrv | Self::Readiness | Self::Temperature => READINESS,
+            Self::Sleep | Self::Stress => SLEEP,
             Self::Steps | Self::Activity => ACTIVITY,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScoreFocus {
+    Readiness,
+    Sleep,
+    Activity,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -119,6 +138,8 @@ pub struct Nora {
     focused: bool,
     page: Page,
     trend: Trend,
+    trend_range: usize,
+    score_focus: ScoreFocus,
     day: Option<String>,
     key: String,
     backup: String,
@@ -152,6 +173,8 @@ impl Nora {
             focused: false,
             page: Page::Today,
             trend: Trend::Heart,
+            trend_range: 14,
+            score_focus: ScoreFocus::Readiness,
             day: None,
             key: String::new(),
             backup: home_file("nora-backup.sqlite"),
@@ -255,7 +278,12 @@ impl Nora {
             });
         }
 
-        let day_list = health::days(&snapshot.summary, &snapshot.hourly_hr);
+        let live = if matches!(self.page, Page::Live | Page::Ring) {
+            LiveDays::new()
+        } else {
+            health::live_days(&snapshot.history)
+        };
+        let day_list = health::days(&snapshot.summary, &snapshot.hourly_hr, &live);
         let day = self
             .day
             .as_deref()
@@ -272,17 +300,19 @@ impl Nora {
                     self.date_picker(ui, &day_list, day);
                 }
                 match self.page {
-                    Page::Today => self.today(ui, snapshot, day, &day_list),
-                    Page::Sleep => {
-                        self.sleep(ui, day.map(|date| health::date(&snapshot.summary, date)))
-                    }
+                    Page::Today => self.today(ui, snapshot, day, &day_list, &live),
+                    Page::Sleep => self.sleep(
+                        ui,
+                        day.map(|date| health::date(&snapshot.summary, date)),
+                        &snapshot.summary,
+                    ),
                     Page::Activity => self.activity(
                         ui,
                         day.map(|date| health::date(&snapshot.summary, date)),
                         &day_list,
                         &snapshot.summary,
                     ),
-                    Page::Trends => self.trends(ui, snapshot, &day_list),
+                    Page::Trends => self.trends(ui, snapshot, &day_list, &live),
                     Page::Live => self.live(ui, snapshot),
                     Page::Ring => self.ring_settings(ui, snapshot),
                 }
@@ -304,22 +334,36 @@ impl Nora {
         });
     }
 
-    fn today(&mut self, ui: &mut Ui, snapshot: &Snapshot, day: Option<&str>, days: &[String]) {
+    fn today(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &Snapshot,
+        day: Option<&str>,
+        days: &[String],
+        live: &LiveDays<'_>,
+    ) {
         if let Some(date) = day {
             let current = health::date(&snapshot.summary, date);
-            let sleep = health::sleep_score(current.night);
+            let sleep = health::sleep_score(&snapshot.summary, current);
             let readiness = health::readiness(&snapshot.summary, current, days, &sleep);
             let activity = health::activity_score(
-                current.activity,
+                &snapshot.summary,
+                current,
                 prior_activity(&snapshot.summary, days, date),
+                health::workouts(&snapshot.summary, date).len(),
             );
+            let day_readings = live.get(date).map(Vec::as_slice).unwrap_or_default();
 
             visual::card(ui, |ui| {
                 ui.horizontal(|ui| {
                     visual::ring(
                         ui,
                         Finish::VALUES[self.settings.finish],
-                        readiness.value,
+                        match self.score_focus {
+                            ScoreFocus::Readiness => readiness.value,
+                            ScoreFocus::Sleep => sleep.value,
+                            ScoreFocus::Activity => activity.value,
+                        },
                         None,
                         self.settings.reduce_motion,
                     );
@@ -350,18 +394,33 @@ impl Nora {
                         );
                     });
                 });
-                contributor_list(ui, &readiness, READINESS);
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.score_focus, ScoreFocus::Readiness, "Readiness");
+                    ui.selectable_value(&mut self.score_focus, ScoreFocus::Sleep, "Sleep");
+                    ui.selectable_value(&mut self.score_focus, ScoreFocus::Activity, "Activity");
+                });
+                let (score, color) = match self.score_focus {
+                    ScoreFocus::Readiness => (&readiness, READINESS),
+                    ScoreFocus::Sleep => (&sleep, SLEEP),
+                    ScoreFocus::Activity => (&activity, ACTIVITY),
+                };
+                contributor_list(ui, score, color);
             });
             visual::card(ui, |ui| {
                 visual::section(ui, "Your day");
                 visual::hint(ui, "Heart rate");
                 visual::plot(
                     ui,
-                    &health::hourly_values(&snapshot.hourly_hr, date),
+                    &health::heart_values(&snapshot.hourly_hr, date, day_readings),
                     164.0,
                     HEART,
                     Some(7_200.0),
                 );
+                let stress = health::stress_values(day_readings);
+                if !stress.is_empty() {
+                    visual::hint(ui, "Recorded stress");
+                    visual::plot(ui, &stress, 112.0, SLEEP, Some(900.0));
+                }
             });
             if let Some(night) = current.night {
                 visual::card(ui, |ui| {
@@ -411,12 +470,30 @@ impl Nora {
         }
     }
 
-    fn sleep(&self, ui: &mut Ui, day: Option<Day<'_>>) {
-        let Some(night) = day.and_then(|day| day.night) else {
+    fn sleep(&self, ui: &mut Ui, day: Option<Day<'_>>, summary: &Value) {
+        let Some(day) = day else {
             empty(ui, "Sleep", "No sleep data for this day.");
             return;
         };
-        let score = health::sleep_score(Some(night));
+        let score = health::sleep_score(summary, day);
+        let Some(night) = day.night else {
+            if score.value.is_some() || !score.contributors.is_empty() {
+                visual::card(ui, |ui| {
+                    metric(
+                        ui,
+                        "Sleep score",
+                        score.value,
+                        "",
+                        SLEEP,
+                        self.settings.reduce_motion,
+                    );
+                    contributor_list(ui, &score, SLEEP);
+                });
+            } else {
+                empty(ui, "Sleep", "No sleep data for this day.");
+            }
+            return;
+        };
         visual::card(ui, |ui| {
             visual::section(ui, "Sleep quality");
             ui.horizontal_wrapped(|ui| {
@@ -429,6 +506,12 @@ impl Nora {
                     self.settings.reduce_motion,
                 );
                 labeled_value(ui, "Asleep", &health::duration(health::sleep_time(night)));
+                if let Some(efficiency) = health::night_efficiency(night) {
+                    labeled_value(ui, "Efficiency", &format!("{efficiency:.0}%"));
+                }
+                if let Some(latency) = health::number(&night["metrics"]["sol_min"]) {
+                    labeled_value(ui, "Sleep latency", &format!("{latency:.0} min"));
+                }
                 labeled_value(
                     ui,
                     "In bed",
@@ -485,64 +568,92 @@ impl Nora {
     }
 
     fn activity(&self, ui: &mut Ui, day: Option<Day<'_>>, days: &[String], summary: &Value) {
-        let Some(day) = day.filter(|day| day.activity.is_some()) else {
+        let Some(day) = day else {
             empty(ui, "Activity", "No activity data for this day.");
             return;
         };
-        let Some(activity) = day.activity else { return };
-        let score = health::activity_score(Some(activity), prior_activity(summary, days, day.date));
-        visual::card(ui, |ui| {
-            visual::section(ui, "Activity");
-            ui.horizontal_wrapped(|ui| {
+        let workouts = health::workouts(summary, day.date);
+        let score = health::activity_score(
+            summary,
+            day,
+            prior_activity(summary, days, day.date),
+            workouts.len(),
+        );
+        if day.activity.is_none()
+            && workouts.is_empty()
+            && score.value.is_none()
+            && score.contributors.is_empty()
+        {
+            empty(ui, "Activity", "No activity data for this day.");
+            return;
+        }
+        if let Some(activity) = day.activity {
+            visual::card(ui, |ui| {
+                visual::section(ui, "Activity");
+                ui.horizontal_wrapped(|ui| {
+                    metric(
+                        ui,
+                        "Score",
+                        score.value,
+                        "",
+                        ACTIVITY,
+                        self.settings.reduce_motion,
+                    );
+                    metric(
+                        ui,
+                        "Steps",
+                        health::number(&activity["steps"]),
+                        "",
+                        ACTIVITY,
+                        self.settings.reduce_motion,
+                    );
+                    metric(
+                        ui,
+                        "Active energy",
+                        health::number(&activity["active_kcal"]),
+                        "kcal",
+                        ACTIVITY,
+                        self.settings.reduce_motion,
+                    );
+                    metric(
+                        ui,
+                        "Total energy",
+                        health::number(&activity["total_kcal"]),
+                        "kcal",
+                        ACTIVITY,
+                        self.settings.reduce_motion,
+                    );
+                    metric(
+                        ui,
+                        "Distance",
+                        health::number(&activity["distance_m"]).map(|value| value / 1000.0),
+                        "km",
+                        ACTIVITY,
+                        self.settings.reduce_motion,
+                    );
+                });
+                if let Some(active) = health::number(&activity["active_kcal"]) {
+                    ui.add(
+                        egui::ProgressBar::new((active / 500.0).clamp(0.0, 1.0) as f32)
+                            .fill(ACTIVITY),
+                    );
+                    visual::hint(ui, format!("{active:.0} of 500 kcal daily goal"));
+                }
+                contributor_list(ui, &score, ACTIVITY);
+            });
+        } else if score.value.is_some() || !score.contributors.is_empty() {
+            visual::card(ui, |ui| {
                 metric(
                     ui,
-                    "Score",
+                    "Activity score",
                     score.value,
                     "",
                     ACTIVITY,
                     self.settings.reduce_motion,
                 );
-                metric(
-                    ui,
-                    "Steps",
-                    health::number(&activity["steps"]),
-                    "",
-                    ACTIVITY,
-                    self.settings.reduce_motion,
-                );
-                metric(
-                    ui,
-                    "Active energy",
-                    health::number(&activity["active_kcal"]),
-                    "kcal",
-                    ACTIVITY,
-                    self.settings.reduce_motion,
-                );
-                metric(
-                    ui,
-                    "Total energy",
-                    health::number(&activity["total_kcal"]),
-                    "kcal",
-                    ACTIVITY,
-                    self.settings.reduce_motion,
-                );
-                metric(
-                    ui,
-                    "Distance",
-                    health::number(&activity["distance_m"]).map(|value| value / 1000.0),
-                    "km",
-                    ACTIVITY,
-                    self.settings.reduce_motion,
-                );
+                contributor_list(ui, &score, ACTIVITY);
             });
-            if let Some(active) = health::number(&activity["active_kcal"]) {
-                ui.add(
-                    egui::ProgressBar::new((active / 500.0).clamp(0.0, 1.0) as f32).fill(ACTIVITY),
-                );
-                visual::hint(ui, format!("{active:.0} of 500 kcal daily goal"));
-            }
-            contributor_list(ui, &score, ACTIVITY);
-        });
+        }
         if let Some(profile) = day.profile.as_array() {
             let points = profile
                 .iter()
@@ -554,27 +665,49 @@ impl Nora {
                 visual::plot(ui, &points, 160.0, ACTIVITY, None);
             });
         }
-        if let Some(workouts) = activity["workouts"]
-            .as_array()
-            .filter(|items| !items.is_empty())
-        {
+        if !workouts.is_empty() {
             visual::card(ui, |ui| {
-                visual::section(ui, "Activities");
+                visual::section(ui, "Workouts");
                 for workout in workouts {
-                    ui.label(
-                        workout["name"]
+                    let name = workout["name"]
+                        .as_str()
+                        .or_else(|| workout["label"].as_str())
+                        .or_else(|| workout["type"].as_str())
+                        .unwrap_or("Activity");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(name).strong());
+                        if let Some((_, time)) = workout["start"]
                             .as_str()
-                            .or_else(|| workout["type"].as_str())
-                            .unwrap_or("Activity"),
-                    );
+                            .and_then(|start| start.split_once([' ', 'T']))
+                        {
+                            visual::hint(ui, time);
+                        }
+                        if let Some(minutes) = health::number(&workout["duration_min"]) {
+                            visual::hint(ui, format!("{minutes:.0} min"));
+                        }
+                        if let Some(kcal) = health::number(&workout["active_kcal"]) {
+                            visual::hint(ui, format!("{kcal:.0} kcal"));
+                        }
+                    });
                 }
             });
         }
     }
 
-    fn trends(&mut self, ui: &mut Ui, snapshot: &Snapshot, days: &[String]) {
+    fn trends(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &Snapshot,
+        all_days: &[String],
+        live: &LiveDays<'_>,
+    ) {
         visual::card(ui, |ui| {
             visual::section(ui, "Trends");
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.trend_range, 14, "2 weeks");
+                ui.selectable_value(&mut self.trend_range, 30, "Month");
+            });
+            let days = &all_days[all_days.len().saturating_sub(self.trend_range)..];
             ui.horizontal_wrapped(|ui| {
                 for trend in Trend::ALL {
                     ui.selectable_value(&mut self.trend, trend, trend.title());
@@ -582,7 +715,13 @@ impl Nora {
             });
             let samples = if self.trend == Trend::Heart {
                 days.iter()
-                    .flat_map(|day| health::hourly_values(&snapshot.hourly_hr, day))
+                    .flat_map(|day| {
+                        health::heart_values(
+                            &snapshot.hourly_hr,
+                            day,
+                            live.get(day).map(Vec::as_slice).unwrap_or_default(),
+                        )
+                    })
                     .collect::<Vec<_>>()
             } else {
                 days.iter()
@@ -591,6 +730,21 @@ impl Nora {
                         let record = health::date(&snapshot.summary, date);
                         let value = match self.trend {
                             Trend::Heart => None,
+                            Trend::Readiness => {
+                                let sleep = health::sleep_score(&snapshot.summary, record);
+                                health::readiness(&snapshot.summary, record, all_days, &sleep).value
+                            }
+                            Trend::Temperature => record.night.and_then(health::temperature_change),
+                            Trend::Stress => live.get(date).and_then(|readings| {
+                                let points = health::stress_values(readings);
+                                let (sum, count) = points
+                                    .into_iter()
+                                    .flatten()
+                                    .fold((0.0, 0), |(sum, count), (_, value)| {
+                                        (sum + value, count + 1)
+                                    });
+                                (count > 0).then(|| sum / f64::from(count))
+                            }),
                             Trend::RestingHeart => {
                                 record.night.and_then(|night| health::number(&night["rhr"]))
                             }
@@ -617,10 +771,15 @@ impl Nora {
                 .flatten()
                 .next_back()
                 .map(|(_, value)| *value);
-            metric(
+            let value = match (self.trend, last) {
+                (Trend::Temperature, Some(value)) => format!("{value:+.1}"),
+                (Trend::Sleep, Some(value)) => format!("{value:.1}"),
+                _ => health::rounded(last),
+            };
+            metric_text(
                 ui,
                 self.trend.title(),
-                last,
+                &value,
                 self.trend.unit(),
                 self.trend.color(),
                 self.settings.reduce_motion,
@@ -1232,18 +1391,29 @@ fn metric(
     color: Color32,
     reduce_motion: bool,
 ) {
+    metric_text(
+        ui,
+        name,
+        &health::rounded(value),
+        unit,
+        color,
+        reduce_motion,
+    );
+}
+
+fn metric_text(
+    ui: &mut Ui,
+    name: &str,
+    value: &str,
+    unit: &str,
+    color: Color32,
+    reduce_motion: bool,
+) {
     ui.push_id(name, |ui| {
         ui.vertical(|ui| {
             visual::hint(ui, name);
             ui.horizontal(|ui| {
-                visual::sliding_value(
-                    ui,
-                    "metric",
-                    &health::rounded(value),
-                    24.0,
-                    color,
-                    reduce_motion,
-                );
+                visual::sliding_value(ui, "metric", value, 24.0, color, reduce_motion);
                 if !unit.is_empty() {
                     visual::hint(ui, unit);
                 }
@@ -1262,12 +1432,13 @@ fn labeled_value(ui: &mut Ui, name: &str, value: &str) {
 fn contributor_list(ui: &mut Ui, score: &Score, color: Color32) {
     for item in &score.contributors {
         ui.horizontal(|ui| {
-            ui.label(item.label);
+            ui.label(&item.label);
             let width = ui.available_width() * 0.55;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                visual::hint(ui, &item.value);
                 ui.add(
                     egui::ProgressBar::new(item.quality as f32)
-                        .desired_width(width)
+                        .desired_width(width * 0.72)
                         .fill(color),
                 );
             });
@@ -1283,7 +1454,9 @@ fn vital_rows(ui: &mut Ui, night: &Value, reduce_motion: bool) {
             (
                 "SpO₂",
                 "%",
-                health::number(&night["spo2_mean"]).or_else(|| health::number(&night["spo2_pct"])),
+                health::number(&night["spo2_mean"])
+                    .or_else(|| health::number(&night["spo2_pct"]))
+                    .or_else(|| health::number(&night["spo2"])),
                 SLEEP,
             ),
             (
@@ -1294,6 +1467,9 @@ fn vital_rows(ui: &mut Ui, night: &Value, reduce_motion: bool) {
             ),
         ] {
             metric(ui, label, value, unit, color, reduce_motion);
+        }
+        if let Some(change) = health::temperature_change(night) {
+            labeled_value(ui, "Temperature change", &format!("{change:+.1} °C"));
         }
         if let Some(temperature) = health::number(&night["skin_temp"]) {
             labeled_value(ui, "Skin temperature", &format!("{temperature:.1} °C"));

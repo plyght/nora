@@ -1,6 +1,7 @@
 use chrono::{Local, TimeZone, Timelike};
+use nora_desktop::Reading;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub struct Day<'a> {
@@ -11,7 +12,8 @@ pub struct Day<'a> {
 }
 
 pub struct Contributor {
-    pub label: &'static str,
+    pub label: String,
+    pub value: String,
     pub quality: f64,
     weight: f64,
 }
@@ -23,9 +25,10 @@ pub struct Score {
 }
 
 impl Score {
-    fn add(&mut self, label: &'static str, quality: f64, weight: f64) {
+    fn add(&mut self, label: &'static str, value: impl Into<String>, quality: f64, weight: f64) {
         self.contributors.push(Contributor {
-            label,
+            label: label.into(),
+            value: value.into(),
             quality,
             weight,
         });
@@ -173,7 +176,21 @@ pub fn battery_timestamp(unix_seconds: f64) -> String {
         .unwrap_or_default()
 }
 
-pub fn days(summary: &Value, hourly: &Value) -> Vec<String> {
+pub type LiveDays<'a> = BTreeMap<String, Vec<&'a Reading>>;
+
+pub fn live_days(readings: &[Reading]) -> LiveDays<'_> {
+    let mut days = LiveDays::new();
+    for reading in readings {
+        if let Some(time) = Local.timestamp_millis_opt(reading.unix_ms).single() {
+            days.entry(time.format("%Y-%m-%d").to_string())
+                .or_default()
+                .push(reading);
+        }
+    }
+    days
+}
+
+pub fn days(summary: &Value, hourly: &Value, live: &LiveDays<'_>) -> Vec<String> {
     let mut result = BTreeSet::new();
     if let Some(map) = summary["activity_daily"].as_object() {
         result.extend(map.keys().filter(|key| !key.is_empty()).cloned());
@@ -192,7 +209,32 @@ pub fn days(summary: &Value, hourly: &Value) -> Vec<String> {
             .filter_map(|row| row["ymd"].as_str())
             .map(str::to_owned),
     );
+    result.extend(live.keys().cloned());
+    if let Some(scores) = summary["nora_scores"].as_object() {
+        result.extend(scores.keys().cloned());
+    }
+    if let Some(sessions) = summary["activity"].as_array() {
+        result.extend(sessions.iter().filter_map(workout_date).map(str::to_owned));
+    }
     result.into_iter().collect()
+}
+
+fn workout_date(workout: &Value) -> Option<&str> {
+    let timestamp = workout["start"].as_str()?;
+    let (date, _) = timestamp.split_once([' ', 'T'])?;
+    Some(date)
+}
+
+pub fn workouts<'a>(summary: &'a Value, date: &str) -> Vec<&'a Value> {
+    if let Some(items) = summary["activity_daily"][date]["workouts"].as_array() {
+        return items.iter().collect();
+    }
+    summary["activity"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|workout| workout_date(workout) == Some(date))
+        .collect()
 }
 
 pub fn date<'a>(summary: &'a Value, date: &'a str) -> Day<'a> {
@@ -268,6 +310,58 @@ pub fn hourly_values(data: &Value, day: &str) -> Vec<Option<(f64, f64)>> {
         .collect()
 }
 
+pub fn heart_values(hourly: &Value, day: &str, readings: &[&Reading]) -> Vec<Option<(f64, f64)>> {
+    if readings.is_empty() {
+        return hourly_values(hourly, day);
+    }
+    let mut samples: Vec<_> = hourly_values(hourly, day).into_iter().flatten().collect();
+    samples.extend(readings.iter().filter_map(|reading| {
+        reading
+            .bpm
+            .is_finite()
+            .then_some((reading.unix_ms as f64 / 1000.0, reading.bpm))
+    }));
+    samples.sort_by(|left, right| left.0.total_cmp(&right.0));
+    samples.dedup_by(|left, right| left.0 == right.0);
+    samples.into_iter().map(Some).collect()
+}
+
+pub fn stress_values(readings: &[&Reading]) -> Vec<Option<(f64, f64)>> {
+    readings
+        .iter()
+        .filter_map(|reading| {
+            let stress = reading
+                .stress
+                .filter(|value| (0.0..=100.0).contains(value))?;
+            Some(Some((reading.unix_ms as f64 / 1000.0, stress)))
+        })
+        .collect()
+}
+
+pub fn night_efficiency(night: &Value) -> Option<f64> {
+    number(&night["efficiency"]).or_else(|| {
+        let span = night_span(night);
+        if span <= 0.0 || night["staging_complete"].as_bool() == Some(false) {
+            return None;
+        }
+        Some((100.0 * sleep_time(night)? / span).min(100.0))
+    })
+}
+
+pub fn temperature_change(night: &Value) -> Option<f64> {
+    number(&night["temp_delta"]).or_else(|| {
+        let skin = number(&night["skin_temp"])?;
+        let samples = timed_values(&night["series_t"]["temp"]);
+        let (sum, count) = samples
+            .into_iter()
+            .flatten()
+            .fold((0.0, 0), |(sum, count), (_, value)| {
+                (sum + value, count + 1)
+            });
+        (count > 0).then(|| skin - sum / f64::from(count))
+    })
+}
+
 fn hourly_rows(data: &Value) -> &[Value] {
     data["bins"]
         .as_array()
@@ -276,7 +370,34 @@ fn hourly_rows(data: &Value) -> &[Value] {
         .unwrap_or(&[])
 }
 
-pub fn sleep_score(night: Option<&Value>) -> Score {
+fn reported_score(summary: &Value, date: &str, metric: &str) -> Option<Score> {
+    let reported = summary["nora_scores"][date][metric].as_object()?;
+    let contributors = reported
+        .get("contributors")?
+        .as_array()?
+        .iter()
+        .filter_map(|row| {
+            let quality = number(&row["fraction"])?;
+            Some(Contributor {
+                label: row["title"].as_str()?.to_owned(),
+                value: row["value"].as_str()?.to_owned(),
+                quality: quality.clamp(0.0, 1.0),
+                weight: 0.0,
+            })
+        })
+        .collect();
+    let value = reported.get("value").and_then(number);
+    Some(Score {
+        value,
+        contributors,
+    })
+}
+
+pub fn sleep_score(summary: &Value, day: Day<'_>) -> Score {
+    reported_score(summary, day.date, "sleep").unwrap_or_else(|| sleep_from_night(day.night))
+}
+
+fn sleep_from_night(night: Option<&Value>) -> Score {
     let Some(night) = night else {
         return Score::default();
     };
@@ -287,20 +408,31 @@ pub fn sleep_score(night: Option<&Value>) -> Score {
     }
     let mut score = Score::default();
     if let Some(value) = asleep {
-        score.add("Total sleep", ramp(value / 3600.0, 5.0, 8.2), 0.35);
+        score.add(
+            "Total sleep",
+            duration(Some(value)),
+            ramp(value / 3600.0, 5.0, 8.2),
+            0.35,
+        );
     }
-    for (label, key, min, target, weight) in [
-        ("Efficiency", "efficiency", 75.0, 96.0, 0.15),
-        ("Deep sleep", "deep_pct", 8.0, 21.0, 0.15),
-        ("REM sleep", "rem_pct", 12.0, 25.0, 0.15),
+    for (label, value, min, target, weight) in [
+        ("Efficiency", night_efficiency(night), 75.0, 96.0, 0.15),
+        ("Deep sleep", number(&night["deep_pct"]), 8.0, 21.0, 0.15),
+        ("REM sleep", number(&night["rem_pct"]), 12.0, 25.0, 0.15),
     ] {
-        if let Some(value) = number(&night[key]) {
-            score.add(label, ramp(value, min, target), weight);
+        if let Some(value) = value {
+            score.add(
+                label,
+                format!("{value:.0}%"),
+                ramp(value, min, target),
+                weight,
+            );
         }
     }
     if let Some(latency) = number(&night["metrics"]["sol_min"]) {
         score.add(
             "Latency",
+            format!("{latency:.0} min"),
             if latency < 5.0 {
                 0.75
             } else {
@@ -316,36 +448,74 @@ pub fn sleep_score(night: Option<&Value>) -> Score {
         let hour = f64::from(start.hour()) + f64::from(start.minute()) / 60.0;
         let hour = if hour < 12.0 { hour + 24.0 } else { hour };
         let distance = (21.5 - hour).max(hour - 24.5).max(0.0);
-        score.add("Timing", 1.0 - ramp(distance, 0.0, 2.0), 0.10);
+        score.add(
+            "Timing",
+            start.format("%H:%M").to_string(),
+            1.0 - ramp(distance, 0.0, 2.0),
+            0.10,
+        );
     }
     score.finish(supplied)
 }
 
-pub fn activity_score(activity: Option<&Value>, previous: Option<&Value>) -> Score {
-    let Some(activity) = activity else {
+pub fn activity_score(
+    summary: &Value,
+    day: Day<'_>,
+    previous: Option<&Value>,
+    workouts: usize,
+) -> Score {
+    if let Some(score) = reported_score(summary, day.date, "activity") {
+        return score;
+    }
+    let Some(activity) = day.activity else {
         return Score::default();
     };
     let mut score = Score::default();
     if let Some(kcal) = number(&activity["active_kcal"]) {
-        score.add("Daily goal", ramp(kcal / 500.0, 0.2, 1.0), 0.4);
+        score.add(
+            "Daily goal",
+            format!("{kcal:.0} / 500 kcal"),
+            ramp(kcal / 500.0, 0.2, 1.0),
+            0.4,
+        );
     }
     if let Some(steps) = number(&activity["steps"]) {
-        score.add("Steps", ramp(steps, 2_000.0, 9_000.0), 0.3);
+        score.add(
+            "Steps",
+            format!("{steps:.0}"),
+            ramp(steps, 2_000.0, 9_000.0),
+            0.3,
+        );
     }
-    if let Some(workouts) = activity["workouts"].as_array() {
+    if workouts > 0 || activity["workouts"].is_array() {
+        let training = match workouts {
+            0 => "Rest".to_owned(),
+            1 => "1 session".to_owned(),
+            count => format!("{count} sessions"),
+        };
         score.add(
             "Training",
-            if workouts.is_empty() { 0.6 } else { 1.0 },
+            training,
+            if workouts == 0 { 0.6 } else { 1.0 },
             0.15,
         );
     }
     if let Some(kcal) = previous.and_then(|value| number(&value["active_kcal"])) {
-        score.add("Recovery time", if kcal > 650.0 { 0.55 } else { 1.0 }, 0.15);
+        let recovering = kcal > 650.0;
+        score.add(
+            "Recovery time",
+            if recovering { "Needed" } else { "Balanced" },
+            if recovering { 0.55 } else { 1.0 },
+            0.15,
+        );
     }
     score.finish(None)
 }
 
 pub fn readiness(summary: &Value, day: Day<'_>, history: &[String], sleep: &Score) -> Score {
+    if let Some(score) = reported_score(summary, day.date, "readiness") {
+        return score;
+    }
     let Some(night) = day.night else {
         return Score::default();
     };
@@ -356,6 +526,7 @@ pub fn readiness(summary: &Value, day: Day<'_>, history: &[String], sleep: &Scor
     ) {
         score.add(
             "Resting heart rate",
+            format!("{current:.0} bpm"),
             1.0 - ramp(current - baseline, 0.0, 8.0),
             0.25,
         );
@@ -364,17 +535,28 @@ pub fn readiness(summary: &Value, day: Day<'_>, history: &[String], sleep: &Scor
         number(&night["hrv_ms"]),
         number(&summary["vitals"]["hrv"]["baseline"]).filter(|value| *value > 0.0),
     ) {
-        score.add("HRV balance", ramp(current / baseline, 0.7, 1.15), 0.25);
+        score.add(
+            "HRV balance",
+            format!("{current:.0} ms"),
+            ramp(current / baseline, 0.7, 1.15),
+            0.25,
+        );
     }
-    if let Some(temperature) = number(&night["temp_delta"]) {
+    if let Some(temperature) = temperature_change(night) {
         score.add(
             "Body temperature",
+            format!("{temperature:+.1} °C"),
             1.0 - ramp(temperature.abs(), 0.2, 1.0),
             0.15,
         );
     }
     if let Some(sleep_score) = sleep.value {
-        score.add("Last night's sleep", sleep_score / 100.0, 0.2);
+        score.add(
+            "Last night's sleep",
+            format!("{sleep_score:.0}"),
+            sleep_score / 100.0,
+            0.2,
+        );
     }
     let history: Vec<f64> = history
         .iter()
@@ -385,7 +567,12 @@ pub fn readiness(summary: &Value, day: Day<'_>, history: &[String], sleep: &Scor
         .collect();
     if !history.is_empty() {
         let mean = history.iter().sum::<f64>() / history.len() as f64;
-        score.add("Sleep balance", ramp(mean / 3600.0, 5.5, 7.5), 0.15);
+        score.add(
+            "Sleep balance",
+            format!("{} avg", duration(Some(mean))),
+            ramp(mean / 3600.0, 5.5, 7.5),
+            0.15,
+        );
     }
     score.finish(None)
 }
@@ -416,12 +603,57 @@ mod tests {
         for key in ["bins", "hours"] {
             let mut hourly = json!({});
             hourly[key] = rows.clone();
-            assert_eq!(days(&Value::Null, &hourly), ["2026-11-27", "2026-11-28"]);
+            assert_eq!(
+                days(&Value::Null, &hourly, &LiveDays::new()),
+                ["2026-11-27", "2026-11-28"]
+            );
             assert_eq!(
                 hourly_values(&hourly, "2026-11-27"),
                 [Some((1000.0, 62.0)), None]
             );
         }
+    }
+
+    #[test]
+    fn live_and_synced_heart_values_merge_without_counting_equal_times_twice() {
+        let history = [
+            Reading {
+                unix_ms: 1_720_000_000_000,
+                bpm: 66.0,
+                hrv: None,
+                stress: None,
+            },
+            Reading {
+                unix_ms: 1_720_000_000_500,
+                bpm: 68.0,
+                hrv: None,
+                stress: Some(22.0),
+            },
+        ];
+        let grouped = live_days(&history);
+        let (day, readings) = grouped.first_key_value().unwrap();
+        let hourly = json!({"hours": [{ "ymd": day, "unix": 1_720_000_000, "median": 64 }]});
+        assert_eq!(days(&Value::Null, &hourly, &grouped), [day.as_str()]);
+        assert_eq!(
+            heart_values(&hourly, day, readings),
+            [Some((1_720_000_000.0, 64.0)), Some((1_720_000_000.5, 68.0)),]
+        );
+        assert_eq!(stress_values(readings), [Some((1_720_000_000.5, 22.0))]);
+    }
+
+    #[test]
+    fn session_history_is_available_when_daily_totals_are_missing() {
+        let summary = json!({"activity": [
+            {"start": "2026-11-27 07:12", "duration_min": 25, "label": "Walk"},
+            {"start": "2026-11-28 16:00", "duration_min": 40, "label": "Run"}
+        ]});
+        assert_eq!(
+            days(&summary, &Value::Null, &LiveDays::new()),
+            ["2026-11-27", "2026-11-28"]
+        );
+        let workouts = workouts(&summary, "2026-11-27");
+        assert_eq!(workouts.len(), 1);
+        assert_eq!(workouts[0]["label"].as_str(), Some("Walk"));
     }
 
     #[test]
@@ -493,12 +725,36 @@ mod tests {
     }
 
     #[test]
+    fn reported_scores_keep_phone_values_and_contributors_together() {
+        let summary = json!({
+            "nights": [{"wake_ymd":"2026-11-27","sleep_score":{"score":69}}],
+            "nora_scores": {"2026-11-27": {
+                "sleep": {"value":82,"contributors":[{"title":"Timing","value":"10:30 PM","fraction":0.9}]},
+                "readiness": {"value":75,"contributors":[]},
+                "activity": {"contributors":[]}
+            }}
+        });
+        let day = date(&summary, "2026-11-27");
+        let sleep = sleep_score(&summary, day);
+        assert_eq!(sleep.value, Some(82.0));
+        assert_eq!(sleep.contributors[0].label, "Timing");
+        assert_eq!(sleep.contributors[0].value, "10:30 PM");
+        assert_eq!(sleep.contributors[0].quality, 0.9);
+        assert_eq!(readiness(&summary, day, &[], &sleep).value, Some(75.0));
+        assert_eq!(activity_score(&summary, day, None, 1).value, None);
+        assert_eq!(
+            sleep_score(&summary, date(&summary, "2026-11-28")).value,
+            None
+        );
+    }
+
+    #[test]
     fn sleep_accepts_reported_score_without_inventing_missing_sleep() {
         assert_eq!(
-            sleep_score(Some(&json!({"wake_ymd": "2026-11-27"}))).value,
+            sleep_from_night(Some(&json!({"wake_ymd": "2026-11-27"}))).value,
             None
         );
         let night = json!({"sleep_score": {"score": 78}});
-        assert_eq!(sleep_score(Some(&night)).value, Some(78.0));
+        assert_eq!(sleep_from_night(Some(&night)).value, Some(78.0));
     }
 }
