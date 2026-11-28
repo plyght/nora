@@ -117,7 +117,7 @@ struct LiveView: View {
     }
 
     private func stats(_ live: LiveFeed) -> some View {
-        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+        Grid(horizontalSpacing: Layout.tileSpacing, verticalSpacing: Layout.tileSpacing) {
             GridRow {
                 liveTile("HRV", value: live.rmssd.map { "\(Int($0.rounded()))" } ?? "–", unit: "ms",
                          note: hrvNote(live.rmssd), tint: Palette.readiness, symbol: "waveform.path",
@@ -130,16 +130,8 @@ struct LiveView: View {
 
     private func liveTile(_ title: String, value: String, unit: String?, note: String,
                           tint: Color, symbol: String, animatesValue: Bool = false) -> some View {
-        Card(padding: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint)
-                    Text(title).sectionLabel()
-                }
-                Figure(value: value, unit: unit, size: 30, animatesValue: animatesValue)
-                Text(note).font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
-            }
-        }
+        StatTile(label: title, symbol: symbol, tint: tint, value: value, unit: unit,
+                 note: note, animatesValue: animatesValue, showsTrend: false)
     }
 
     private func stressCard(_ live: LiveFeed) -> some View {

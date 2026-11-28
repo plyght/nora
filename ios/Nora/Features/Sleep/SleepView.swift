@@ -122,7 +122,7 @@ struct SleepView: View {
 
         VStack(spacing: 14) {
             SectionHeader(title: "Details")
-            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            Grid(horizontalSpacing: Layout.tileSpacing, verticalSpacing: Layout.tileSpacing) {
                 GridRow {
                     MetricTile(metric: .sleep, label: "Latency", value: Format.number(night.latency.map { ($0 / 60).rounded(.down) }), unit: "min",
                                footnote: "Time to fall asleep")

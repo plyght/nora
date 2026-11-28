@@ -222,7 +222,7 @@ struct VitalsGrid: View {
     let snapshot: HealthSnapshot
 
     var body: some View {
-        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+        Grid(horizontalSpacing: Layout.tileSpacing, verticalSpacing: Layout.tileSpacing) {
             GridRow {
                 MetricTile(metric: .heart, label: "Resting HR", value: Format.number(day.restingHR), unit: "bpm",
                            series: snapshot.trend(\.restingHR), footnote: footnote(day.restingHR, snapshot.baselines.restingHR, "bpm"))

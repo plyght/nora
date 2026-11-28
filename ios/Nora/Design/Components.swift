@@ -1,18 +1,62 @@
 import SwiftUI
 
+// MARK: - Layout tokens
+
+/// Spacing and shape tokens shared by every screen, on a 4/8 pt grid.
+enum Layout {
+    /// Screen edge to cards and charts.
+    static let gutter: CGFloat = 16
+    /// Screen edge to headings and running text (gutter + section header inset).
+    static let textInset: CGFloat = 20
+    /// Inside every card and tile.
+    static let cardPadding: CGFloat = 16
+    static let cardRadius: CGFloat = 24
+    /// Between tiles in a grid.
+    static let tileSpacing: CGFloat = 12
+    /// A section header to the card under it.
+    static let headerGap: CGFloat = 12
+    /// Between rows stacked inside one card (contributors, signals).
+    static let rowSpacing: CGFloat = 16
+}
+
+/// Chart styling tokens, so every chart draws with the same hand.
+enum ChartStyle {
+    static let lineWidth: CGFloat = 1.8
+    static var line: StrokeStyle { StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round) }
+    static let axisLabel = Palette.textSecondary
+    static let gridLine = Palette.hairline
+
+    /// A y-domain that pads `values` to whole steps, so axis ticks land on round
+    /// numbers and never stray outside what the metric can be (`bounds`).
+    static func niceDomain(_ values: [Double], step: Double, bounds: ClosedRange<Double>? = nil) -> ClosedRange<Double> {
+        let lo0 = values.min() ?? 0, hi0 = values.max() ?? step
+        var lo = (lo0 / step).rounded(.down) * step
+        var hi = (hi0 / step).rounded(.up) * step
+        if hi - lo < step { hi = lo + step }
+        if hi0 >= hi { hi += step }
+        if lo0 <= lo, lo0 > 0 { lo -= step }
+        if let bounds {
+            lo = max(lo, bounds.lowerBound)
+            hi = min(hi, bounds.upperBound)
+            if hi <= lo { hi = min(lo + step, bounds.upperBound); lo = min(lo, hi - step) }
+        }
+        return lo...hi
+    }
+}
+
 // MARK: - Card
 
 /// The content surface. Solid, not glass: glass is reserved for chrome that floats
 /// over content (tab bar, toolbars, sheets). A hairline top edge catches light.
 struct Card<Content: View>: View {
-    var padding: CGFloat = 18
+    var padding: CGFloat = Layout.cardPadding
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surface, in: .rect(cornerRadius: 24, style: .continuous))
+            .background(Palette.surface, in: .rect(cornerRadius: Layout.cardRadius, style: .continuous))
     }
 }
 
@@ -114,6 +158,60 @@ struct DeltaLabel: View {
 
 // MARK: - Metric tile
 
+/// The one tile layout used in every 2-up grid: label, figure, a trend slot and a
+/// one-line note. Every slot is always laid out (empty when there is nothing to
+/// show) and the tile fills its grid cell, so all tiles in a grid share one width
+/// and one height whatever they hold.
+struct StatTile: View {
+    let label: String
+    let symbol: String
+    let tint: Color
+    let value: String
+    var unit: String?
+    var series: [Double] = []
+    var note: String?
+    var animatesValue = false
+    /// Off for tiles that never have a trend (the whole grid should agree).
+    var showsTrend = true
+
+    static let sparkHeight: CGFloat = 28
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(label).sectionLabel()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                Figure(value: value, unit: unit, size: 28, animatesValue: animatesValue)
+                if showsTrend {
+                    Group {
+                        if series.count > 1 {
+                            Sparkline(values: series, color: tint)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .frame(height: Self.sparkHeight)
+                    .accessibilityHidden(true)
+                }
+                Text(note ?? " ")
+                    .font(NoraFont.caption)
+                    .foregroundStyle(Palette.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .accessibilityHidden(note == nil)
+            }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxHeight: .infinity)
+    }
+}
+
 /// A compact metric: label, figure, tiny trend. Used in 2-up grids.
 struct MetricTile: View {
     let metric: Metric
@@ -124,24 +222,8 @@ struct MetricTile: View {
     var footnote: String?
 
     var body: some View {
-        Card(padding: 16) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: metric.symbol)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(metric.tint)
-                    Text(label).sectionLabel()
-                }
-                Figure(value: value, unit: unit, size: 28)
-                if series.count > 1 {
-                    Sparkline(values: series, color: metric.tint)
-                        .frame(height: 28)
-                }
-                if let footnote {
-                    Text(footnote).font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
-                }
-            }
-        }
+        StatTile(label: label, symbol: metric.symbol, tint: metric.tint, value: value, unit: unit,
+                 series: series, note: footnote)
     }
 }
 
