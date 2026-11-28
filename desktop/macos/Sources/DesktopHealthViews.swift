@@ -128,8 +128,21 @@ struct MetricTile: View {
     var unit: String?
     var series: [Double] = []
     var footnote: String?
+    /// Opens this vital's detail sheet on click (where the window hosts it).
+    var vital: Vital? = nil
+    @Environment(\.openVital) private var openVital
 
     var body: some View {
+        if let vital, let openVital {
+            Button { openVital(vital) } label: { tile.contentShape(.rect(cornerRadius: 16)) }
+                .buttonStyle(.plain)
+                .help("Show \(vital.title.lowercased())")
+        } else {
+            tile
+        }
+    }
+
+    private var tile: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: symbol)

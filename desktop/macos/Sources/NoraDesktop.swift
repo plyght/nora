@@ -119,6 +119,7 @@ private struct DesktopWindow: View {
     @Bindable var model: DesktopModel
     @State private var page: Page? = .today
     @State private var trendRange = 14
+    @State private var shownVital: Vital?
 
     var body: some View {
         let current = page ?? .today
@@ -151,6 +152,12 @@ private struct DesktopWindow: View {
             }
             .background(Palette.canvas)
             .tint(Palette.accent)
+            .environment(\.openVital) { shownVital = $0 }
+            .sheet(item: $shownVital) { vital in
+                if let snapshot = model.snapshot {
+                    DesktopVitalSheet(vital: vital, snapshot: snapshot, day: model.record)
+                }
+            }
             .navigationTitle(current.rawValue)
             .navigationSubtitle(subtitle(current))
             .toolbar { toolbar(current) }

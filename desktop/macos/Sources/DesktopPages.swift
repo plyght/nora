@@ -47,16 +47,19 @@ struct TodayPage: View {
             LazyVGrid(columns: tileColumns, spacing: 12) {
                 MetricTile(symbol: "heart", tint: Palette.heart, label: "Resting heart rate",
                            value: Format.number(day.restingHR), unit: "bpm", series: snapshot.trend(\.restingHR),
-                           footnote: baselineNote(day.restingHR, snapshot.baselines.restingHR, unit: "bpm"))
+                           footnote: baselineNote(day.restingHR, snapshot.baselines.restingHR, unit: "bpm"),
+                           vital: .restingHR)
                 MetricTile(symbol: "leaf", tint: Palette.readiness, label: "HRV",
                            value: Format.number(day.hrv), unit: "ms", series: snapshot.trend(\.hrv),
-                           footnote: baselineNote(day.hrv, snapshot.baselines.hrv, unit: "ms"))
+                           footnote: baselineNote(day.hrv, snapshot.baselines.hrv, unit: "ms"),
+                           vital: .hrv)
                 MetricTile(symbol: "thermometer.medium", tint: Palette.temperature, label: "Temperature",
                            value: Format.temperatureDelta(day.temperatureDelta), unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta),
-                           footnote: day.temperatureDelta == nil ? "Needs a few nights of data" : "Against your baseline")
+                           footnote: day.temperatureDelta == nil ? "Needs a few nights of data" : "Against your baseline",
+                           vital: .temperature)
                 MetricTile(symbol: "drop", tint: Palette.oxygen, label: "Blood oxygen",
                            value: Format.number(day.spo2), unit: "%", series: snapshot.trend(\.spo2),
-                           footnote: "Overnight average")
+                           footnote: "Overnight average", vital: .spo2)
             }
         }
         .staggered(3)
@@ -147,11 +150,12 @@ struct SleepPage: View {
                 MetricTile(symbol: "moon", tint: Palette.sleep, label: "Time to fall asleep",
                            value: Format.number(night.latency.map { $0 / 60 }), unit: "min")
                 MetricTile(symbol: "wind", tint: Palette.oxygen, label: "Breathing",
-                           value: Format.number(night.respiratoryRate, digits: 1), unit: "br/min")
+                           value: Format.number(night.respiratoryRate, digits: 1), unit: "br/min", vital: .respiratoryRate)
                 MetricTile(symbol: "drop", tint: Palette.oxygen, label: "Blood oxygen",
-                           value: Format.number(night.spo2), unit: "%")
+                           value: Format.number(night.spo2), unit: "%", vital: .spo2)
                 MetricTile(symbol: "thermometer.medium", tint: Palette.temperature, label: "Temperature",
-                           value: Format.temperatureDelta(night.temperatureDelta), unit: Preferences.temperature.symbol)
+                           value: Format.temperatureDelta(night.temperatureDelta), unit: Preferences.temperature.symbol,
+                           vital: .temperature)
             }
         }
         .staggered(3)

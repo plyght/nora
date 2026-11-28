@@ -16,7 +16,7 @@ cargo build --locked --release --lib --bin uniffi-bindgen --bin nora-mcp --manif
 ln -sfn ../rust/release/libnora_core.a "$staging/FFI/libnora_core.a"
 mv "$staging/FFI/nora_core.swift" "$staging/Sources/nora_core.swift"
 printf 'module nora_coreFFI { header "nora_coreFFI.h" export * }\n' > "$staging/FFI/module.modulemap"
-for name in HealthModels SummaryAdapter Scoring Preferences Sentences; do
+for name in HealthModels SummaryAdapter Scoring Preferences Sentences Vitals; do
     cp "$root/ios/Nora/Model/$name.swift" "$staging/Sources/$name.swift"
 done
 # The iPhone app's design language, shared verbatim so both apps draw rings, type,
