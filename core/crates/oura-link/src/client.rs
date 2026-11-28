@@ -916,10 +916,7 @@ fn bpm_from_ibi(ibi_ms: u16) -> Option<u16> {
 /// [6..8]=timeSince [8..10]=IBI`. The IBI word packs a 12-bit interval (ms) and a
 /// 4-bit validity nibble (1 = VALID), per the app's `IBI` decoder.
 pub fn parse_live_hr_frame(frame: &[u8]) -> Option<HeartRateSample> {
-    if frame.len() < 10 || frame[0] != 0x2f || frame[2] != 0x28 {
-        return None;
-    }
-    if frame[3] != feature::DAYTIME_HR {
+    if !is_daytime_hr_notification(frame) {
         return None;
     }
     let lo = frame[8];
@@ -932,8 +929,18 @@ pub fn parse_live_hr_frame(frame: &[u8]) -> Option<HeartRateSample> {
     bpm_from_ibi(ibi_ms).map(|bpm| HeartRateSample { bpm, ibi_ms })
 }
 
+fn is_daytime_hr_notification(frame: &[u8]) -> bool {
+    frame.len() >= 10 && frame[0] == 0x2f && frame[2..4] == [0x28, feature::DAYTIME_HR]
+}
+
+pub fn live_hr_notifications(frame: &[u8]) -> impl Iterator<Item = Option<HeartRateSample>> + '_ {
+    complete_packets(frame)
+        .filter(|packet| is_daytime_hr_notification(packet))
+        .map(parse_live_hr_frame)
+}
+
 pub fn parse_live_hr_frames(frame: &[u8]) -> impl Iterator<Item = HeartRateSample> + '_ {
-    complete_packets(frame).filter_map(parse_live_hr_frame)
+    live_hr_notifications(frame).flatten()
 }
 
 #[cfg(test)]
@@ -1110,6 +1117,20 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!((s[0].x, s[0].y, s[0].z), (1, 2, 3));
         assert_eq!((s[1].x, s[1].y, s[1].z), (4, 5, 6));
+    }
+
+    #[test]
+    fn counts_invalid_live_notifications_as_stream_activity() {
+        let frame = [
+            0x11, 0x01, 0x00,
+            0x2f, 0x08, 0x28, 0x02, 0x00, 0x02, 0x00, 0x00, 0x59, 0x03,
+            0x2f, 0x08, 0x28, 0x02, 0x00, 0x02, 0x00, 0x00, 0x59, 0x13,
+        ];
+        let samples: Vec<_> = live_hr_notifications(&frame).collect();
+        assert_eq!(samples.len(), 2);
+        assert!(samples[0].is_none());
+        assert_eq!(samples[1].as_ref().unwrap().ibi_ms, 857);
+        assert_eq!(parse_live_hr_frames(&frame).count(), 1);
     }
 
     #[test]

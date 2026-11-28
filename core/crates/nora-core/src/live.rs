@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oura_link::client::{parse_acm_frame, parse_live_hr_frames};
+use oura_link::client::{live_hr_notifications, parse_acm_frame};
 use oura_link::transport::Transport;
 use oura_link::OuraClient;
 use oura_protocol::protocol::{self, feature, feature_mode, subscription_mode};
@@ -297,18 +297,21 @@ const REASSERT_EVERY: Duration = Duration::from_secs(90);
 /// No beat for this long → tell the UI the signal is gone (ring off / loose fit).
 const NO_SIGNAL_AFTER: Duration = Duration::from_secs(8);
 const FIRST_SIGNAL_AFTER: Duration = Duration::from_secs(25);
+const LIVE_NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(12);
 const WATCHDOG_FRAME_LIMIT: usize = 32;
 
 fn process_live_frame(
     frame: &[u8],
     metrics: &mut LiveMetrics,
     signal: &mut bool,
+    last_hr_notification: &mut tokio::time::Instant,
     with_motion: bool,
     listener: &dyn LiveListener,
 ) -> bool {
     let mut accepted = false;
-    for sample in parse_live_hr_frames(frame) {
-        if let Some(beat) = metrics.push(now_ms(), sample.ibi_ms) {
+    for sample in live_hr_notifications(frame) {
+        *last_hr_notification = tokio::time::Instant::now();
+        if let Some(beat) = sample.and_then(|sample| metrics.push(now_ms(), sample.ibi_ms)) {
             accepted = true;
             if !*signal {
                 *signal = true;
@@ -347,6 +350,48 @@ fn accept_queued_live_beat(
         }
     }
     false
+}
+
+fn live_recovery_due(
+    now: tokio::time::Instant,
+    last_hr_notification: tokio::time::Instant,
+    next_recovery: tokio::time::Instant,
+) -> bool {
+    now >= next_recovery && now.duration_since(last_hr_notification) >= LIVE_NOTIFICATION_TIMEOUT
+}
+
+async fn restore_live_feature<T: Transport>(client: &OuraClient<T>) -> oura_link::Result<bool> {
+    let status = client.feature_status(feature::DAYTIME_HR).await?;
+    if status.mode > feature_mode::CONNECTED_LIVE
+        || status.subscription
+            & !(subscription_mode::STATE | subscription_mode::LATEST | subscription_mode::FEATURE_DATA)
+            != 0
+    {
+        return Err(oura_link::Error::Protocol(
+            "unexpected heart rate feature status".into(),
+        ));
+    }
+    let repair_mode = status.mode != feature_mode::CONNECTED_LIVE;
+    let subscription = if repair_mode {
+        client
+            .set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE)
+            .await?;
+        client.feature_status(feature::DAYTIME_HR).await?.subscription
+    } else {
+        status.subscription
+    };
+    let repair_subscription = subscription != subscription_mode::LATEST;
+    if repair_subscription {
+        let result = client
+            .set_feature_subscription(feature::DAYTIME_HR, subscription_mode::LATEST)
+            .await?;
+        if result != 0 {
+            return Err(oura_link::Error::Protocol(format!(
+                "ring rejected live heart rate subscription ({result:#04x})"
+            )));
+        }
+    }
+    Ok(repair_mode || repair_subscription)
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -394,8 +439,6 @@ impl RingSession {
         let transport = client.transport();
         let mut rx = transport.subscribe();
         while rx.try_recv().is_ok() {}
-        let live_on =
-            protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE);
         let mut restore_subscription = None;
         let mut restore_mode = false;
         let setup = tokio::select! {
@@ -454,44 +497,42 @@ impl RingSession {
         drop(commands);
         listener.on_state("ready".into());
         let mut metrics = LiveMetrics::new(baseline);
-        let mut reassert = tokio::time::interval(REASSERT_EVERY);
-        reassert.tick().await; // first tick is immediate; we just sent it
         let mut last_beat = tokio::time::Instant::now();
+        let mut last_hr_notification = last_beat;
+        let mut next_recovery = last_beat;
+        let mut recovery = None;
         let mut signal = false;
         let mut waiting_for_first_beat = true;
-        let mut keepalive_pending = false;
-        let mut recovery_requested = false;
         let mut watchdog = tokio::time::interval(Duration::from_secs(2));
+        watchdog.tick().await; // first tick is immediate; we just sent it
 
         loop {
             tokio::select! {
                 biased;
                 _ = stop.changed() => break,
-                _ = reassert.tick() => {
-                    keepalive_pending = true;
+                result = async {
+                    match recovery.as_mut() {
+                        Some(check) => check.await,
+                        None => std::future::pending().await,
+                    }
+                }, if recovery.is_some() => {
+                    recovery = None;
+                    match result {
+                        Ok(Ok(true)) => listener.on_state("keeping_sensor_warm".into()),
+                        Ok(Ok(false)) => listener.on_state("live_sensor_configured".into()),
+                        _ => listener.on_state("live_sensor_check_failed".into()),
+                    }
                 }
                 _ = watchdog.tick() => {
                     let timeout = if waiting_for_first_beat { FIRST_SIGNAL_AFTER } else { NO_SIGNAL_AFTER };
-                    if (signal || waiting_for_first_beat)
-                        && last_beat.elapsed() >= timeout
-                        && accept_queued_live_beat(&mut rx, |frame| {
-                            process_live_frame(frame, &mut metrics, &mut signal, with_motion, &*listener)
+                    let signal_expired = (signal || waiting_for_first_beat) && last_beat.elapsed() >= timeout;
+                    let recovery_due = live_recovery_due(tokio::time::Instant::now(), last_hr_notification, next_recovery);
+                    if (signal_expired || recovery_due) && accept_queued_live_beat(&mut rx, |frame| {
+                            process_live_frame(frame, &mut metrics, &mut signal, &mut last_hr_notification, with_motion, &*listener)
                         })
                     {
                         last_beat = tokio::time::Instant::now();
-                        recovery_requested = false;
                         waiting_for_first_beat = false;
-                    }
-                    if signal && !recovery_requested && last_beat.elapsed() >= Duration::from_secs(6) {
-                        recovery_requested = true;
-                        keepalive_pending = true;
-                    }
-                    if keepalive_pending {
-                        if let Ok(_commands) = self.commands.try_lock() {
-                            let _ = transport.write(&live_on).await;
-                            listener.on_state("keeping_sensor_warm".into());
-                            keepalive_pending = false;
-                        }
                     }
                     if (signal || waiting_for_first_beat) && last_beat.elapsed() >= timeout {
                         signal = false;
@@ -499,12 +540,22 @@ impl RingSession {
                         metrics.reset_signal();
                         listener.on_state("no_signal".into());
                     }
+                    let now = tokio::time::Instant::now();
+                    if recovery.is_some() || !live_recovery_due(now, last_hr_notification, next_recovery) {
+                        continue;
+                    }
+                    let Ok(commands) = self.commands.try_lock() else { continue };
+                    next_recovery = now + REASSERT_EVERY;
+                    let client = &client;
+                    recovery = Some(Box::pin(async move {
+                        let _commands = commands;
+                        tokio::time::timeout(Duration::from_secs(3), restore_live_feature(client)).await
+                    }));
                 }
                 frame = rx.recv() => match frame {
                     Ok(frame) => {
-                        if process_live_frame(&frame, &mut metrics, &mut signal, with_motion, &*listener) {
+                        if process_live_frame(&frame, &mut metrics, &mut signal, &mut last_hr_notification, with_motion, &*listener) {
                             last_beat = tokio::time::Instant::now();
-                            recovery_requested = false;
                             waiting_for_first_beat = false;
                         }
                     }
@@ -514,6 +565,7 @@ impl RingSession {
             }
         }
 
+        drop(recovery);
         // Teardown — always, even when cancelled.
         let _commands = self.commands.lock().await;
         if let Some(subscription) = restore_subscription {
@@ -615,6 +667,16 @@ mod tests {
         for at in [23_100.0, 23_800.0, 24_500.0] {
             assert!(metrics.push(at, 650).is_none());
         }
+    }
+
+    #[test]
+    fn live_recovery_requires_notification_silence_and_observes_the_retry_limit() {
+        let last = tokio::time::Instant::now();
+        let elapsed = last + LIVE_NOTIFICATION_TIMEOUT;
+        assert!(!live_recovery_due(elapsed - Duration::from_millis(1), last, last));
+        assert!(live_recovery_due(elapsed, last, last));
+        assert!(!live_recovery_due(elapsed, elapsed, last));
+        assert!(!live_recovery_due(elapsed, last, elapsed + REASSERT_EVERY));
     }
 
     #[test]

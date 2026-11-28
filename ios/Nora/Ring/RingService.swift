@@ -192,7 +192,8 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
         }
         #endif
         switch state {
-        case "auth", "starting", "ready", "streaming", "no_signal", "keeping_sensor_warm", "stopped":
+        case "auth", "starting", "ready", "streaming", "no_signal", "keeping_sensor_warm",
+             "live_sensor_configured", "live_sensor_check_failed", "stopped":
             RingTrace.record("Live stream state=\(state)")
         default:
             break
