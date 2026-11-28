@@ -16,6 +16,7 @@ final class AppModel {
     var modelRevision = 0
 
     let ring = RingService()
+    let accessories = AccessoryManager()
     let connection = RingConnection()
     let live = LiveFeed()
 
@@ -146,6 +147,7 @@ final class AppModel {
     /// Foreground: show cached data instantly, then connect, sync and go live.
     func appBecameActive() {
         guard mode == .ring, Keychain.loadKey() != nil else { return }
+        accessories.activate()
         connection.start(
             feed: live,
             baseline: { [weak self] in self?.snapshot?.baselines ?? .population },

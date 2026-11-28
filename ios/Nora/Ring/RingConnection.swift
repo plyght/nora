@@ -100,12 +100,15 @@ final class RingConnection {
     private func run(key: String, feed: LiveFeed, baseline: @escaping () -> Baselines,
                      onSynced: @escaping () async -> Void) async {
         var backoff = 2.0
+        var wasConnected = false
         while !Task.isCancelled {
             phase = .connecting
             let link = RingLink(preferredID: RingService.peripheralID, restorable: true)
             let slot = SessionSlot()
             do {
-                let connected = try await link.connect(timeout: 20)
+                // Known ring: wait for it indefinitely (pending connect survives suspension).
+                let connected = try await link.connect(timeout: RingService.peripheralID == nil ? 20 : nil)
+                wasConnected = true
                 RingService.peripheralID = connected.id
                 let pump = Task.detached { for await f in link.frames { slot.push(f) } }
                 defer {
@@ -178,8 +181,15 @@ final class RingConnection {
                 lastError = error.localizedDescription
                 phase = .retrying(error.localizedDescription)
                 finishWaiters()
-                try? await Task.sleep(for: .seconds(backoff))
-                backoff = min(backoff * 2, 60)
+                // A link that was up just dropped: retry immediately (iOS may already
+                // be auto-reconnecting). Only back off when connecting itself fails.
+                if wasConnected {
+                    wasConnected = false
+                    try? await Task.sleep(for: .milliseconds(300))
+                } else {
+                    try? await Task.sleep(for: .seconds(backoff))
+                    backoff = min(backoff * 2, 60)
+                }
             }
         }
         phase = .off

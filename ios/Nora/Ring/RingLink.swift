@@ -80,7 +80,10 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     // MARK: Connect
 
-    func connect(timeout: TimeInterval = 30) async throws -> Connected {
+    /// `timeout: nil` leaves the connect pending indefinitely. iOS keeps a pending
+    /// connect alive while Nora is suspended and relaunches it when the ring comes
+    /// back in range (TN3115) — so for a known ring we never give up.
+    func connect(timeout: TimeInterval? = 30) async throws -> Connected {
         try await withThrowingTaskGroup(of: Connected.self) { group in
             group.addTask {
                 try await withCheckedThrowingContinuation { cont in
@@ -92,9 +95,11 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
                     }
                 }
             }
-            group.addTask {
-                try await Task.sleep(for: .seconds(timeout))
-                throw RingLinkError.timedOut(self.peripheral == nil ? "looking for your ring" : "connecting")
+            if let timeout {
+                group.addTask {
+                    try await Task.sleep(for: .seconds(timeout))
+                    throw RingLinkError.timedOut(self.peripheral == nil ? "looking for your ring" : "connecting")
+                }
             }
             defer { group.cancelAll() }
             do {

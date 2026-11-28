@@ -145,10 +145,15 @@ struct OnboardingView: View {
         error = nil
         defer { working = false }
         do {
+            // Register through AccessorySetupKit first: it's what lets iOS bring the
+            // ring link back even after Nora is swiped away.
+            _ = try await model.accessories.register(knownPeripheral: RingService.peripheralID)
             _ = try await model.ring.pair(existingKey: key)
             success.toggle()
             model.completeOnboarding(mode: .ring)
             Task { await model.refresh() }
+        } catch is CancellationError {
+            // Picker dismissed — nothing to report.
         } catch {
             self.error = error.localizedDescription
         }

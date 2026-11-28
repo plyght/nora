@@ -171,6 +171,27 @@ struct RingView: View {
             SectionHeader(title: "When Nora is closed")
             Card(padding: 16) {
                 VStack(alignment: .leading, spacing: 10) {
+                    if !model.accessories.isRegistered {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "bolt.horizontal.circle").foregroundStyle(.tint)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Stay connected even when swiped away")
+                                    .font(NoraFont.callout.weight(.semibold))
+                                Text("Register your ring with iOS once so it can bring Nora back whenever the ring is nearby.")
+                                    .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                                Button("Register ring") {
+                                    Task {
+                                        _ = try? await model.accessories.register(knownPeripheral: RingService.peripheralID)
+                                        model.connection.stop()
+                                        model.appBecameActive()
+                                    }
+                                }
+                                .buttonStyle(.glassProminent)
+                                .padding(.top, 4)
+                            }
+                        }
+                        Divider().overlay(Palette.hairline)
+                    }
                     Picker("Background", selection: $connection.backgroundMode) {
                         ForEach(RingConnection.BackgroundMode.allCases) { Text($0.title).tag($0) }
                     }
