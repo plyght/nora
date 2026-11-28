@@ -113,6 +113,7 @@ struct ScreenHeader: View {
     let title: String
     var date: Date? = .now
     @Binding var showRing: Bool
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -128,13 +129,9 @@ struct ScreenHeader: View {
             }
             Spacer()
             Button { showRing = true } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Palette.textPrimary)
-                    .frame(width: 22, height: 22)
+                RingAvatar(finish: model.finish, model: model.shape, size: 40)
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
+            .buttonStyle(.pressable)
             .accessibilityLabel("Ring and settings")
         }
         .padding(.horizontal, 20)

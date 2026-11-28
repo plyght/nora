@@ -32,12 +32,9 @@ struct ScoreRings: View {
                     Circle()
                         .inset(by: inset + band / 2)
                         .stroke(ring.metric.tint.opacity(0.14), lineWidth: band)
-                    Circle()
-                        .inset(by: inset + band / 2)
-                        .trim(from: 0, to: max(0.001, progress * shown))
-                        .stroke(ring.metric.tint,
-                                style: StrokeStyle(lineWidth: band, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
+                    ArcBand(start: 0, end: max(0.004, progress * shown), thickness: band)
+                        .fill(ring.metric.tint)
+                        .padding(inset)
                 }
                 .contentShape(Circle().inset(by: inset))
                 .onTapGesture { onSelect(ring.metric) }
@@ -102,12 +99,14 @@ struct SegmentedGauge<Center: View>: View {
                 let from = ws.prefix(i).reduce(0, +) * usable + Double(i) * gapFraction
                 let length = ws[i] * usable
                 // Track for this segment.
-                segment(from: from, to: from + length)
-                    .stroke(tint.opacity(0.14), style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+                ArcBand(start: Self.sweep * from, end: Self.sweep * (from + length),
+                        thickness: lineWidth, origin: Self.start)
+                    .fill(tint.opacity(0.14))
                 // Fill: how well this contributor did, in this segment's own shade.
-                segment(from: from, to: from + length * seg.fraction.clamped(to: 0.02...1) * shown)
-                    .stroke(Self.shade(tint, i, of: segments.count),
-                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+                ArcBand(start: Self.sweep * from,
+                        end: Self.sweep * (from + length * seg.fraction.clamped(to: 0.02...1) * shown),
+                        thickness: lineWidth, origin: Self.start)
+                    .fill(Self.shade(tint, i, of: segments.count))
                     .opacity(selected == nil || selected == i ? 1 : 0.3)
             }
             if let selected, segments.indices.contains(selected) {
@@ -131,7 +130,6 @@ struct SegmentedGauge<Center: View>: View {
                 center.transition(.opacity)
             }
         }
-        .padding(lineWidth / 2)
         .contentShape(Circle())
         .gesture(
             DragGesture(minimumDistance: 0)

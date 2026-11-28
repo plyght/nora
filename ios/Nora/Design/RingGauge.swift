@@ -28,18 +28,17 @@ struct RingGauge<Center: View>: View {
     var body: some View {
         ZStack {
             // Track.
-            arc(to: 1)
-                .stroke(tint.opacity(0.16), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            ArcBand(start: 0, end: Self.sweep, thickness: lineWidth, origin: Self.start)
+                .fill(tint.opacity(0.16))
             // Value.
-            arc(to: max(shown, 0.001))
-                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            ArcBand(start: 0, end: Self.sweep * max(shown, 0.004), thickness: lineWidth, origin: Self.start)
+                .fill(tint)
             if !compact {
                 ticks
                 knob
             }
             center
         }
-        .padding(lineWidth / 2)
         .scaleEffect(pulse ? 1.02 : 1)
         .onAppear {
             withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = progress }
@@ -65,7 +64,7 @@ struct RingGauge<Center: View>: View {
     private var ticks: some View {
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            let r = min(size.width, size.height) / 2 - lineWidth * 0.95
+            let r = min(size.width, size.height) / 2 - lineWidth * 1.45
             for i in 0...10 {
                 let a = Self.start.radians + Self.sweep * 2 * .pi * Double(i) / 10
                 let len: CGFloat = i % 5 == 0 ? 6 : 3
@@ -81,7 +80,7 @@ struct RingGauge<Center: View>: View {
     /// A solid knob where the value lands.
     private var knob: some View {
         GeometryReader { geo in
-            let r = min(geo.size.width, geo.size.height) / 2
+            let r = min(geo.size.width, geo.size.height) / 2 - lineWidth / 2
             let a = Self.start.radians + Self.sweep * 2 * .pi * shown.clamped(to: 0...1)
             Circle()
                 .fill(Palette.canvas)

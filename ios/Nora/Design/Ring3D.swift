@@ -90,14 +90,14 @@ struct Ring3DView: UIViewRepresentable {
             coordinator.revision = modelRevision
             coordinator.size = usSize
             pivot.childNodes.forEach { $0.removeFromParentNode() }
-            pivot.addChildNode(Ring3DScene.ringNode(shape: shape, usSize: usSize))
+            pivot.addChildNode(Ring3DScene.ringNode(shape: shape, usSize: usSize, finish: finish))
             coordinator.shape = shape
             coordinator.finish = nil
         }
         if coordinator.finish != finish, let ring = pivot.childNodes.first {
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.45
-            Ring3DScene.apply(finish, to: ring)
+            Ring3DScene.apply(finish, to: ring, model: shape)
             SCNTransaction.commit()
             coordinator.finish = finish
         }
@@ -165,14 +165,14 @@ enum Ring3DScene {
     static func make() -> SCNScene {
         let scene = SCNScene()
         scene.lightingEnvironment.contents = studioEnvironment()
-        scene.lightingEnvironment.intensity = 1.6
+        scene.lightingEnvironment.intensity = 1.2
 
         let camera = SCNNode()
         camera.name = "camera"
         camera.camera = SCNCamera()
         camera.camera?.fieldOfView = 30
         camera.camera?.wantsHDR = true
-        camera.camera?.bloomIntensity = 0.25
+        camera.camera?.bloomIntensity = 0
         camera.camera?.bloomThreshold = 0.9
         camera.position = SCNVector3(0, 0.9, 4.6)
         camera.look(at: SCNVector3(0, 0, 0))
@@ -181,7 +181,7 @@ enum Ring3DScene {
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
-        key.light?.intensity = 650
+        key.light?.intensity = 300
         key.eulerAngles = SCNVector3(-0.9, 0.6, 0)
         scene.rootNode.addChildNode(key)
 
@@ -235,100 +235,170 @@ enum Ring3DScene {
         return wrapper
     }
 
-    /// The band in true proportions: outer profile minus the finger hole, extruded
-    /// to the model's width with rounded edges. Normalised so the outer diameter is
-    /// 2 scene units whatever the size, keeping camera and lighting fixed.
-    static func ringNode(shape model: RingModel, usSize: Int = 9) -> SCNNode {
+    /// The band, built by sweeping a measured cross-section around the ring's axis:
+    /// a nearly flat crown that rolls off at the shoulders, short side faces, and a
+    /// curved comfort-fit inside. Two materials: the finish outside, polished metal
+    /// inside. Normalised so the outer diameter is 2 scene units at any size.
+    static func ringNode(shape model: RingModel, usSize: Int = 9, finish: RingFinish = .silver) -> SCNNode {
         if let url = customModelURL, let custom = customNode(url: url) { return custom }
         let innerR = RingModel.innerDiameterMM(usSize: usSize) / 2
-        let outerR = innerR + model.thicknessMM
-        let unit = 1.0 / outerR                          // mm → scene units
-        let outer = CGFloat(outerR * unit), inner = CGFloat(innerR * unit)
+        let t = model.thicknessMM, w = model.widthMM
+        let outerR = innerR + t
+        let unit = 1.0 / outerR
 
-        let path = UIBezierPath()
-        if model.hasFlatTop {
-            // Flat face shaving ~35% of the wall at the top.
-            let cut = CGFloat((outerR - model.thicknessMM * 0.35) * unit)
-            let a = asin(cut / outer)
-            let p = UIBezierPath(arcCenter: .zero, radius: outer, startAngle: a, endAngle: .pi - a, clockwise: false)
-            p.close()
-            path.append(p)
-        } else {
-            path.append(UIBezierPath(arcCenter: .zero, radius: outer, startAngle: 0, endAngle: .pi * 2, clockwise: true))
+        let profile = model.profile
+        let geometry = sweep(profile: profile.sections(width: w, thickness: t, outerR: outerR), unit: unit)
+        let band = SCNNode(geometry: geometry)
+
+        // Sensor domes on the inside (Ring 5), dark glass.
+        let glass = SCNMaterial()
+        glass.lightingModel = .physicallyBased
+        glass.diffuse.contents = UIColor(white: 0.03, alpha: 1)
+        glass.metalness.contents = 0.0
+        glass.roughness.contents = 0.06
+        glass.clearCoat.contents = 1.0
+        for deg in profile.domeAngles {
+            let holder = SCNNode()
+            holder.eulerAngles.z = Float((-90 + deg) * .pi / 180)
+            let dome = SCNNode(geometry: SCNSphere(radius: 1))
+            dome.geometry?.materials = [glass]
+            let h = profile.domeHeight * t
+            dome.position = SCNVector3(Float((innerR + h * 0.35) * unit), 0, 0)
+            dome.scale = SCNVector3(Float(h * unit), Float(profile.domeLength * w / 2 * unit),
+                                    Float(profile.domeAcross * w / 2 * unit))
+            holder.addChildNode(dome)
+            band.addChildNode(holder)
         }
-        path.append(UIBezierPath(arcCenter: .zero, radius: inner, startAngle: 0, endAngle: .pi * 2, clockwise: false))
-        path.usesEvenOddFillRule = true
-        path.flatness = 0.001
 
-        let geo = SCNShape(path: path, extrusionDepth: CGFloat(model.widthMM * unit))
-        geo.chamferRadius = CGFloat(model.thicknessMM * model.edgeRounding * unit)
-        geo.chamferMode = .both
-        geo.chamferProfile = roundProfile()
-
-        let node = SCNNode(geometry: geo)
+        let node = SCNNode()
+        node.addChildNode(band)
         node.eulerAngles = SCNVector3(-0.32, 0, 0)
         return node
     }
 
-    /// Quarter-circle chamfer profile: rounded, comfort-fit edges instead of bevels.
-    private static func roundProfile() -> UIBezierPath {
-        let p = UIBezierPath()
-        p.move(to: CGPoint(x: 0, y: 1))
-        p.addArc(withCenter: CGPoint(x: 1, y: 1), radius: 1, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
-        return p
+    /// Sweeps profile sections (each: [(x, r)] in mm with its own normals) around
+    /// the z axis. Sections are kept separate so creases (side-face corners) stay
+    /// crisp. The last section is the inner shell and gets its own material slot.
+    private static func sweep(profile sections: [[SIMD2<Double>]], unit: Double, steps: Int = 220) -> SCNGeometry {
+        var positions: [SCNVector3] = [], normals: [SCNVector3] = [], uvs: [CGPoint] = []
+        var elements: [SCNGeometryElement] = []
+        var outerIdx: [UInt32] = [], innerIdx: [UInt32] = []
+
+        for (si, section) in sections.enumerated() {
+            let base = UInt32(positions.count)
+            let n = section.count
+            // Per-point 2D normals from neighbouring tangents: n = (-dr, dx).
+            var nrm2: [SIMD2<Double>] = []
+            for j in 0..<n {
+                let a = section[max(j - 1, 0)], b = section[min(j + 1, n - 1)]
+                let d = b - a
+                let len = max((d.x * d.x + d.y * d.y).squareRoot(), 1e-9)
+                nrm2.append(SIMD2(-d.y / len, d.x / len))
+            }
+            for i in 0...steps {
+                let th = 2 * Double.pi * Double(i) / Double(steps)
+                let c = cos(th), s = sin(th)
+                for j in 0..<n {
+                    let p = section[j], q = nrm2[j]
+                    positions.append(SCNVector3(Float(p.y * c * unit), Float(p.y * s * unit), Float(p.x * unit)))
+                    normals.append(SCNVector3(Float(q.y * c), Float(q.y * s), Float(q.x)))
+                    uvs.append(CGPoint(x: Double(i) / Double(steps), y: Double(j) / Double(max(n - 1, 1))))
+                }
+            }
+            for i in 0..<steps {
+                for j in 0..<(n - 1) {
+                    let a = base + UInt32(i * n + j), b = a + 1
+                    let c = base + UInt32((i + 1) * n + j), d = c + 1
+                    let tris: [UInt32] = [a, c, b, b, c, d]
+                    if si == sections.count - 1 { innerIdx += tris } else { outerIdx += tris }
+                }
+            }
+        }
+        elements.append(SCNGeometryElement(indices: outerIdx, primitiveType: .triangles))
+        elements.append(SCNGeometryElement(indices: innerIdx, primitiveType: .triangles))
+        return SCNGeometry(sources: [SCNGeometrySource(vertices: positions),
+                                     SCNGeometrySource(normals: normals),
+                                     SCNGeometrySource(textureCoordinates: uvs)],
+                           elements: elements)
     }
 
-    static func apply(_ finish: RingFinish, to node: SCNNode) {
+    static func apply(_ finish: RingFinish, to node: SCNNode, model: RingModel = .ring4) {
         // Imported models: tint every geometry in the tree, unless the user chose
         // to keep the model's own materials.
-        if node.geometry == nil {
+        guard let band = node.childNodes.first(where: { $0.geometry is SCNGeometry && $0.geometry?.elements.count == 2 }) else {
             guard !UserDefaults.standard.bool(forKey: "ring.keepModelMaterials") else { return }
             node.enumerateHierarchy { child, _ in
-                if child.geometry != nil { apply(finish, to: child) }
+                if let g = child.geometry, !(g is SCNSphere) { g.materials = [material(finish.material(for: model))] }
             }
             return
         }
-        let spec = finish.material
-        let m = SCNMaterial()
-        m.lightingModel = .physicallyBased
-        m.diffuse.contents = spec.baseColor
-        m.metalness.contents = spec.metalness
-        m.roughness.contents = spec.brushed ? MaterialTextures.brushedRoughness(base: spec.roughness)
-                                            : spec.roughness
-        m.normal.contents = spec.brushed ? MaterialTextures.brushedNormal : MaterialTextures.microNormal
-        m.normal.intensity = spec.brushed ? 0.9 : 0.35
-        for p in [m.normal, m.roughness] {
-            p.wrapS = .repeat
-            p.wrapT = .repeat
-            // Brushing runs around the band.
-            p.contentsTransform = SCNMatrix4MakeScale(6, 1, 1)
-        }
-        m.clearCoat.contents = spec.clearCoat
-        m.clearCoatRoughness.contents = 0.04
-        node.geometry?.materials = [m]
+        // Outside: the finish. Inside: polished titanium on every finish.
+        band.geometry?.materials = [material(finish.material(for: model)),
+                                    material(RingMaterial(baseColor: UIColor(hex: 0xCACACA), metalness: 1,
+                                                          roughness: 0.10, clearCoat: 0, texture: .none))]
     }
 
-    /// A procedural photo-studio environment: dark room, two soft boxes and a
-    /// floor bounce. Metal is only as good as what it reflects.
+    private static func material(_ spec: RingMaterial) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .physicallyBased
+        m.isDoubleSided = true
+        m.diffuse.contents = spec.baseColor
+        m.metalness.contents = spec.metalness
+        m.clearCoat.contents = spec.clearCoat
+        m.clearCoatRoughness.contents = 0.04
+        switch spec.texture {
+        case .brushedAcross:
+            m.roughness.contents = MaterialTextures.brushedRoughness(base: spec.roughness)
+            m.normal.contents = MaterialTextures.brushedNormal
+            m.normal.intensity = 0.9
+            // Streaks run across the band (parallel to the finger): rotate 90°.
+            for p in [m.normal, m.roughness] {
+                p.wrapS = .repeat; p.wrapT = .repeat
+                p.contentsTransform = SCNMatrix4Mult(SCNMatrix4MakeRotation(.pi / 2, 0, 0, 1),
+                                                     SCNMatrix4MakeScale(1, 24, 1))
+            }
+        case .bead:
+            m.roughness.contents = spec.roughness
+            m.normal.contents = MaterialTextures.beadNormal
+            m.normal.intensity = 0.4
+            m.normal.wrapS = .repeat; m.normal.wrapT = .repeat
+            m.normal.contentsTransform = SCNMatrix4MakeScale(12, 2, 1)
+        case .none:
+            m.roughness.contents = spec.roughness
+            m.normal.contents = MaterialTextures.microNormal
+            m.normal.intensity = 0.25
+        }
+        return m
+    }
+
+    /// High-key studio, like product photography: a warm light-grey room, a large
+    /// overhead softbox, two tall strip lights, and two black flags that draw the
+    /// dark S-curves which make polished metal read as metal.
     static func studioEnvironment() -> UIImage {
         let size = CGSize(width: 1024, height: 512)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let c = ctx.cgContext
-            let colors = [UIColor(white: 0.05, alpha: 1).cgColor, UIColor(white: 0.16, alpha: 1).cgColor,
-                          UIColor(white: 0.04, alpha: 1).cgColor] as CFArray
-            let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.55, 1])!
+            let warm = { (v: CGFloat) in UIColor(red: v * 0.91, green: v * 0.89, blue: v * 0.88, alpha: 1).cgColor }
+            let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                               colors: [warm(0.55), warm(0.80), warm(0.40)] as CFArray, locations: [0, 0.5, 1])!
             c.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-            func softbox(_ rect: CGRect, _ white: CGFloat) {
-                let path = UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 3)
+            func box(_ r: CGRect, _ white: CGFloat, blur: CGFloat = 30) {
                 c.saveGState()
-                c.setShadow(offset: .zero, blur: 40, color: UIColor(white: 1, alpha: white).cgColor)
-                UIColor(white: 1, alpha: white).setFill()
-                path.fill()
+                c.setShadow(offset: .zero, blur: blur, color: UIColor(white: white, alpha: 1).cgColor)
+                UIColor(white: white, alpha: 1).setFill()
+                UIBezierPath(roundedRect: r, cornerRadius: min(r.width, r.height) / 4).fill()
                 c.restoreGState()
             }
-            softbox(CGRect(x: 140, y: 70, width: 260, height: 120), 0.95)
-            softbox(CGRect(x: 640, y: 110, width: 200, height: 80), 0.6)
-            softbox(CGRect(x: 0, y: 400, width: 1024, height: 40), 0.25)
+            box(CGRect(x: 0.30 * size.width, y: 0.05 * size.height, width: 0.40 * size.width, height: 0.20 * size.height), 1.0)
+            // Strip lights at ±60° azimuth (u = 0.5 ± 1/6).
+            for u in [0.5 - 1.0 / 6, 0.5 + 1.0 / 6] {
+                box(CGRect(x: (u - 0.025) * size.width, y: 0.2 * size.height, width: 0.05 * size.width, height: 0.5 * size.height), 0.85)
+            }
+            // Black flags at ±25° from the camera.
+            for u in [0.5 - 25.0 / 360, 0.5 + 25.0 / 360] {
+                c.setFillColor(UIColor(white: 0.03, alpha: 1).cgColor)
+                c.fill(CGRect(x: (u - 0.03) * size.width, y: 0.12 * size.height, width: 0.06 * size.width, height: 0.7 * size.height))
+            }
         }
     }
 }
@@ -341,38 +411,98 @@ enum Ring3DScene {
 
 // MARK: - Physically based finishes
 
-/// Material description for a finish. Base colours are linear-space reflectance:
-/// metals use measured F0 (titanium, gold, copper-gold alloys); coatings and
-/// ceramic are dielectrics with a clear glaze.
+/// Material description for a finish. Base colours are sRGB, calibrated against
+/// reference renders of the real finishes (SceneKit treats UIColor as sRGB).
 nonisolated struct RingMaterial {
+    enum Texture { case none, brushedAcross, bead }
     let baseColor: UIColor
     let metalness: CGFloat
     let roughness: CGFloat
     let clearCoat: CGFloat
-    let brushed: Bool
+    let texture: Texture
 }
 
 nonisolated extension RingFinish {
-    var material: RingMaterial {
-        func lin(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> UIColor { UIColor(red: r, green: g, blue: b, alpha: 1) }
+    func material(for model: RingModel) -> RingMaterial {
+        let ring4 = model == .ring4 || model == .ring4Ceramic || model == .gen3
         return switch self {
-        // Polished titanium: F0 ≈ (0.542, 0.497, 0.449).
-        case .silver: RingMaterial(baseColor: lin(0.62, 0.60, 0.58), metalness: 1, roughness: 0.12, clearCoat: 0.5, brushed: false)
-        // Bead-blasted/brushed titanium.
-        case .titanium: RingMaterial(baseColor: lin(0.54, 0.50, 0.45), metalness: 1, roughness: 0.34, clearCoat: 0, brushed: true)
-        // Black DLC (diamond-like carbon) coating: dark, glossy, still metallic sheen.
-        case .black: RingMaterial(baseColor: lin(0.06, 0.06, 0.065), metalness: 0.75, roughness: 0.18, clearCoat: 0.7, brushed: false)
-        // Matte DLC: low sheen, almost dielectric.
-        case .stealth: RingMaterial(baseColor: lin(0.035, 0.035, 0.04), metalness: 0.35, roughness: 0.62, clearCoat: 0, brushed: true)
-        // PVD gold: F0 ≈ (1.0, 0.766, 0.336).
-        case .gold: RingMaterial(baseColor: lin(1.0, 0.77, 0.37), metalness: 1, roughness: 0.13, clearCoat: 0.5, brushed: false)
-        // Rose gold (Au-Cu): F0 ≈ (0.95, 0.64, 0.54).
-        case .roseGold: RingMaterial(baseColor: lin(0.95, 0.64, 0.54), metalness: 1, roughness: 0.14, clearCoat: 0.5, brushed: false)
-        // Zirconia ceramic: dielectric body under a hard glaze.
-        case .ceramicWhite: RingMaterial(baseColor: lin(0.86, 0.85, 0.82), metalness: 0, roughness: 0.28, clearCoat: 1, brushed: false)
-        case .ceramicNavy: RingMaterial(baseColor: lin(0.04, 0.06, 0.13), metalness: 0, roughness: 0.26, clearCoat: 1, brushed: false)
-        case .ceramicTeal: RingMaterial(baseColor: lin(0.10, 0.26, 0.27), metalness: 0, roughness: 0.27, clearCoat: 1, brushed: false)
-        case .ceramicPink: RingMaterial(baseColor: lin(0.80, 0.58, 0.58), metalness: 0, roughness: 0.28, clearCoat: 1, brushed: false)
+        case .silver: RingMaterial(baseColor: UIColor(hex: 0xCACACA), metalness: 1, roughness: 0.18, clearCoat: 0, texture: .none)
+        case .titanium: RingMaterial(baseColor: UIColor(hex: 0xC6C6C6), metalness: 1, roughness: 0.32, clearCoat: 0, texture: .brushedAcross)
+        case .black: RingMaterial(baseColor: UIColor(hex: 0x444445), metalness: 1, roughness: 0.22, clearCoat: 0.6, texture: .none)
+        case .stealth:
+            ring4 ? RingMaterial(baseColor: UIColor(hex: 0x414141), metalness: 0.9, roughness: 0.5, clearCoat: 0, texture: .bead)
+                  : RingMaterial(baseColor: UIColor(hex: 0x3A393A), metalness: 0.9, roughness: 0.55, clearCoat: 0, texture: .none)
+        case .gold:
+            ring4 ? RingMaterial(baseColor: UIColor(hex: 0xCCA97A), metalness: 1, roughness: 0.25, clearCoat: 0, texture: .none)
+                  : RingMaterial(baseColor: UIColor(hex: 0xEED8B4), metalness: 1, roughness: 0.18, clearCoat: 0, texture: .none)
+        case .roseGold: RingMaterial(baseColor: UIColor(hex: 0xAF7E67), metalness: 1, roughness: 0.20, clearCoat: 0, texture: .none)
+        case .ceramicWhite: RingMaterial(baseColor: UIColor(hex: 0xECE9E7), metalness: 0, roughness: 0.25, clearCoat: 1, texture: .none)
+        case .ceramicNavy: RingMaterial(baseColor: UIColor(hex: 0x0D1E28), metalness: 0, roughness: 0.25, clearCoat: 1, texture: .none)
+        case .ceramicTeal: RingMaterial(baseColor: UIColor(hex: 0x1E4A4C), metalness: 0, roughness: 0.25, clearCoat: 1, texture: .none)
+        case .ceramicPink: RingMaterial(baseColor: UIColor(hex: 0xD9B3AE), metalness: 0, roughness: 0.25, clearCoat: 1, texture: .none)
+        }
+    }
+}
+
+/// Measured cross-section families (fractions of wall thickness t and width W).
+nonisolated struct RingProfile {
+    /// Outer shoulder roll-off: (distance from edge / W, drop / t).
+    let drop: [(Double, Double)]
+    /// Drop at the very edge, and the side face height, as fractions of t.
+    let edgeDrop: Double
+    let sideFace: Double
+    /// Inner sensor domes: angles from bottom-centre (deg) and size.
+    var domeAngles: [Double] = []
+    var domeLength = 0.5, domeAcross = 0.45, domeHeight = 0.2
+
+    func dropAt(_ u: Double) -> Double {
+        if u <= 0 { return edgeDrop }
+        var prev = (0.0, edgeDrop)
+        for p in drop {
+            if u <= p.0 { let f = (u - prev.0) / (p.0 - prev.0); return prev.1 + (p.1 - prev.1) * f }
+            prev = p
+        }
+        return 0
+    }
+
+    /// Sections in mm: outer crown (left→right), right side face, inner shell
+    /// (right→left, last), left side face. Inner is last so it gets material #2.
+    func sections(width w: Double, thickness t: Double, outerR: Double) -> [[SIMD2<Double>]] {
+        let half = w / 2, n = 48
+        var outer: [SIMD2<Double>] = []
+        for k in 0...n {
+            // Cosine spacing packs points at the shoulders.
+            let x = -half * cos(Double.pi * Double(k) / Double(n))
+            outer.append(SIMD2(x, outerR - t * dropAt((half - abs(x)) / w)))
+        }
+        let edgeOuter = outerR - t * edgeDrop
+        let depthAtEdge = min(edgeDrop + sideFace, 0.82)          // from outerR, in t
+        let edgeInner = outerR - t * depthAtEdge
+        var inner: [SIMD2<Double>] = []
+        for k in 0...n {
+            let x = half * cos(Double.pi * Double(k) / Double(n))   // right → left
+            let e = (1 - (x / half) * (x / half)).squareRoot()      // 0 at edges, 1 mid
+            inner.append(SIMD2(x, outerR - t * (depthAtEdge + (1 - depthAtEdge) * e)))
+        }
+        let right = [SIMD2(half, edgeOuter), SIMD2(half, edgeInner)]
+        let left = [SIMD2(-half, edgeInner), SIMD2(-half, edgeOuter)]
+        return [outer, right, left, inner]
+    }
+}
+
+nonisolated extension RingModel {
+    var profile: RingProfile {
+        switch self {
+        case .ring5:
+            RingProfile(drop: [(0.025, 0.24), (0.05, 0.15), (0.075, 0.10), (0.10, 0.067), (0.15, 0.034),
+                               (0.20, 0.02), (0.25, 0.01), (0.30, 0)],
+                        edgeDrop: 0.34, sideFace: 0.24, domeAngles: [-60, -36, 36, 60])
+        case .ring4Ceramic:
+            RingProfile(drop: [(0.05, 0.07), (0.10, 0.035), (0.15, 0.025), (0.25, 0.01), (0.40, 0)],
+                        edgeDrop: 0.15, sideFace: 0.38)
+        case .ring4, .gen3:
+            RingProfile(drop: [(0.025, 0.25), (0.05, 0.11), (0.075, 0.07), (0.10, 0.045), (0.20, 0.008), (0.30, 0)],
+                        edgeDrop: 0.36, sideFace: 0.42)
         }
     }
 }
@@ -383,6 +513,8 @@ enum MaterialTextures {
     static let brushedNormal: UIImage = makeNormal(streak: 0.22, grain: 0.04)
     /// Almost-polished micro surface so highlights aren't CG-perfect.
     static let microNormal: UIImage = makeNormal(streak: 0.03, grain: 0.02)
+    /// Even, directionless bead-blast grain.
+    static let beadNormal: UIImage = makeNormal(streak: 0, grain: 0.12)
 
     static func brushedRoughness(base: CGFloat) -> UIImage {
         let w = 64, h = 512
