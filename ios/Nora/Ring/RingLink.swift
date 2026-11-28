@@ -6,16 +6,20 @@ import OSLog
 nonisolated enum RingTrace {
     #if NORA_RING_TRACE
     private static let lock = NSLock()
+    private static let queue = DispatchQueue(label: "com.plyght.nora.trace", qos: .utility)
     #endif
 
     static func record(_ message: @autoclosure () -> String) {
         #if NORA_RING_TRACE
-        lock.withLock {
+        // Written on a background queue: a trace line must never cost the main
+        // thread a file write (at launch that showed as a hitch in the open).
+        let text = "\(Date().timeIntervalSince1970) \(message())\n"
+        queue.async { lock.withLock {
             guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
                 return
             }
             let file = documents.appendingPathComponent("nora-ring-trace.log")
-            let line = Data("\(Date().timeIntervalSince1970) \(message())\n".utf8)
+            let line = Data(text.utf8)
             do {
                 try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
                 if !FileManager.default.fileExists(atPath: file.path) {
@@ -32,7 +36,7 @@ nonisolated enum RingTrace {
             } catch {
                 Logger(subsystem: "com.plyght.nora", category: "RingTrace").error("Could not write Bluetooth trace")
             }
-        }
+        } }
         #endif
     }
 

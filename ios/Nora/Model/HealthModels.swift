@@ -343,20 +343,37 @@ nonisolated enum Format {
 /// The last snapshot on disk, so a cold launch renders real data on the first frame —
 /// before Bluetooth, the database or the Rust core do anything.
 nonisolated enum SnapshotCache {
-    private static var url: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("snapshot.json")
+    private static func url(_ name: String) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
     }
+    private static var url: URL { url("snapshot.json") }
+    /// The last few days alone: small enough to decode before the first frame
+    /// without holding up the launch. The full history follows off the main thread.
+    private static var recentURL: URL { url("snapshot-recent.json") }
+    static let recentDays = 8
 
     static func load() -> HealthSnapshot? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(HealthSnapshot.self, from: data)
     }
 
+    static var hasRecent: Bool { FileManager.default.fileExists(atPath: recentURL.path) }
+
+    static func loadRecent() -> HealthSnapshot? {
+        guard let data = try? Data(contentsOf: recentURL) else { return nil }
+        return try? JSONDecoder().decode(HealthSnapshot.self, from: data)
+    }
+
     static func save(_ snapshot: HealthSnapshot) {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: url, options: .atomic)
+        var recent = snapshot
+        recent.days = Array(snapshot.days.suffix(recentDays))
+        if let small = try? JSONEncoder().encode(recent) { try? small.write(to: recentURL, options: .atomic) }
     }
 
-    static func clear() { try? FileManager.default.removeItem(at: url) }
+    static func clear() {
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: recentURL)
+    }
 }

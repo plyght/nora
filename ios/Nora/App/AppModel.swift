@@ -70,10 +70,13 @@ final class AppModel {
         if let f = defaults.string(forKey: "NoraFinish").flatMap(RingFinish.init) { finish = f }
         live.finish = finish
         connection.locator = locator
-        // Last-known data on the very first frame.
-        if mode == .ring, let cached = SnapshotCache.load() {
+        // Last-known data on the very first frame: the last few days only, which
+        // decode in a moment. Decoding the whole history here held up the launch
+        // animation; it loads off the main thread and fills in behind.
+        if mode == .ring, let cached = SnapshotCache.loadRecent() ?? (SnapshotCache.hasRecent ? nil : SnapshotCache.load()) {
             snapshot = cached
             hasRingSnapshot = !cached.days.isEmpty
+            if cached.days.count >= SnapshotCache.recentDays { loadFullCache(after: cached) }
         }
         if mode != nil && (snapshot == nil || args.contains("-NoraHoldCurtain")) { cover() }
 
@@ -85,6 +88,16 @@ final class AppModel {
         }
         _ = center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.appWillTerminate() }
+        }
+    }
+
+    /// Swaps the first-frame snapshot (recent days) for the cached full history,
+    /// decoded off the main thread, unless fresher data has arrived meanwhile.
+    private func loadFullCache(after recent: HealthSnapshot) {
+        Task {
+            let full = await Task.detached(priority: .userInitiated) { SnapshotCache.load() }.value
+            guard let full, full.days.count > recent.days.count, snapshot == recent else { return }
+            snapshot = full
         }
     }
 
