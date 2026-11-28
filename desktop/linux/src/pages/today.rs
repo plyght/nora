@@ -652,6 +652,7 @@ pub fn vitals_card(frame: &Frame<'_>, night: &serde_json::Value, title: &str) ->
         .or_else(|| health::number(&night["spo2_pct"]))
         .or_else(|| health::number(&night["spo2"]));
     let breathing = health::number(&night["breath_rate"]);
+    let units = health::Units::from(&frame.snapshot.summary);
     let temperature = health::temperature_change(night);
     let mut tiles = vec![
         tile(
@@ -692,8 +693,11 @@ pub fn vitals_card(frame: &Frame<'_>, night: &serde_json::Value, title: &str) ->
     tiles.push(tile(
         &t,
         "Temperature",
-        temperature.map_or_else(|| "—".into(), health::signed),
-        "°C",
+        temperature.map_or_else(
+            || "—".into(),
+            |celsius| health::signed(units.temperature_delta(celsius)),
+        ),
+        units.temperature_symbol(),
         t.temperature,
         Some("vs. your baseline".into()),
     ));

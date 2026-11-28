@@ -40,6 +40,11 @@ for file in "$project"/Sources/*.swift; do
 done
 brisk build --release
 app="$(brisk path --release)"
+# Resources brisk doesn't bundle itself, copied in before signing: the rendered ring
+# (the iPhone's app-icon art) for the Ring page.
+mkdir -p "$app/Contents/Resources"
+sips -Z 512 "$root/ios/Nora/Assets.xcassets/AppIcon.appiconset/icon.png" \
+    --out "$app/Contents/Resources/RingArt.png" >/dev/null
 helper="$app/Contents/MacOS/nora-mcp"
 cp "$CARGO_TARGET_DIR/release/nora-mcp" "$helper"
 /usr/bin/codesign --force --sign - "$helper"

@@ -533,6 +533,9 @@ struct TimeSeries: View {
     var emphasizes: Date?
     var digits = 0
     var height: CGFloat = 120
+    /// One value per day (trends): marks centre in their day, the axis spans the
+    /// whole range ending today, and dates read without a time.
+    var dailySpan: Int? = nil
     @State private var selection: Date?
 
     var body: some View {
@@ -541,66 +544,121 @@ struct TimeSeries: View {
                 .frame(minHeight: 44, alignment: .leading)
         } else {
             let ordered = series.sorted { $0.date < $1.date }
-            let selected = selection.flatMap { time in
-                ordered.min { abs($0.date.timeIntervalSince(time)) < abs($1.date.timeIntervalSince(time)) }
+            let selected: TimedValue? = selection.flatMap { time in
+                if dailySpan != nil || bars {
+                    return ordered.first { Calendar.current.isDate($0.date, inSameDayAs: time) }
+                }
+                return ordered.min { abs($0.date.timeIntervalSince(time)) < abs($1.date.timeIntervalSince(time)) }
             }
+            let daily = dailySpan != nil || bars
             VStack(alignment: .leading, spacing: 8) {
                 if let shown = selected ?? ordered.last {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(Format.number(shown.value, digits: digits) + (unit.map { " " + $0 } ?? ""))
+                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
                             .foregroundStyle(Palette.textPrimary)
-                        Text(shown.date, format: bars ? .dateTime.weekday(.abbreviated).month().day()
+                        Text(shown.date, format: daily ? .dateTime.weekday(.abbreviated).month(.abbreviated).day()
                             : .dateTime.month(.abbreviated).day().hour().minute())
+                            .font(NoraFont.caption)
                             .foregroundStyle(Palette.textSecondary)
                     }
-                    .font(NoraFont.caption.monospacedDigit())
+                    .contentTransition(.numericText())
                 }
-                Chart {
-                    if let baseline {
-                        RuleMark(y: .value("Usual", baseline))
-                            .lineStyle(ChartStyle.referenceLine)
-                            .foregroundStyle(ChartStyle.reference)
-                    }
-                    ForEach(Array(ordered.enumerated()), id: \.offset) { _, point in
-                        if bars {
-                            BarMark(x: .value("Day", point.date, unit: .day), y: .value("Reading", point.value))
-                                .foregroundStyle(tint.opacity(emphasizes == nil || sameDay(point.date, emphasizes) ? 1 : 0.4))
-                                .clipShape(.rect(cornerRadius: 2))
-                        } else if ordered.count == 1 {
-                            PointMark(x: .value("Time", point.date), y: .value("Reading", point.value))
-                                .foregroundStyle(tint)
-                        } else {
-                            LineMark(x: .value("Time", point.date), y: .value("Reading", point.value))
-                                .interpolationMethod(.monotone)
-                                .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                                .foregroundStyle(tint)
-                        }
-                    }
-                    if let selected {
-                        RuleMark(x: .value("Selected", selected.date))
-                            .foregroundStyle(Palette.textSecondary)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                        if !bars {
-                            PointMark(x: .value("Time", selected.date), y: .value("Reading", selected.value))
-                                .foregroundStyle(tint)
-                        }
-                    }
-                }
-                .chartXSelection(value: $selection)
-                .chartYScale(domain: .automatic(includesZero: bars))
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                        AxisValueLabel().foregroundStyle(Palette.textSecondary)
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                        AxisValueLabel().foregroundStyle(Palette.textSecondary)
-                    }
-                }
-                .frame(height: height)
+                chart(ordered, selected: selected, daily: daily)
+                    .frame(height: height)
             }
         }
+    }
+
+    @ChartContentBuilder
+    private func marks(_ ordered: [TimedValue], daily: Bool) -> some ChartContent {
+        ForEach(Array(ordered.enumerated()), id: \.offset) { _, point in
+            if bars {
+                BarMark(x: .value("Day", point.date, unit: .day), y: .value("Reading", point.value))
+                    .foregroundStyle(tint.opacity(emphasizes == nil || sameDay(point.date, emphasizes) ? 1 : 0.4))
+                    .clipShape(.rect(cornerRadius: 3))
+            } else if daily {
+                LineMark(x: .value("Day", point.date, unit: .day), y: .value("Reading", point.value))
+                    .interpolationMethod(.monotone)
+                    .lineStyle(ChartStyle.line)
+                    .foregroundStyle(tint)
+                // A dot per day, so one night (or a gap) still shows.
+                PointMark(x: .value("Day", point.date, unit: .day), y: .value("Reading", point.value))
+                    .foregroundStyle(tint)
+                    .symbolSize(ordered.count < 4 ? 40 : 16)
+            } else if ordered.count == 1 {
+                PointMark(x: .value("Time", point.date), y: .value("Reading", point.value))
+                    .foregroundStyle(tint)
+            } else {
+                LineMark(x: .value("Time", point.date), y: .value("Reading", point.value))
+                    .interpolationMethod(.monotone)
+                    .lineStyle(ChartStyle.line)
+                    .foregroundStyle(tint)
+            }
+        }
+    }
+
+    private func chart(_ ordered: [TimedValue], selected: TimedValue?, daily: Bool) -> some View {
+        Chart {
+            if let baseline {
+                RuleMark(y: .value("Usual", baseline))
+                    .lineStyle(ChartStyle.referenceLine)
+                    .foregroundStyle(ChartStyle.reference)
+            }
+            marks(ordered, daily: daily)
+            if let selected {
+                ScrubMarks(reading: selected, tint: tint, unit: daily ? .day : nil, dot: !bars)
+            }
+        }
+        .chartXSelection(value: $selection)
+        .chartXScale(domain: xDomain(ordered))
+        .chartYScale(domain: yDomain(ordered))
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                AxisValueLabel(format: FloatingPointFormatStyle<Double>.number.precision(.fractionLength(digits)))
+                    .foregroundStyle(Palette.textSecondary)
+            }
+        }
+        .chartXAxis {
+            if daily {
+                AxisMarks(values: .stride(by: .day, count: (dailySpan ?? ordered.count) > 14 ? 7 : 3)) { _ in
+                    AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true)
+                        .foregroundStyle(Palette.textSecondary)
+                }
+            } else {
+                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                    AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                }
+            }
+        }
+    }
+
+    /// Daily charts span the whole range in whole days, ending with today's, so a
+    /// short history sits at the right with room to grow.
+    private func xDomain(_ ordered: [TimedValue]) -> ClosedRange<Date> {
+        let first = ordered.first?.date ?? .now, last = ordered.last?.date ?? .now
+        guard dailySpan != nil || bars else {
+            return first < last ? first...last : first.addingTimeInterval(-1800)...last.addingTimeInterval(1800)
+        }
+        let calendar = Calendar.current
+        let end = calendar.startOfDay(for: last)
+        let span = max(dailySpan ?? ordered.count, 7)
+        let start = calendar.date(byAdding: .day, value: -(span - 1), to: end) ?? end
+        return start...(calendar.date(byAdding: .day, value: 1, to: end) ?? end)
+    }
+
+    /// Whole, readable steps (never 60.5 bpm), wide enough that one value or a flat
+    /// week doesn't fill the chart top to bottom; bars start at zero.
+    private func yDomain(_ ordered: [TimedValue]) -> ClosedRange<Double> {
+        var values = ordered.map(\.value)
+        if let baseline { values.append(baseline) }
+        let lo = values.min() ?? 0, hi = values.max() ?? 1
+        if bars { return 0...max(hi * 1.1, 1) }
+        let step = digits > 0 ? 0.5 : max(1, pow(10, (log10(max(hi - lo, 1))).rounded(.down)))
+        let pad = max(step * 2, (hi - lo) * 0.15)
+        let low = ((lo - pad) / step).rounded(.down) * step
+        let high = ((hi + pad) / step).rounded(.up) * step
+        return low...high
     }
 
     private func sameDay(_ date: Date, _ other: Date?) -> Bool {

@@ -37,6 +37,31 @@ nonisolated enum Preferences {
         return v > 0 ? v : defaultStepGoal
     }
 
+    /// Goals and units the iPhone shared with its history (`nora_preferences` in the
+    /// summary). Desktops apply them so every device shows the same figures.
+    /// Returns whether anything changed.
+    @discardableResult
+    static func apply(shared summary: [String: Any]) -> Bool {
+        guard let shared = summary["nora_preferences"] as? [String: Any] else { return false }
+        var changed = false
+        func set(_ value: Any?, _ key: String) {
+            guard let value, !(defaults.object(forKey: key).map { "\($0)" == "\(value)" } ?? false) else { return }
+            defaults.set(value, forKey: key)
+            changed = true
+        }
+        set((shared["energy"] as? String).flatMap(EnergyUnit.init)?.rawValue, energyKey)
+        set((shared["temperature"] as? String).flatMap(TemperatureUnit.init)?.rawValue, temperatureKey)
+        set((shared["distance"] as? String).flatMap(DistanceUnit.init)?.rawValue, distanceKey)
+        set((shared["activeCalorieGoal"] as? NSNumber).map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil }, calorieGoalKey)
+        set((shared["stepGoal"] as? NSNumber).map(\.intValue).flatMap { $0 > 0 ? $0 : nil }, stepGoalKey)
+        if changed { defaults.set(true, forKey: syncedKey) }
+        return changed
+    }
+
+    /// Set once goals and units have arrived from an iPhone (desktops show them read-only).
+    static let syncedKey = "prefs.syncedFromPhone"
+    static var syncedFromPhone: Bool { defaults.bool(forKey: syncedKey) }
+
     /// The US uses °F, miles and "Calories"; most other places °C, km and kcal.
     static var usesUSUnits: Bool { Locale.current.region?.identifier == "US" }
 }

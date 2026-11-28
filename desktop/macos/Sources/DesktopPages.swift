@@ -30,10 +30,11 @@ struct TodayPage: View {
         Digest(day: day, baselines: snapshot.baselines)
             .padding(.bottom, 4)
 
-        HStack(alignment: .center, spacing: 36) {
+        HStack(alignment: .center, spacing: 40) {
             ScoreRings(day: day, focus: $focus, size: 196)
+            // Fills the rest of the row, so the scores line up with the cards' right edge.
             ScoreSwitcher(day: day, focus: $focus)
-                .frame(maxWidth: 300)
+                .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .staggered(1)
@@ -244,7 +245,8 @@ struct TrendsPage: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 220)
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .leading)
             trend("Readiness", days, color: Palette.readiness, key: \.readinessValue)
             trend("Heart rate variability", days, color: Palette.readiness, key: \.hrv, unit: "ms", baseline: baselines.hrv)
             trend("Resting heart rate", days, color: Palette.heart, key: \.restingHR, unit: "bpm", baseline: baselines.restingHR)
@@ -274,7 +276,8 @@ struct TrendsPage: View {
             points.isEmpty ? nil : "\(bars ? "Goal" : "Usual") \(Format.number(value, digits: digits))\(unit.map { " " + $0 } ?? "")"
         }
         return DataCard(title, detail: detail) {
-            TimeSeries(series: points, tint: color, unit: unit, baseline: baseline, bars: bars, digits: digits)
+            TimeSeries(series: points, tint: color, unit: unit, baseline: baseline, bars: bars, digits: digits,
+                       dailySpan: days.count)
         }
     }
 }
@@ -398,12 +401,20 @@ struct RingPage: View {
     @State private var showForget = false
 
     var body: some View {
-        HStack(spacing: 20) {
-            DesktopRingPreview(tint: Color(red: 0.62, green: 0.63, blue: 0.66))
-                .frame(width: 120, height: 108)
-                .accessibilityHidden(true)
+        HStack(spacing: 18) {
+            // The same rendered ring as the app icon, as an icon tile.
+            Group {
+                if let art = Bundle.main.image(forResource: "RingArt") {
+                    Image(nsImage: art).resizable().interpolation(.high)
+                } else {
+                    Palette.surface
+                }
+            }
+            .frame(width: 84, height: 84)
+            .clipShape(.rect(cornerRadius: 19, style: .continuous))
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.snapshot?.device.name ?? "Oura Ring")
+                Text(model.snapshot?.device.name ?? "Your ring")
                     .font(.system(size: 26, weight: .semibold)).foregroundStyle(Palette.textPrimary)
                 HStack(spacing: 7) {
                     Circle().fill(model.isConnected ? Palette.good : Palette.textTertiary).frame(width: 7, height: 7)
@@ -459,16 +470,19 @@ struct RingPage: View {
         }
 
         DataCard("Your data") {
-            let hasHistory = model.hasHistory
+            // Only what can be done now: with no history on this Mac (readings come
+            // from the iPhone) the backup and export actions don't apply, so they
+            // aren't shown greyed out.
             HStack(spacing: 10) {
                 Button("Open history…", action: model.chooseArchive)
-                Button("Save backup…", action: model.backup).disabled(!hasHistory)
+                if model.hasHistory {
+                    Button("Save backup…", action: model.backup)
+                    Button("Export research data…", action: model.exportResearch)
+                    Button("Check history", action: model.checkHistory)
+                }
             }
-            HStack(spacing: 10) {
-                Button("Export research data…", action: model.exportResearch).disabled(!hasHistory)
-                Button("Check history", action: model.checkHistory).disabled(!hasHistory)
-            }
-            Text("Everything Nora records stays on this Mac.")
+            Text(model.hasHistory || model.source != .relay ? "Everything Nora records stays on this Mac."
+                 : "Your history lives on your iPhone. Open a history file to look through one here.")
                 .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
         }
         .confirmationDialog("Forget this ring on this Mac?", isPresented: $showForget) {
@@ -748,7 +762,7 @@ struct DesktopGeneralSettings: View {
                     .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
             }
 
-            Section("Units") {
+            Section {
                 Picker("Energy", selection: $energy) {
                     ForEach(EnergyUnit.allCases) { Text("\($0.name) (\($0.symbol))").tag($0) }
                 }
@@ -758,15 +772,26 @@ struct DesktopGeneralSettings: View {
                 Picker("Distance", selection: $distance) {
                     ForEach(DistanceUnit.allCases) { Text($0.name).tag($0) }
                 }
+            } header: {
+                Text("Units")
+            } footer: {
+                if fromPhone {
+                    Text("These follow your iPhone. Change them in Nora on your iPhone.")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
             }
         }
         .formStyle(.grouped)
+        .disabled(fromPhone)
         .onChange(of: calorieGoal) { model.preferencesChanged() }
         .onChange(of: stepGoal) { model.preferencesChanged() }
         .onChange(of: energy) { model.preferencesChanged() }
         .onChange(of: temperature) { model.preferencesChanged() }
         .onChange(of: distance) { model.preferencesChanged() }
     }
+
+    /// Paired with an iPhone that shares its goals and units: they're shown, not edited.
+    private var fromPhone: Bool { model.source == .relay && Preferences.syncedFromPhone }
 
     /// The calorie goal in the chosen unit, stored as kcal.
     private var energyGoal: Binding<Double> {

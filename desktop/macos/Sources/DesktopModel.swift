@@ -262,7 +262,7 @@ final class DesktopModel {
                     summary: Data(summaryJsonMinutes(dbPath: path, tzOffsetMinutes: offset).utf8),
                     hourlyHR: Data(hourlyHrJsonMinutes(dbPath: path, tzOffsetMinutes: offset, days: 30).utf8),
                     liveHeartRate: liveHistory,
-                    device: DeviceStatus(name: "Oura Ring", lastSync: lastSync)
+                    device: DeviceStatus(name: "Your ring", lastSync: lastSync)
                 )
             }.value
             guard revision == refreshRevision else { return }
@@ -647,10 +647,14 @@ final class DesktopModel {
                   revision == relayRevision, archive == nil else { return }
             let payload = try DesktopRelayHistory(data)
             guard relayHistoryDate.map({ $0 < payload.date }) ?? true else { return }
+            // The iPhone's goals and units, before scoring and formatting.
+            if let summary = try? JSONSerialization.jsonObject(with: payload.summary) as? [String: Any] {
+                Preferences.apply(shared: summary)
+            }
             let history = await DesktopPaths.relayLive.history()
             let result = try await Task.detached(priority: .utility) {
                 try SummaryAdapter.snapshot(summary: payload.summary, hourlyHR: payload.hourlyHR, liveHeartRate: history,
-                                            device: DeviceStatus(name: "Oura Ring", lastSync: payload.date))
+                                            device: DeviceStatus(name: "Your ring", lastSync: payload.date))
             }.value
             guard revision == relayRevision, archive == nil, relayHistoryDate.map({ $0 < payload.date }) ?? true else { return }
             snapshot = result

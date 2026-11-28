@@ -319,6 +319,15 @@ final class RelayPublisher {
            let scoreObject = try? JSONSerialization.jsonObject(with: encoded) {
             relayed["nora_scores"] = scoreObject
         }
+        // The wearer's goals and units, so desktops show the same figures in the same
+        // units. Inside the summary: the relay accepts only its fixed top-level keys.
+        relayed["nora_preferences"] = [
+            "energy": Preferences.energy.rawValue,
+            "temperature": Preferences.temperature.rawValue,
+            "distance": Preferences.distance.rawValue,
+            "activeCalorieGoal": Preferences.activeCalorieGoal,
+            "stepGoal": Preferences.stepGoal,
+        ] as [String: Any]
         let hourly = hourlySource.filter { hourlyFields.contains($0.key) }
         // Sorted keys keep the bytes (and so the digest) stable for the same content.
         guard let content = try? JSONSerialization.data(withJSONObject: ["summary": relayed, "hourlyHR": hourly],

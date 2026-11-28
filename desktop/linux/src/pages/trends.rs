@@ -53,15 +53,15 @@ impl Trend {
         }
     }
 
-    fn unit(self) -> &'static str {
+    fn unit(self, units: &health::Units) -> &'static str {
         match self {
             Self::Readiness | Self::Steps => "",
             Self::Heart | Self::RestingHeart => "bpm",
             Self::Hrv => "ms",
             Self::Sleep => "",
-            Self::Temperature => "°C",
+            Self::Temperature => units.temperature_symbol(),
             Self::Stress => "/ 100",
-            Self::Activity => "kcal",
+            Self::Activity => units.energy_symbol(),
         }
     }
 
@@ -124,7 +124,10 @@ impl Trend {
                     )
                 }
             }
-            Self::Temperature => record.night.and_then(health::temperature_change),
+            Self::Temperature => record
+                .night
+                .and_then(health::temperature_change)
+                .map(|celsius| health::Units::from(summary).temperature_delta(celsius)),
             Self::Stress => frame.live.get(date).and_then(|readings| {
                 mean(
                     health::stress_values(readings)
@@ -138,7 +141,8 @@ impl Trend {
                 .and_then(|activity| health::number(&activity["steps"])),
             Self::Activity => record
                 .activity
-                .and_then(|activity| health::number(&activity["active_kcal"])),
+                .and_then(|activity| health::number(&activity["active_kcal"]))
+                .map(|kcal| health::Units::from(summary).energy(kcal)),
         }
     }
 
@@ -147,6 +151,8 @@ impl Trend {
         match self {
             Self::RestingHeart => health::number(&vitals["rhr"]["baseline"]),
             Self::Hrv => health::number(&vitals["hrv"]["baseline"]),
+            // The step goal, as on iPhone.
+            Self::Steps => Some(health::Units::from(&frame.snapshot.summary).step_goal),
             _ => None,
         }
     }
@@ -360,7 +366,13 @@ impl Nora {
                     .flex_col()
                     .gap(px(4.0))
                     .child(label(&t, name.to_owned()))
-                    .child(figure(&t, value, Some(trend.unit()), px(17.0), t.text))
+                    .child(figure(
+                        &t,
+                        value,
+                        Some(trend.unit(&health::Units::from(&frame.snapshot.summary))),
+                        px(17.0),
+                        t.text,
+                    ))
             };
             let mut stats = div()
                 .flex()

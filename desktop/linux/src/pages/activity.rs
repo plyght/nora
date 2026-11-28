@@ -72,15 +72,28 @@ impl Nora {
         let active = health::number(&activity["active_kcal"]);
         let total = health::number(&activity["total_kcal"]);
         let distance = health::number(&activity["distance_m"]);
+        let units = health::Units::from(&frame.snapshot.summary);
         let mut facts: Vec<(&str, String, &str)> = Vec::new();
         if let Some(active) = active {
-            facts.push(("Active energy", thousands(active), "kcal"));
+            facts.push((
+                "Active energy",
+                thousands(units.energy(active)),
+                units.energy_symbol(),
+            ));
         }
         if let Some(total) = total {
-            facts.push(("Total energy", thousands(total), "kcal"));
+            facts.push((
+                "Total energy",
+                thousands(units.energy(total)),
+                units.energy_symbol(),
+            ));
         }
         if let Some(distance) = distance {
-            facts.push(("Distance", format!("{:.1}", distance / 1000.0), "km"));
+            facts.push((
+                "Distance",
+                format!("{:.1}", units.distance(distance)),
+                units.distance_symbol(),
+            ));
         }
         let hero = card(&t)
             .when(frame.columns > 1, |this| this.h_full())
@@ -212,7 +225,11 @@ impl Nora {
                         details.push(format!("{minutes:.0} min"));
                     }
                     if let Some(kcal) = health::number(&workout["active_kcal"]) {
-                        details.push(format!("{kcal:.0} kcal"));
+                        details.push(format!(
+                            "{:.0} {}",
+                            units.energy(kcal),
+                            units.energy_symbol()
+                        ));
                     }
                     div()
                         .flex()

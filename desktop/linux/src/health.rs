@@ -527,6 +527,84 @@ fn sleep_from_night(night: Option<&Value>) -> Score {
     score.finish(supplied)
 }
 
+/// The wearer's goals and units, as the iPhone shares them with its history
+/// (`summary.nora_preferences`); metric and the iPhone's defaults otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Units {
+    pub energy: Energy,
+    pub fahrenheit: bool,
+    pub miles: bool,
+    pub calorie_goal: f64,
+    pub step_goal: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Energy {
+    Calories,
+    Kilocalories,
+    Kilojoules,
+}
+
+impl Units {
+    pub fn from(summary: &Value) -> Self {
+        let shared = &summary["nora_preferences"];
+        let energy = match shared["energy"].as_str() {
+            Some("calories") => Energy::Calories,
+            Some("kilojoules") => Energy::Kilojoules,
+            _ => Energy::Kilocalories,
+        };
+        Self {
+            energy,
+            fahrenheit: shared["temperature"].as_str() == Some("fahrenheit"),
+            miles: shared["distance"].as_str() == Some("miles"),
+            calorie_goal: number(&shared["activeCalorieGoal"])
+                .filter(|goal| *goal > 0.0)
+                .unwrap_or(500.0),
+            step_goal: number(&shared["stepGoal"])
+                .filter(|goal| *goal > 0.0)
+                .unwrap_or(8_000.0),
+        }
+    }
+
+    pub fn energy_symbol(&self) -> &'static str {
+        match self.energy {
+            Energy::Calories => "Cal",
+            Energy::Kilocalories => "kcal",
+            Energy::Kilojoules => "kJ",
+        }
+    }
+
+    /// Energy in the chosen unit (kcal in, kJ out when asked).
+    pub fn energy(&self, kcal: f64) -> f64 {
+        if self.energy == Energy::Kilojoules {
+            kcal * 4.184
+        } else {
+            kcal
+        }
+    }
+
+    pub fn temperature_symbol(&self) -> &'static str {
+        if self.fahrenheit { "°F" } else { "°C" }
+    }
+
+    /// A temperature *difference* (never absolute: no +32).
+    pub fn temperature_delta(&self, celsius: f64) -> f64 {
+        if self.fahrenheit {
+            celsius * 1.8
+        } else {
+            celsius
+        }
+    }
+
+    pub fn distance_symbol(&self) -> &'static str {
+        if self.miles { "mi" } else { "km" }
+    }
+
+    pub fn distance(&self, meters: f64) -> f64 {
+        meters / if self.miles { 1_609.344 } else { 1_000.0 }
+    }
+}
+
 pub fn activity_score(
     summary: &Value,
     day: Day<'_>,
@@ -540,11 +618,17 @@ pub fn activity_score(
         return Score::default();
     };
     let mut score = Score::default();
+    let units = Units::from(summary);
     if let Some(kcal) = number(&activity["active_kcal"]) {
         score.add(
             "Daily goal",
-            format!("{kcal:.0} / 500 kcal"),
-            ramp(kcal / 500.0, 0.2, 1.0),
+            format!(
+                "{:.0} / {:.0} {}",
+                units.energy(kcal),
+                units.energy(units.calorie_goal),
+                units.energy_symbol()
+            ),
+            ramp(kcal / units.calorie_goal, 0.2, 1.0),
             0.4,
         );
     }
@@ -565,7 +649,8 @@ pub fn activity_score(
         );
     }
     if let Some(kcal) = previous.and_then(|value| number(&value["active_kcal"])) {
-        let recovering = kcal > 650.0;
+        // As on iPhone: yesterday at 130% of the goal or more needs recovery.
+        let recovering = kcal > units.calorie_goal * 1.3;
         score.add(
             "Recovery time",
             if recovering { "Needed" } else { "Balanced" },
@@ -609,7 +694,14 @@ pub fn readiness(summary: &Value, day: Day<'_>, history: &[String], sleep: &Scor
     if let Some(temperature) = temperature_change(night) {
         score.add(
             "Body temperature",
-            format!("{} °C", signed(temperature)),
+            {
+                let units = Units::from(summary);
+                format!(
+                    "{} {}",
+                    signed(units.temperature_delta(temperature)),
+                    units.temperature_symbol()
+                )
+            },
             1.0 - ramp(temperature.abs(), 0.2, 1.0),
             0.15,
         );
@@ -883,5 +975,35 @@ mod tests {
         );
         let night = json!({"sleep_score": {"score": 78}});
         assert_eq!(sleep_from_night(Some(&night)).value, Some(78.0));
+    }
+}
+
+#[cfg(test)]
+mod units_tests {
+    use super::{Energy, Units};
+    use serde_json::json;
+
+    #[test]
+    fn follows_the_iphones_goals_and_units() {
+        let summary = json!({"nora_preferences": {
+            "energy": "kilojoules", "temperature": "fahrenheit", "distance": "miles",
+            "activeCalorieGoal": 650, "stepGoal": 9000
+        }});
+        let units = Units::from(&summary);
+        assert_eq!(units.energy, Energy::Kilojoules);
+        assert_eq!(units.temperature_symbol(), "°F");
+        assert!((units.temperature_delta(0.5) - 0.9).abs() < 1e-9);
+        assert_eq!(units.distance_symbol(), "mi");
+        assert_eq!(units.calorie_goal, 650.0);
+        assert_eq!(units.step_goal, 9000.0);
+    }
+
+    #[test]
+    fn metric_and_default_goals_without_shared_preferences() {
+        let units = Units::from(&json!({}));
+        assert_eq!(units.energy_symbol(), "kcal");
+        assert_eq!(units.temperature_symbol(), "°C");
+        assert_eq!(units.distance(1_500.0), 1.5);
+        assert_eq!(units.calorie_goal, 500.0);
     }
 }

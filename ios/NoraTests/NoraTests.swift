@@ -244,6 +244,26 @@ struct SentenceTests {
     }
 }
 
+@Suite(.serialized) struct PreferenceSyncTests {
+    @Test func appliesTheIPhonesGoalsAndUnits() {
+        let keys = [Preferences.energyKey, Preferences.temperatureKey, Preferences.distanceKey,
+                    Preferences.calorieGoalKey, Preferences.stepGoalKey, Preferences.syncedKey]
+        defer { keys.forEach { UserDefaults.standard.removeObject(forKey: $0) } }
+        let summary: [String: Any] = ["nora_preferences": [
+            "energy": "kilojoules", "temperature": "fahrenheit", "distance": "miles",
+            "activeCalorieGoal": 650, "stepGoal": 9000, "bogus": "ignored"]]
+        #expect(Preferences.apply(shared: summary))
+        #expect(Preferences.energy == .kilojoules)
+        #expect(Preferences.temperature == .fahrenheit)
+        #expect(Preferences.distance == .miles)
+        #expect(Preferences.activeCalorieGoal == 650)
+        #expect(Preferences.stepGoal == 9000)
+        #expect(Preferences.syncedFromPhone)
+        #expect(!Preferences.apply(shared: summary), "same values: nothing changes")
+        #expect(!Preferences.apply(shared: ["nora_preferences": ["energy": "furlongs", "stepGoal": -1]]))
+    }
+}
+
 @Suite struct VitalTests {
     @Test func insightReadsTheDemoWeek() throws {
         let snapshot = try #require(DemoData.snapshot())
