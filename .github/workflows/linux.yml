@@ -35,12 +35,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable && rustup component add rustfmt clippy --toolchain stable
-      # zui (GPUI) links xcb and xkbcommon and renders through Vulkan; on the runner that
-      # is Mesa's software rasterizer (lavapipe). Wayland client libraries are loaded at runtime.
+      # zui (GPUI) links fontconfig/freetype for text, xcb and xkbcommon for X11, and
+      # renders through Vulkan; on the runner that is Mesa's software rasterizer
+      # (lavapipe). Wayland client libraries are loaded at runtime.
       - run: >-
           sudo apt-get update && sudo apt-get install -y desktop-file-utils libdbus-1-dev pkg-config
-          libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-client0
-          libvulkan1 mesa-vulkan-drivers xvfb xdotool
+          libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev
+          libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libwayland-client0
+          libvulkan1 libvulkan-dev mesa-vulkan-drivers libssl-dev libzstd-dev libasound2-dev
+          xvfb xdotool jq
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
