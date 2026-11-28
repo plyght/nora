@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import Observation
@@ -9,7 +10,7 @@ import UniformTypeIdentifiers
 final class RelayPublisher {
     static let shared = RelayPublisher()
 
-    struct Configuration: Codable {
+    nonisolated struct Configuration: Codable, Sendable {
         let endpoint: String
         let token: String
         var ipv4: String? = nil
@@ -23,8 +24,10 @@ final class RelayPublisher {
             return pieces.url
         }
 
+        /// Imported and hand-entered configurations get the same checks as discovered
+        /// ones: a Tailscale HTTPS host on the relay's port 8443.
         var valid: Bool {
-            url != nil && (ipv4.map(DirectRelayHTTPS.isTailnetIPv4) ?? true)
+            url?.port == 8443 && (ipv4.map(DirectRelayHTTPS.isTailnetIPv4) ?? true)
                 && token.count >= 32 && token.utf8.allSatisfy {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
             }
@@ -52,13 +55,31 @@ final class RelayPublisher {
 
     private(set) var configuration: Configuration?
     private(set) var status = "Off"
+    /// A history upload, with a digest of its content (minus the timestamp) so an
+    /// unchanged history isn't uploaded again on every sync.
+    nonisolated struct HistoryPayload: Sendable {
+        let body: Data
+        let digest: String
+    }
+
+    /// Live readings go out at most this often (state changes go out right away).
+    static let liveInterval: TimeInterval = 10
+    /// Larger histories are not relayed.
+    static let maxHistoryBytes = 8 * 1024 * 1024
+
     private var previousState: String?
     private var lastSend: Date = .distantPast
-    private var retryAt: Date = .distantPast
+    private var liveRetryAt: Date = .distantPast
+    private var historyRetryAt: Date = .distantPast
     private var liveTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
-    private var pendingHistory: Data?
+    private var pendingHistory: HistoryPayload?
+    private var sendingHistoryDigest: String?
+    private var sentHistoryDigest: String?
+    private var rejectedHistoryDigest: String?
     private var pendingLive: LivePayload?
+    /// Live is paused for sleep check-ins: don't relay readings meanwhile.
+    private var liveSuspended = false
     private let network: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
@@ -89,7 +110,8 @@ final class RelayPublisher {
     }
 
     func discoverConfiguration(at endpoint: String, ipv4: String?) async throws -> Configuration {
-        guard let url = Configuration(endpoint: endpoint, token: "").url, url.port == 8443 else {
+        guard let url = Configuration(endpoint: endpoint, token: "").url, url.port == 8443,
+              ipv4.map(DirectRelayHTTPS.isTailnetIPv4) ?? true else {
             throw RelayError.invalidConfiguration
         }
         var request = URLRequest(url: url.appendingPathComponent("v1").appendingPathComponent("setup"))
@@ -149,64 +171,123 @@ final class RelayPublisher {
 
     func offerLive(bpm: Double?, hrv: Double?, stress: Double?, at date: Date?, state: String) {
         guard configuration != nil else { return }
+        // While live is slowed for sleep, only state changes (e.g. "idle") go out.
+        if liveSuspended && state == "streaming" { return }
         pendingLive = LivePayload(bpm: bpm, hrv: hrv, stress: stress,
                                   updatedAtMs: Self.milliseconds(date ?? .now), state: state)
         sendPendingLiveIfPossible()
         sendPendingHistoryIfPossible()
     }
 
+    /// Set by the ring connection while live is slowed to sleep check-ins.
+    func setLiveSuspended(_ suspended: Bool) {
+        liveSuspended = suspended
+        if suspended, pendingLive?.state == "streaming" { pendingLive = nil }
+    }
+
     private func sendPendingLiveIfPossible() {
-        guard let configuration, let payload = pendingLive, Date.now >= retryAt, liveTask == nil,
-              payload.state != previousState || Date.now.timeIntervalSince(lastSend) >= 1,
+        guard let configuration, let payload = pendingLive, Date.now >= liveRetryAt, liveTask == nil,
+              payload.state != previousState || Date.now.timeIntervalSince(lastSend) >= Self.liveInterval,
               let data = try? JSONEncoder().encode(payload) else { return }
         pendingLive = nil
         previousState = payload.state
         lastSend = .now
         liveTask = Task {
-            await send(data, kind: "live", configuration: configuration)
+            let outcome = await send(data, kind: "live", configuration: configuration)
             guard !Task.isCancelled else { return }
             liveTask = nil
-            sendPendingLiveIfPossible()
+            switch outcome {
+            case .sent: sendPendingLiveIfPossible()
+            case .retry: liveRetryAt = .now.addingTimeInterval(15)
+            case .rejected: liveRetryAt = .now.addingTimeInterval(300)
+            }
         }
     }
 
-    func offerHistory(summary: Data, hourlyHR: Data, days: [DayRecord]) {
+    /// Queues the synced history for the relay. Called after a successful load with
+    /// at least one day; only uploads when the content actually changed.
+    func offerHistory(summary: Data, hourlyHR: Data, days: [DayRecord]) async {
         guard configuration != nil,
-              var summaryObject = (try? JSONSerialization.jsonObject(with: summary)) as? [String: Any],
-              !(summaryObject["error"] is String),
-              let hourly = (try? JSONSerialization.jsonObject(with: hourlyHR)) as? [String: Any] else { return }
-        if var device = summaryObject["device"] as? [String: Any] {
-            device.removeValue(forKey: "serial")
-            summaryObject["device"] = device
+              let payload = await Self.historyPayload(summary: summary, hourlyHR: hourlyHR, days: days),
+              configuration != nil,
+              ![sentHistoryDigest, sendingHistoryDigest, rejectedHistoryDigest, pendingHistory?.digest]
+                .contains(payload.digest) else { return }
+        guard payload.body.count <= Self.maxHistoryBytes else {
+            RingTrace.record("Desktop relay history too large bytes=\(payload.body.count)")
+            return
+        }
+        pendingHistory = payload
+        sendPendingHistoryIfPossible()
+    }
+
+    /// Only the fields the desktop apps show. Identifiers (BLE MAC, hardware id,
+    /// serial), the wearer's profile, clock diagnostics, digest internals and
+    /// anything else the core adds later stay on the phone.
+    nonisolated private static let summaryFields = ["tz", "nights", "activity", "activity_daily", "activity_profile"]
+    nonisolated private static let vitalsFields = ["hrv", "rhr", "hr"]
+    nonisolated private static let hourlyFields = ["tz_offset", "minutes", "hours", "bins", "latest"]
+
+    @concurrent
+    nonisolated private static func historyPayload(summary: Data, hourlyHR: Data, days: [DayRecord]) async -> HistoryPayload? {
+        guard let source = (try? JSONSerialization.jsonObject(with: summary)) as? [String: Any],
+              !(source["error"] is String),
+              let hourlySource = (try? JSONSerialization.jsonObject(with: hourlyHR)) as? [String: Any] else { return nil }
+        var relayed: [String: Any] = [:]
+        for key in summaryFields { relayed[key] = source[key] }
+        if let vitals = source["vitals"] as? [String: Any] {
+            relayed["vitals"] = vitals.filter { vitalsFields.contains($0.key) }
+        }
+        if let device = source["device"] as? [String: Any] {
+            var kept: [String: Any] = [:]
+            if let battery = device["battery_pct"] as? NSNumber { kept["battery_pct"] = battery }
+            if let history = device["battery_history"] as? [[Double]] { kept["battery_history"] = history }
+            if let firmware = device["firmware"] as? String { kept["firmware"] = firmware }
+            relayed["device"] = kept
         }
         let scores = Dictionary(uniqueKeysWithValues: days.map { day in
             (day.id, ["readiness": day.readiness, "sleep": day.availableSleepScore, "activity": day.activityScore])
         })
         if let encoded = try? JSONEncoder().encode(scores),
            let scoreObject = try? JSONSerialization.jsonObject(with: encoded) {
-            summaryObject["nora_scores"] = scoreObject
+            relayed["nora_scores"] = scoreObject
         }
-        pendingHistory = try? JSONSerialization.data(withJSONObject: [
-            "summary": summaryObject, "hourlyHR": hourly, "updatedAtMs": Self.milliseconds(.now),
-        ])
-        sendPendingHistoryIfPossible()
+        let hourly = hourlySource.filter { hourlyFields.contains($0.key) }
+        // Sorted keys keep the bytes (and so the digest) stable for the same content.
+        guard let content = try? JSONSerialization.data(withJSONObject: ["summary": relayed, "hourlyHR": hourly],
+                                                        options: [.sortedKeys]),
+              content.first == UInt8(ascii: "{") else { return nil }
+        let digest = SHA256.hash(data: content).map { String(format: "%02x", $0) }.joined()
+        var body = Data(#"{"updatedAtMs":\#(milliseconds(.now)),"#.utf8)
+        body.append(content.dropFirst())
+        return HistoryPayload(body: body, digest: digest)
     }
 
     private func sendPendingHistoryIfPossible() {
-        guard let configuration, let data = pendingHistory, historyTask == nil, Date.now >= retryAt else { return }
+        guard let configuration, let payload = pendingHistory, historyTask == nil, Date.now >= historyRetryAt else { return }
         pendingHistory = nil
+        sendingHistoryDigest = payload.digest
         historyTask = Task {
-            let sent = await send(data, kind: "history", configuration: configuration)
+            let outcome = await send(payload.body, kind: "history", configuration: configuration)
             guard !Task.isCancelled else { return }
             historyTask = nil
-            if !sent, pendingHistory == nil { pendingHistory = data }
-            if sent { sendPendingHistoryIfPossible() }
+            sendingHistoryDigest = nil
+            switch outcome {
+            case .sent:
+                sentHistoryDigest = payload.digest
+                sendPendingHistoryIfPossible()
+            case .retry:
+                historyRetryAt = .now.addingTimeInterval(15)
+                if pendingHistory == nil { pendingHistory = payload }
+            case .rejected:
+                rejectedHistoryDigest = payload.digest
+            }
         }
     }
 
-    @discardableResult
-    private func send(_ body: Data, kind: String, configuration: Configuration) async -> Bool {
-        guard let url = configuration.url else { return false }
+    private enum SendOutcome { case sent, retry, rejected }
+
+    private func send(_ body: Data, kind: String, configuration: Configuration) async -> SendOutcome {
+        guard let url = configuration.url else { return .rejected }
         var request = URLRequest(url: url.appendingPathComponent("v1").appendingPathComponent(kind))
         request.httpMethod = "PUT"
         request.setValue("Bearer " + configuration.token, forHTTPHeaderField: "Authorization")
@@ -214,24 +295,24 @@ final class RelayPublisher {
         request.httpBody = body
         do {
             let (_, code) = try await perform(request, ipv4: configuration.ipv4)
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return .retry }
             guard code == 204 else {
-                RingTrace.record("Desktop relay publish rejected status=\(code)")
+                RingTrace.record("Desktop relay publish rejected kind=\(kind) status=\(code)")
                 status = code == 401 ? "Check the publishing token" : "Relay is unavailable"
-                retryAt = .now.addingTimeInterval(15)
-                return false
+                // A 4xx means this request won't work as sent; only auth, timeout and
+                // rate-limit answers are worth trying again.
+                return (400...499).contains(code) && ![401, 408, 429].contains(code) ? .rejected : .retry
             }
             if status != "Publishing" || kind == "history" {
                 RingTrace.record("Desktop relay published \(kind)")
             }
             status = "Publishing"
-            return true
+            return .sent
         } catch {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return .retry }
             RingTrace.record("Desktop relay unavailable error=\(RingTrace.error(error))")
-            retryAt = .now.addingTimeInterval(15)
             status = "Relay is unavailable"
-            return false
+            return .retry
         }
     }
 
@@ -253,10 +334,14 @@ final class RelayPublisher {
         pendingLive = nil
         previousState = nil
         lastSend = .distantPast
-        retryAt = .distantPast
+        liveRetryAt = .distantPast
+        historyRetryAt = .distantPast
+        sendingHistoryDigest = nil
+        sentHistoryDigest = nil
+        rejectedHistoryDigest = nil
     }
 
-    private static func milliseconds(_ date: Date) -> Int64 {
+    nonisolated private static func milliseconds(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1_000).rounded())
     }
 
@@ -282,9 +367,18 @@ private final class RelayNetworkDelegate: NSObject, URLSessionTaskDelegate, @unc
     }
 }
 
-private nonisolated struct RelayCandidate: Hashable, Sendable {
+/// A relay found over Bonjour. Only adverts carrying a Tailnet IPv4 are kept, and
+/// setup always connects to that address directly, so a spoofed advert on the LAN
+/// can't point the phone at a public host.
+nonisolated struct RelayCandidate: Hashable, Sendable {
     let endpoint: String
-    let ipv4: String?
+    let ipv4: String
+
+    /// The full host name (and Tailnet address) to show before the user confirms.
+    var displayHost: String {
+        let host = URL(string: endpoint)?.host ?? endpoint
+        return "\(host) (\(ipv4))"
+    }
 }
 
 struct RelayPublisherView: View {
@@ -306,7 +400,7 @@ struct RelayPublisherView: View {
             Form {
                 Section {
                     ForEach(discovered, id: \.self) { candidate in
-                        Button("Set up on " + (URL(string: candidate.endpoint)?.host ?? candidate.endpoint)) {
+                        Button("Set up on " + candidate.displayHost) {
                             connectUsingTailscale(candidate.endpoint, ipv4: candidate.ipv4)
                         }
                         .disabled(connecting)
@@ -388,13 +482,12 @@ struct RelayPublisherView: View {
                 guard case .bonjour(let record) = result.metadata, let endpoint = record["endpoint"],
                       let address = RelayPublisher.Configuration(endpoint: endpoint, token: "").url,
                       address.port == 8443 else { return nil }
-                let ip = record["ipv4"].flatMap { DirectRelayHTTPS.isTailnetIPv4($0) ? $0 : nil }
+                // No Tailnet IPv4, no candidate: never reach a discovered relay by name.
+                guard let ip = record["ipv4"], DirectRelayHTTPS.isTailnetIPv4(ip) else { return nil }
                 return RelayCandidate(endpoint: address.absoluteString, ipv4: ip)
             }
             Task { @MainActor in
-                discovered = Dictionary(grouping: addresses, by: \.endpoint).values
-                    .compactMap { $0.first(where: { $0.ipv4 != nil }) ?? $0.first }
-                    .sorted { $0.endpoint < $1.endpoint }
+                discovered = Array(Set(addresses)).sorted { ($0.endpoint, $0.ipv4) < ($1.endpoint, $1.ipv4) }
                 if !discovered.isEmpty { finding = false }
             }
         }

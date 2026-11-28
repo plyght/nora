@@ -58,7 +58,13 @@ final class RingConnection {
         }
     }
 
-    private(set) var sleepThrottled = false
+    private(set) var sleepThrottled = false {
+        didSet {
+            #if os(iOS)
+            if sleepThrottled != oldValue { RelayPublisher.shared.setLiveSuspended(sleepThrottled) }
+            #endif
+        }
+    }
     private var sleepLease: ContinuousClock.Instant?
     private var sleepProbeDue: ContinuousClock.Instant?
     private var sleepRetryAfter: ContinuousClock.Instant?

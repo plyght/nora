@@ -189,13 +189,16 @@ final class AppModel {
         let tz = Int64(TimeZone.current.secondsFromGMT() / 3600)
         let device = DeviceStatus(name: "Your ring", lastSync: RingService.lastSync)
         do {
-            let fresh = try await Self.buildSnapshot(path: path, tz: tz, device: device)
+            let built = try await Self.buildSnapshot(path: path, tz: tz, device: device)
+            let fresh = built.snapshot
             guard mode == .ring, !fresh.days.isEmpty || !hasRingSnapshot else { return }
             snapshot = fresh
             if !fresh.days.isEmpty {
                 hasRingSnapshot = true
                 firstDataArrived()
                 Task.detached(priority: .utility) { SnapshotCache.save(fresh) }
+                // Uploads only when the history actually changed.
+                Task { await RelayPublisher.shared.offerHistory(summary: built.summary, hourlyHR: built.hourly, days: fresh.days) }
             }
         } catch {
             if mode == .ring { banner = error.localizedDescription }
@@ -204,13 +207,13 @@ final class AppModel {
 
     /// Summary building walks the whole database — keep it off the main actor.
     @concurrent
-    nonisolated private static func buildSnapshot(path: String, tz: Int64, device: DeviceStatus) async throws -> HealthSnapshot {
+    nonisolated private static func buildSnapshot(path: String, tz: Int64, device: DeviceStatus) async throws
+        -> (snapshot: HealthSnapshot, summary: Data, hourly: Data) {
         let summary = Data(summaryJson(dbPath: path, tzOffset: tz).utf8)
         let hourly = Data(hourlyHrJson(dbPath: path, tzOffset: tz, days: 30).utf8)
         let liveHeartRate = await LiveHeartRateStore.shared.history()
         let snapshot = try SummaryAdapter.snapshot(summary: summary, hourlyHR: hourly, liveHeartRate: liveHeartRate, device: device)
-        await RelayPublisher.shared.offerHistory(summary: summary, hourlyHR: hourly, days: snapshot.days)
-        return snapshot
+        return (snapshot, summary, hourly)
     }
 
     // MARK: Live
