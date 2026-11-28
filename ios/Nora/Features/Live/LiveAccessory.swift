@@ -10,10 +10,23 @@ struct LiveAccessory: View {
     var body: some View {
         let live = model.live
         let isLive = model.isShowingLiveHeartRate
+        let resting = model.mode == .ring && model.connection.sleepThrottled
         Button(action: open) {
             HStack(spacing: 10) {
-                HeartDot(beat: live.beatCount, active: isLive)
-                if let bpm = live.bpm {
+                if resting {
+                    Image(systemName: "moon.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Palette.sleep)
+                        .accessibilityHidden(true)
+                    Text("Resting while you sleep")
+                        .font(.system(size: 15, weight: .medium))
+                        .lineLimit(1)
+                } else {
+                    HeartDot(beat: live.beatCount, active: isLive)
+                }
+                if resting {
+                    EmptyView()
+                } else if let bpm = live.bpm {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
                             Text("\(Int(bpm.rounded()))")
