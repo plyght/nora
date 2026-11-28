@@ -115,6 +115,14 @@ struct TrendCard: View {
         .padding(.horizontal, Layout.gutter)
     }
 
+    private var xDomain: ClosedRange<Date> {
+        let calendar = Calendar.current
+        let end = calendar.startOfDay(for: days.last?.date ?? .now).addingTimeInterval(86_400 * 0.5)
+        let span = max(days.count, 7)
+        let start = calendar.date(byAdding: .day, value: -(span - 1), to: calendar.startOfDay(for: end)) ?? end
+        return start.addingTimeInterval(-86_400 * 0.5)...end
+    }
+
     private var chart: some View {
         Chart {
             if let baseline {
@@ -132,6 +140,10 @@ struct TrendCard: View {
                         .foregroundStyle(metric.tint)
                         .lineStyle(ChartStyle.line)
                         .interpolationMethod(.monotone)
+                    // A dot per reading: a lone day (or a gap) still shows up.
+                    PointMark(x: .value("day", p.date, unit: .day), y: .value(title, p.value))
+                        .foregroundStyle(metric.tint)
+                        .symbolSize(points.count < 4 ? 36 : 14)
                 }
             }
             if let selected {
@@ -140,6 +152,9 @@ struct TrendCard: View {
             }
         }
         .chartXSelection(value: $selected)
+        // At least a week wide, ending on the latest day: a short history sits at
+        // the right with room to grow (one day alone would give a zero-width axis).
+        .chartXScale(domain: xDomain)
         .chartYScale(domain: .automatic(includesZero: bars))
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
