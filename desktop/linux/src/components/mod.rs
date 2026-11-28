@@ -194,7 +194,7 @@ pub fn button(
 ) -> Stateful<Div> {
     let (bg, fg, hover) = match kind {
         ButtonKind::Primary => (t.text, t.canvas, t.text.opacity(0.88)),
-        ButtonKind::Secondary => (t.raised, t.text, t.raised.blend(t.wash(0.06))),
+        ButtonKind::Secondary => (t.selected(), t.text, t.selected().blend(t.wash(0.06))),
         ButtonKind::Quiet => (gpui::transparent_black(), t.text_secondary, t.wash(0.06)),
     };
     div()
@@ -234,7 +234,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         .p(px(2.0))
         .gap(px(2.0))
         .rounded(RADIUS_CONTROL)
-        .bg(t.raised)
+        .bg(t.selected())
         .children(options.iter().enumerate().map(|(index, (value, title))| {
             let value = *value;
             let active = value == selected;

@@ -273,7 +273,7 @@ impl Nora {
                     .px(px(12.0))
                     .rounded(px(10.0))
                     .cursor_pointer()
-                    .when(active, |this| this.bg(t.raised))
+                    .when(active, |this| this.bg(t.selected()))
                     .when(!active, |this| this.hover(move |style| style.bg(hover)))
                     .child(
                         div()
@@ -682,7 +682,7 @@ pub fn vitals_card(frame: &Frame<'_>, night: &serde_json::Value, title: &str) ->
     tiles.push(tile(
         &t,
         "Temperature",
-        temperature.map_or_else(|| "—".into(), |value| format!("{value:+.1}")),
+        temperature.map_or_else(|| "—".into(), health::signed),
         "°C",
         t.temperature,
         Some("vs. your baseline".into()),

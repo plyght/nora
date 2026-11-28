@@ -10,6 +10,7 @@ use crate::{
         Icon, caption, card, card_header, changing,
         charts::{LineSpec, hypnogram, line_chart, resample},
         empty, figure, label,
+        rings::score_badge,
     },
     health,
     pages::{clock, hour_labels, today::contributors},
@@ -65,44 +66,44 @@ impl Nora {
         }
         let hero = card(&t)
             .when(frame.columns > 1, |this| this.h_full())
-            .child(card_header(
-                &t,
-                "Asleep",
-                score.value.map(|value| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().size(px(8.0)).rounded_full().bg(t.sleep))
-                        .child(
-                            div()
-                                .text_size(text::LABEL)
-                                .text_color(t.text_secondary)
-                                .child("Sleep score"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(17.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .font_features(tabular())
-                                .child(format!("{value:.0}")),
-                        )
-                        .into_any_element()
-                }),
-            ))
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_start()
+                    .justify_between()
                     .gap(space(2.0))
-                    .child(changing(
-                        figure(&t, health::duration(asleep), None, text::HERO, t.text),
-                        SharedString::from(format!("asleep-{}", day.date)),
-                        frame.reduce_motion,
-                    ))
-                    .children(stage_bar(frame, night)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(text::TITLE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .min_h(px(28.0))
+                                    .flex()
+                                    .items_center()
+                                    .child("Asleep"),
+                            )
+                            .child(changing(
+                                figure(&t, health::duration(asleep), None, text::HERO, t.text),
+                                SharedString::from(format!("asleep-{}", day.date)),
+                                frame.reduce_motion,
+                            )),
+                    )
+                    .children(score.value.map(|value| {
+                        score_badge(
+                            &t,
+                            value,
+                            t.sleep,
+                            "Sleep score",
+                            SharedString::from(format!("sleep-badge-{}", day.date)),
+                            frame.reduce_motion,
+                        )
+                    })),
             )
-            .when(frame.columns > 1, |this| this.child(div().flex_1()))
+            .children(stage_bar(frame, night))
             .child(
                 div()
                     .flex()

@@ -124,8 +124,8 @@ fn format_tick(value: f64, decimals: usize) -> String {
 
 fn axis_text(t: &Theme, value: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(11.0))
-        .line_height(px(14.0))
+        .text_size(px(12.0))
+        .line_height(px(16.0))
         .font_features(tabular())
         .text_color(t.text_tertiary)
         .child(value.into())
@@ -177,7 +177,7 @@ fn y_axis(
             axis_text(t, format!("{}{suffix}", format_tick(*tick, decimals)))
                 .absolute()
                 .left(px(10.0))
-                .top(px((1.0 - fraction) * height - 7.0))
+                .top(px((1.0 - fraction) * height - 8.0))
         }))
 }
 

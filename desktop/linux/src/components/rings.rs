@@ -4,8 +4,73 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use gpui::{
-    Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled, Window, canvas, point, px,
+    AnyElement, Bounds, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
+    SharedString, Styled, Window, canvas, div, point, px,
 };
+
+use crate::theme::{Theme, tabular, text};
+
+/// A small single score ring with its number inside, for page heroes.
+pub fn score_badge(
+    t: &Theme,
+    value: f64,
+    color: Hsla,
+    caption: &'static str,
+    key: SharedString,
+    reduce_motion: bool,
+) -> AnyElement {
+    const SIZE: f32 = 64.0;
+    const BAND: f32 = 6.0;
+    let track = t.track(color);
+    let ring = super::reveal(
+        div().size(px(SIZE)).flex_none(),
+        key,
+        900,
+        reduce_motion,
+        move |el, delta| {
+            el.child(
+                canvas(
+                    move |_, _, _| (),
+                    move |bounds: Bounds<Pixels>, _, window, _| {
+                        let center = bounds.center();
+                        paint_annulus(window, center, SIZE / 2.0, BAND, track);
+                        let end = (((value / 100.0) as f32).clamp(0.0, 1.0) * delta).max(0.004);
+                        paint_arc_band(window, center, SIZE / 2.0, BAND, 0.0, end, color);
+                    },
+                )
+                .size(px(SIZE)),
+            )
+        },
+    );
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.0))
+        .flex_none()
+        .child(
+            div().relative().size(px(SIZE)).child(ring).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(19.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_features(tabular())
+                    .text_color(t.text)
+                    .child(format!("{value:.0}")),
+            ),
+        )
+        .child(
+            div()
+                .text_size(text::CAPTION)
+                .text_color(t.text_tertiary)
+                .child(caption),
+        )
+        .into_any_element()
+}
 
 /// Fills the section of a ring band between `start` and `end` (fractions of a turn,
 /// clockwise from 12 o'clock). `outer` is the outer radius, `thickness` the band width.

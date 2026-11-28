@@ -86,7 +86,7 @@ impl Trend {
     fn format(self, value: f64) -> String {
         match self {
             Self::Sleep => health::duration(Some(value * 3600.0)),
-            Self::Temperature => format!("{value:+.1}"),
+            Self::Temperature => health::signed(value),
             Self::Steps | Self::Activity => health::grouped(value),
             _ => format!("{value:.0}"),
         }
@@ -245,7 +245,7 @@ impl Nora {
                     .px(px(12.0))
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .when(active, |this| this.bg(t.raised))
+                    .when(active, |this| this.bg(t.selected()))
                     .when(!active, |this| this.hover(move |style| style.bg(hover)))
                     .child(
                         div()

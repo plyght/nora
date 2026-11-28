@@ -139,6 +139,16 @@ impl Theme {
         color.opacity(if self.dark() { 0.16 } else { 0.18 })
     }
 
+    /// Background of a selected row or nav item. In light mode the raised tone is
+    /// too close to the surface, so a neutral wash keeps the selection visible.
+    pub fn selected(&self) -> Hsla {
+        if self.dark() {
+            self.raised
+        } else {
+            self.text.opacity(0.07)
+        }
+    }
+
     /// Selection / hover wash for controls.
     pub fn wash(&self, strength: f32) -> Hsla {
         self.text.opacity(strength)

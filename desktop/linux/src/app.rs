@@ -395,7 +395,7 @@ impl Nora {
                 .text_size(text::BODY)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active { t.text } else { t.text_secondary })
-                .when(active, |this| this.bg(t.raised))
+                .when(active, |this| this.bg(t.selected()))
                 .when(!active, |this| {
                     let hover = t.wash(0.04);
                     this.hover(move |style| style.bg(hover))
@@ -752,7 +752,7 @@ fn day_stepper(nora: &Nora, frame: &Frame<'_>, cx: &mut Context<Nora>) -> Option
             .gap(px(2.0))
             .p(px(2.0))
             .rounded(px(8.0))
-            .bg(t.raised)
+            .bg(t.selected())
             .child(stepper_arrow(
                 nora,
                 &t,

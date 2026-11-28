@@ -9,6 +9,7 @@ use crate::{
         Icon, caption, card, card_header, changing,
         charts::{BarSpec, bar_chart},
         empty, figure, label,
+        rings::score_badge,
     },
     health,
     pages::{prior_activity, today::contributors},
@@ -83,38 +84,49 @@ impl Nora {
         }
         let hero = card(&t)
             .when(frame.columns > 1, |this| this.h_full())
-            .justify_between()
-            .child(card_header(
-                &t,
-                "Steps",
-                score.value.map(|value| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().size(px(8.0)).rounded_full().bg(t.activity))
-                        .child(label(&t, "Activity score"))
-                        .child(
-                            div()
-                                .text_size(px(17.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .font_features(tabular())
-                                .child(format!("{value:.0}")),
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(space(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(text::TITLE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .min_h(px(28.0))
+                                    .flex()
+                                    .items_center()
+                                    .child("Steps"),
+                            )
+                            .child(changing(
+                                figure(
+                                    &t,
+                                    steps.map_or_else(|| "—".into(), thousands),
+                                    None,
+                                    text::HERO,
+                                    t.text,
+                                ),
+                                SharedString::from(format!("steps-{}", day.date)),
+                                frame.reduce_motion,
+                            )),
+                    )
+                    .children(score.value.map(|value| {
+                        score_badge(
+                            &t,
+                            value,
+                            t.activity,
+                            "Activity score",
+                            SharedString::from(format!("activity-badge-{}", day.date)),
+                            frame.reduce_motion,
                         )
-                        .into_any_element()
-                }),
-            ))
-            .child(changing(
-                figure(
-                    &t,
-                    steps.map_or_else(|| "—".into(), thousands),
-                    None,
-                    text::HERO,
-                    t.text,
-                ),
-                SharedString::from(format!("steps-{}", day.date)),
-                frame.reduce_motion,
-            ))
+                    })),
+            )
             .child(
                 div()
                     .flex()
