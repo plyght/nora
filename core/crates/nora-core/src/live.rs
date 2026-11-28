@@ -285,7 +285,7 @@ pub fn stress_index(bpm: f64, rmssd_ms: f64, baseline: LiveBaseline) -> f64 {
     (100.0 * (0.5 * hr_part + 0.5 * hrv_part)).clamp(0.0, 100.0)
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
@@ -438,7 +438,7 @@ impl LiveRestore {
     }
 }
 
-fn valid_hr_status(status: &oura_link::client::FeatureStatus) -> bool {
+pub(crate) fn valid_hr_status(status: &oura_link::client::FeatureStatus) -> bool {
     status.mode <= feature_mode::CONNECTED_LIVE
         && status.subscription
             & !(subscription_mode::STATE | subscription_mode::LATEST | subscription_mode::FEATURE_DATA)
@@ -524,6 +524,23 @@ impl RingSession {
         }
         // While this call runs, sync's rest watchdog leaves DAYTIME_HR alone.
         let _running = crate::LiveRunning::enter(&self.live_running);
+        // A passive call owns the subscription: end it and let its teardown put
+        // the original back first, or live would record passive's LATEST as the
+        // user's original.
+        if self.passive_running.load(std::sync::atomic::Ordering::SeqCst) {
+            self.stop_passive();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while self.passive_running.load(std::sync::atomic::Ordering::SeqCst) {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(SyncError::Failed("passive session did not stop".into()));
+                }
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => return Err(SyncError::Interrupted { reason: "cancelled before live setup".into() }),
+                    _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                }
+            }
+        }
 
         // Setup waits for any running history drain (both apps start live before
         // syncing, so this is normally free) so feature writes never interleave
