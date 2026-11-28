@@ -122,10 +122,11 @@ fn provide(directory: &Path, query: Query) -> Result<Value, String> {
                             .then_some(preferences.last_sync)
                             .flatten()
                     });
-                    let (summary, hourly) = storage::summaries(&path);
-                    if summary.get("error").is_some() || hourly.get("error").is_some() {
-                        return Err("Nora couldn't read the saved direct-ring history.".to_owned());
-                    }
+                    let tz_offset = i64::from(Local::now().offset().local_minus_utc() / 3600);
+                    let (summary, hourly) = nora_core::health_history_read_only(
+                        &path, tz_offset, days,
+                    )
+                    .map_err(|_| "Nora couldn't read the saved direct-ring history.".to_owned())?;
                     (summary, hourly, updated)
                 }
             };
@@ -510,6 +511,64 @@ mod tests {
             assert_eq!(data["readings"].as_array().unwrap().len(), 1);
             assert_eq!(data["readings"][0]["bpm"], bpm);
         }
+    }
+
+    #[test]
+    fn direct_history_reads_a_legacy_store_without_upgrading_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().into()).unwrap();
+        let path = store.database("test-ring");
+        let now = Utc::now().timestamp();
+        {
+            let database = Connection::open(&path).unwrap();
+            database
+                .execute_batch(
+                    "CREATE TABLE events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        serial TEXT NOT NULL,
+                        tag INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        ring_timestamp INTEGER NOT NULL,
+                        body BLOB NOT NULL,
+                        decoded_json TEXT,
+                        captured_unix INTEGER NOT NULL,
+                        UNIQUE(serial, tag, ring_timestamp, body)
+                    );",
+                )
+                .unwrap();
+            for (tag, name, timestamp, decoded) in [
+                (0x42, "time_sync", 0, json!({"unix_time": now - 1_800})),
+                (
+                    0x80,
+                    "green_ibi_quality_event",
+                    3_000,
+                    json!({"hr_bpm": [72]}),
+                ),
+            ] {
+                database
+                    .execute(
+                        "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                         VALUES ('test-ring', ?1, ?2, ?3, X'00', ?4, ?5)",
+                        (tag, name, timestamp, decoded.to_string(), now),
+                    )
+                    .unwrap();
+            }
+        }
+        let before = fs::read(&path).unwrap();
+        let data = provide(
+            root.path(),
+            Query::History {
+                source: Source::Direct,
+                days: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(data["hourly_heart_rate"][0]["median"], 72.0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let (summary, _) = storage::summaries(&path);
+        assert!(summary["error"].is_null());
+        let database = Connection::open(&path).unwrap();
+        assert!(storage::has_table(&database, "store_meta").unwrap());
     }
 
     #[test]

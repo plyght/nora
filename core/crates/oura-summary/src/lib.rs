@@ -2075,6 +2075,23 @@ pub fn build_summary(
     tz: impl Into<OffsetHours>,
     runner: &dyn ModelRunner,
 ) -> Result<Value> {
+    build_summary_from_store(db, tz, runner, true)
+}
+
+pub fn build_summary_read_only(
+    db: &Path,
+    tz: impl Into<OffsetHours>,
+    runner: &dyn ModelRunner,
+) -> Result<Value> {
+    build_summary_from_store(db, tz, runner, false)
+}
+
+fn build_summary_from_store(
+    db: &Path,
+    tz: impl Into<OffsetHours>,
+    runner: &dyn ModelRunner,
+    migrate: bool,
+) -> Result<Value> {
     let tz = tz.into().0;
     anyhow::ensure!(
         tz.is_finite() && (-24.0..=24.0).contains(&tz),
@@ -2087,7 +2104,9 @@ pub fn build_summary(
     });
     let db = db_abs.as_path();
     let demo = read_profile(db);
-    let _ = Store::migrate_if_writable(db);
+    if migrate {
+        let _ = Store::migrate_if_writable(db);
+    }
     let store = Store::open_read_only(db).context("opening DB")?;
     let events = store.decoded_events().context("reading events")?;
     if events.is_empty() {

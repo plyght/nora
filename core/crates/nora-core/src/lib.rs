@@ -68,6 +68,18 @@ pub fn hourly_hr_json(db_path: String, tz_offset: i64, days: u32) -> String {
     }
 }
 
+pub fn health_history_read_only(
+    db: &std::path::Path,
+    tz_offset: i64,
+    days: u32,
+) -> Result<(serde_json::Value, serde_json::Value), String> {
+    let summary = oura_summary::build_summary_read_only(db, tz_offset, &oura_summary::NoModelRunner)
+        .map_err(|error| error.to_string())?;
+    let hourly =
+        oura_summary::hourly_hr::hourly_hr(db, tz_offset, days).map_err(|error| error.to_string())?;
+    Ok((summary, hourly))
+}
+
 /// Write a clean single-file copy of the database to `dest_path` — the export half of
 /// backup/restore.
 ///
