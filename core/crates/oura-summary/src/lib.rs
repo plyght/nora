@@ -520,6 +520,23 @@ fn median_of(values: &[f64]) -> Option<f64> {
     })
 }
 
+fn binned_in_bed_pulse(
+    start_ds: i64,
+    packets: &std::collections::BTreeMap<i64, Vec<f64>>,
+) -> Vec<(i64, f64)> {
+    let mut bins = std::collections::BTreeMap::<i64, (i64, Vec<f64>)>::new();
+    for (&at, values) in packets {
+        let window = (at - start_ds).div_euclid(3_000);
+        let bin = bins.entry(window).or_default();
+        bin.0 = at;
+        bin.1.extend(values);
+    }
+    bins.into_values()
+        .filter(|(_, values)| values.len() >= 4)
+        .filter_map(|(at, values)| median_of(&values).map(|bpm| (at, bpm)))
+        .collect()
+}
+
 fn nightly_skin_temp(temps_c: &[f64]) -> Option<f64> {
     let centi: Vec<u16> = temps_c
         .iter()
@@ -551,6 +568,7 @@ struct Night {
     // hypnogram stage.
     hrv_t: Vec<(i64, f64)>,
     hr_t: Vec<(i64, f64)>,
+    in_bed_pulse: std::collections::BTreeMap<i64, Vec<f64>>,
     // timestamped twins of `spo2`/`temp`/`motion` for the time-true `series_t` lanes;
     // samples packed in one event sit at that event's time.
     spo2_t: Vec<(i64, f64)>,
@@ -2345,6 +2363,22 @@ fn build_summary_from_store(
             Err(_) => continue,
         };
         match n {
+            "green_ibi_quality_event" => {
+                let night = &mut nights[idx];
+                if !(night.start_ds..=night.end_ds).contains(ds) {
+                    continue;
+                }
+                let beats: Vec<_> = v["hr_bpm"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_f64)
+                    .filter(|bpm| (30.0..=240.0).contains(bpm))
+                    .collect();
+                if !beats.is_empty() {
+                    night.in_bed_pulse.insert(*ds, beats);
+                }
+            }
             "hrv_event" => {
                 // Each array element is an `interval_min`-minute average; the event's
                 // ring timestamp marks the packet's LAST sample, so the averages walk
@@ -2550,6 +2584,17 @@ fn build_summary_from_store(
                 hyp.map(|h| h["wake_pct"].clone()).unwrap_or(Value::Null),
             )
         };
+        let bedside_pulse;
+        let (plot_hr, plot_hr_t, plot_hr_source) = if nt.hr_t.is_empty() {
+            bedside_pulse = binned_in_bed_pulse(nt.start_ds, &nt.in_bed_pulse);
+            (
+                bedside_pulse.iter().map(|&(_, bpm)| bpm).collect(),
+                bedside_pulse.as_slice(),
+                (!bedside_pulse.is_empty()).then_some("in_bed_pulse"),
+            )
+        } else {
+            (nt.hr.clone(), nt.hr_t.as_slice(), Some("nightly_hrv"))
+        };
         let stage_cells = (!full_stages.is_empty()).then(|| downsample_codes(&full_stages, 120));
         let complete_staging =
             !full_stages.is_empty() && full_stages.iter().all(|c| (1..=4).contains(c));
@@ -2682,7 +2727,7 @@ fn build_summary_from_store(
             // stacked polysomnograph (empty arrays stay out of the way when absent).
             "stages_full": (!full_stages.is_empty()).then_some(full_stages),
             "series": {
-                "hr": series(&nt.hr, 0),
+                "hr": series(&plot_hr, 0),
                 "hrv": series(&nt.rmssd, 0),
                 "temp": series(&nt.temp, 2),
                 "temp_span": temp_span,
@@ -2694,7 +2739,7 @@ fn build_summary_from_store(
             // the same lanes as time-true [unix_s, value] points (gaps stay gaps), for
             // charts that share a time axis; `series` above keeps its iOS contract
             "series_t": {
-                "hr": timed(&nt.hr_t, 0),
+                "hr": timed(plot_hr_t, 0),
                 "hrv": timed(&nt.hrv_t, 0),
                 "temp": timed(&nt.temp_t, 2),
                 "spo2": timed(&nt.spo2_t, 0),
@@ -2722,6 +2767,7 @@ fn build_summary_from_store(
             }) } else { Value::Null },
             "breath_rate": night_breath.map(|b| (b * 10.0).round() / 10.0),
         });
+        night_json["heart_rate_source"] = json!(plot_hr_source);
         night_json["stages_5min"] = json!(stages_5min);
         night_json["stages_t0_unix"] = json!(stages_t0_unix);
         nights_json.push(night_json);
@@ -3274,6 +3320,20 @@ mod tests {
             ]
         );
         assert!(battery_history(&[], 14).is_empty());
+    }
+
+    #[test]
+    fn in_bed_pulse_uses_observed_times_and_leaves_empty_bins_unfilled() {
+        let packets = std::collections::BTreeMap::from([
+            (100, vec![60.0, 62.0]),
+            (150, vec![64.0, 68.0]),
+            (3_200, vec![80.0]),
+            (6_200, vec![56.0, 58.0, 60.0, 63.0]),
+        ]);
+        assert_eq!(
+            binned_in_bed_pulse(100, &packets),
+            vec![(150, 63.0), (6_200, 59.0)]
+        );
     }
 
     #[test]

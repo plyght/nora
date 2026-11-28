@@ -20,19 +20,20 @@ nonisolated enum Scoring {
     // MARK: Sleep
 
     static func sleep(_ night: SleepNight?, baselines: Baselines) -> Score {
-        guard let n = night, n.totalSleep > 3600 || n.coreScore != nil else { return .empty }
-        let hours = n.totalSleep / 3600
+        guard let n = night, let totalSleep = n.totalSleep, let efficiency = n.efficiency, let latency = n.latency,
+              totalSleep > 3600 || n.coreScore != nil else { return .empty }
+        let hours = totalSleep / 3600
         let contributors = [
-            Contributor(title: "Total sleep", value: Format.duration(n.totalSleep),
+            Contributor(title: "Total sleep", value: Format.duration(totalSleep),
                         fraction: ramp(hours, from: 5, to: max(8.2, baselines.sleepHours + 0.4))),
-            Contributor(title: "Efficiency", value: "\(Int(n.efficiency * 100))%",
-                        fraction: ramp(n.efficiency, from: 0.75, to: 0.96)),
+            Contributor(title: "Efficiency", value: "\(Int(efficiency * 100))%",
+                        fraction: ramp(efficiency, from: 0.75, to: 0.96)),
             Contributor(title: "Deep sleep", value: Format.duration(n.duration(.deep)),
                         fraction: ramp(n.fraction(.deep), from: 0.08, to: 0.21)),
             Contributor(title: "REM sleep", value: Format.duration(n.duration(.rem)),
                         fraction: ramp(n.fraction(.rem), from: 0.12, to: 0.25)),
-            Contributor(title: "Latency", value: Format.duration(n.latency),
-                        fraction: n.latency < 60 * 5 ? 0.75 : 1 - ramp(n.latency / 60, from: 20, to: 60)),
+            Contributor(title: "Latency", value: Format.duration(latency),
+                        fraction: latency < 60 * 5 ? 0.75 : 1 - ramp(latency / 60, from: 20, to: 60)),
             Contributor(title: "Timing", value: n.start.formatted(.dateTime.hour().minute()),
                         fraction: timing(n.start)),
         ]

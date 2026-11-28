@@ -151,6 +151,10 @@ nonisolated final class ProgressBridge: SyncProgressListener, @unchecked Sendabl
     init(_ handler: @escaping @MainActor (String, UInt64, UInt32) -> Void) { self.handler = handler }
 
     func onProgress(stage: String, bytesLeft: UInt64, eventsSynced: UInt32) {
+        if stage.hasPrefix("sleep_check_status:") {
+            RingTrace.record("Ring \(stage)")
+            return
+        }
         let h = handler
         Task { @MainActor in h(stage, bytesLeft, eventsSynced) }
     }

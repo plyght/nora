@@ -783,7 +783,11 @@ impl RingSession {
         // it postprocesses a sleep — not while it is recording one. Triggering it here
         // gives the ring the whole drain to finish, so a fast postprocess lands in this
         // sync rather than the next. Fire-and-forget: a refusal is not a sync failure.
-        let _ = client.check_sleep_analysis(false).await;
+        let sleep_check = match client.check_sleep_analysis(false).await {
+            Ok(status) => format!("sleep_check_status:{status}"),
+            Err(_) => "sleep_check_status:unavailable".into(),
+        };
+        progress.on_progress(sleep_check, 0, 0);
         let serial = client.serial().await.unwrap_or_else(|_| "unknown".into());
         let info = client.firmware().await.ok();
 
