@@ -389,18 +389,28 @@ impl LiveRestore {
     /// Recorded *before* the write: a write whose response is lost may still have
     /// been applied, and restoring the original value is a no-op otherwise. Only
     /// the first observation counts — later ones see Nora's own changes.
-    ///
-    /// A ring that is *already* CONNECTED_LIVE when Nora first looks is a leftover
-    /// of an earlier session that never reached teardown (app killed, link lost):
-    /// nobody configures that mode on purpose and it is battery-hungry, so it is
-    /// put back to the ring's default `AUTOMATIC`.
     fn note_mode(&mut self, original: u8) {
         if self.mode.is_none() {
-            self.mode = Some(if original == feature_mode::CONNECTED_LIVE {
-                feature_mode::AUTOMATIC
-            } else {
-                original
-            });
+            self.mode = Some(original);
+        }
+    }
+
+    /// Record the status live setup first sees. A ring that is *already*
+    /// CONNECTED_LIVE is a leftover of an earlier session that never reached
+    /// teardown (app killed, link lost): nobody configures that mode on purpose and
+    /// it is battery-hungry, so teardown puts it back to the ring's rest state as
+    /// last recorded by a sync (`rest`), or `AUTOMATIC` with subscription OFF when
+    /// none is known.
+    fn note_initial(&mut self, mode: u8, subscription: u8, rest: Option<crate::RestState>) {
+        if mode == feature_mode::CONNECTED_LIVE {
+            let target = rest.unwrap_or_default();
+            self.mode.get_or_insert(target.mode);
+            if subscription != target.subscription {
+                self.subscription.get_or_insert(target.subscription);
+            }
+        } else {
+            self.note_mode(mode);
+            self.note_subscription(subscription);
         }
     }
 
@@ -512,6 +522,8 @@ impl RingSession {
         if let Some(reason) = stop.borrow().clone() {
             return Err(SyncError::Interrupted { reason });
         }
+        // While this call runs, sync's rest watchdog leaves DAYTIME_HR alone.
+        let _running = crate::LiveRunning::enter(&self.live_running);
 
         // Setup waits for any running history drain (both apps start live before
         // syncing, so this is normally free) so feature writes never interleave
@@ -549,7 +561,8 @@ impl RingSession {
                     return Err(SyncError::Failed("unexpected heart rate feature status".into()));
                 }
                 // Record originals *before* each write (see `LiveRestore`).
-                note(&|r| r.note_mode(status.mode));
+                let rest = *self.rest.lock().unwrap_or_else(|e| e.into_inner());
+                note(&|r| r.note_initial(status.mode, status.subscription, rest));
                 if status.mode != feature_mode::CONNECTED_LIVE {
                     client.set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE).await
                         .map_err(|e| SyncError::Failed(e.to_string()))?;
@@ -809,10 +822,28 @@ mod tests {
             ]
         );
 
-        // A leftover live mode from an interrupted session goes back to AUTOMATIC.
+        // A leftover live mode from an interrupted session goes back to the rest
+        // state a sync recorded, or AUTOMATIC + subscription OFF when unknown.
         let mut restore = LiveRestore::default();
-        restore.note_mode(feature_mode::CONNECTED_LIVE);
-        assert_eq!(restore.mode, Some(feature_mode::AUTOMATIC));
+        restore.note_initial(feature_mode::CONNECTED_LIVE, subscription_mode::LATEST, None);
+        assert_eq!(
+            restore,
+            LiveRestore {
+                mode: Some(feature_mode::AUTOMATIC),
+                subscription: Some(subscription_mode::OFF)
+            }
+        );
+        let rest = crate::RestState { mode: feature_mode::REQUESTED, subscription: subscription_mode::LATEST };
+        let mut restore = LiveRestore::default();
+        restore.note_initial(feature_mode::CONNECTED_LIVE, subscription_mode::LATEST, Some(rest));
+        assert_eq!(restore, LiveRestore { mode: Some(feature_mode::REQUESTED), subscription: None });
+        // A normal ring: originals as read.
+        let mut restore = LiveRestore::default();
+        restore.note_initial(feature_mode::AUTOMATIC, subscription_mode::STATE, Some(rest));
+        assert_eq!(
+            restore,
+            LiveRestore { mode: Some(feature_mode::AUTOMATIC), subscription: Some(subscription_mode::STATE) }
+        );
 
         // Setup failed before reading status: nothing is written back.
         assert!(LiveRestore::default().frames().is_empty());
