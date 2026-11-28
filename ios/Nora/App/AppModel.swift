@@ -207,6 +207,7 @@ final class AppModel {
     nonisolated private static func buildSnapshot(path: String, tz: Int64, device: DeviceStatus) async throws -> HealthSnapshot {
         let summary = Data(summaryJson(dbPath: path, tzOffset: tz).utf8)
         let hourly = Data(hourlyHrJson(dbPath: path, tzOffset: tz, days: 30).utf8)
+        await RelayPublisher.shared.offerHistory(summary: summary, hourlyHR: hourly)
         let liveHeartRate = await LiveHeartRateStore.shared.history()
         return try SummaryAdapter.snapshot(summary: summary, hourlyHR: hourly, liveHeartRate: liveHeartRate, device: device)
     }
@@ -337,6 +338,7 @@ final class AppModel {
         connection.stop()
         live.stop()
         live.clearRingHistory()
+        RelayPublisher.shared.disable()
         restoredLiveHistory = false
         ring.forget()
         SnapshotCache.clear()

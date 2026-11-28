@@ -74,6 +74,7 @@ final class LiveFeed {
 
     /// The live session paused (for a sync); keep the numbers on screen.
     func detach() {
+        publishRelay(state: "idle")
         ringSessionID = nil
         liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, readingAt: lastReadingAt, streaming: false, finish: finish)
         stopper = nil
@@ -83,6 +84,7 @@ final class LiveFeed {
     func update(state new: State) {
         state = new
         if new == .noSignal {
+            publishRelay(state: "noSignal")
             liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, readingAt: lastReadingAt, streaming: false, finish: finish)
         }
     }
@@ -94,6 +96,14 @@ final class LiveFeed {
                                  bpm: beat.smoothedBpm, hrv: beat.rmssdMs, stress: beat.stress)
         )
         ingest(beat)
+        publishRelay(state: "streaming")
+    }
+
+    private func publishRelay(state: String) {
+        #if os(iOS)
+        guard ringSessionID != nil else { return }
+        RelayPublisher.shared.offerLive(bpm: bpm, hrv: rmssd, stress: stress, at: lastReadingAt, state: state)
+        #endif
     }
 
     func restoreRecent(_ readings: [LiveHeartRateReading]) {

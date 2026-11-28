@@ -49,6 +49,7 @@ final class NoraAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        RelayPublisher.shared.importLocalProvisioning()
         model.prepareRingAtLaunch()
         return true
     }

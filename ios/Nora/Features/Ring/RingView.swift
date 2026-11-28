@@ -6,9 +6,11 @@ struct RingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmForget = false
     @State private var showFind = false
+    @State private var showRelay = false
     @State private var importing = false
     @State private var hasCustomModel = Ring3DScene.customModelURL != nil
     @AppStorage("ring.keepModelMaterials") private var keepModelMaterials = false
+    @AppStorage("nora.developerOptions") private var developerOptions = false
     @AppStorage("liveActivity.enabled") private var liveActivityOn = true
 
     var body: some View {
@@ -44,8 +46,27 @@ struct RingView: View {
                     .buttonStyle(.pressable)
                     .padding(.horizontal, 16)
                     .sheet(isPresented: $showFind) { FindRingView() }
-                    if model.mode == .ring { backgroundSection }
+                    if model.mode == .ring {
+                        backgroundSection
+                    }
                     liveActivitySection
+
+                    if model.mode == .ring {
+                        Card(padding: 16) {
+                            Toggle("Developer options", isOn: $developerOptions)
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    if model.mode == .ring && developerOptions {
+                        Button { showRelay = true } label: {
+                            Card(padding: 4) {
+                                row("network", "Desktop relay", detail: RelayPublisher.shared.status)
+                            }
+                        }
+                        .buttonStyle(.pressable)
+                        .padding(.horizontal, 16)
+                        .sheet(isPresented: $showRelay) { RelayPublisherView() }
+                    }
 
                     VStack(alignment: .leading, spacing: 14) {
                         SectionHeader(title: "Finish")
@@ -71,8 +92,9 @@ struct RingView: View {
                         SectionHeader(title: "Data")
                         Card(padding: 4) {
                             VStack(spacing: 0) {
-                                row("lock.shield", "Stored on this iPhone only",
-                                    detail: "Nora never uploads your health data.")
+                                row("lock.shield", "Stored locally",
+                                    detail: RelayPublisher.shared.configuration == nil
+                                        ? "Desktop sharing is off." : "Shared with your private desktop relay.")
                                 Divider().overlay(Palette.hairline).padding(.leading, 52)
                                 row("square.and.arrow.up", "Export database", detail: "SQLite, readable by open_oura tools")
                                     .opacity(model.mode == .ring ? 1 : 0.4)

@@ -1,0 +1,25 @@
+[package]
+name = "nora-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+async-trait = "0.1"
+btleplug = "0.11"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hex = "0.4"
+nora-core = { path = "../../core/crates/nora-core" }
+oura-link = { path = "../../core/crates/oura-link" }
+ring = "0.17"
+rusqlite = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "1"
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "json"] }
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }

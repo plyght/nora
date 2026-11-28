@@ -1,0 +1,23 @@
+[package]
+name = "Nora"
+version = "0.1.0"
+
+[app]
+bundle_id = "com.plyght.nora.desktop"
+deployment_target = "15.0"
+sources = ".brisk-staging/Sources"
+frameworks = ["SwiftUI", "AppKit", "Charts", "CoreBluetooth", "Security", "OSLog", "SceneKit"]
+linker_flags = ["-L.brisk-staging/FFI", "-lnora_core", "-lsqlite3"]
+swift_flags = ["-swift-version", "5", "-I", ".brisk-staging/FFI"]
+
+[app.info]
+CFBundleDisplayName = "Nora"
+NSHighResolutionCapable = true
+NSBluetoothAlwaysUsageDescription = "Nora connects to your ring to keep its measurements and history on this Mac."
+NSBluetoothPeripheralUsageDescription = "Nora connects to your ring to keep its measurements and history on this Mac."
+
+[build]
+platform = "macos"
+
+[signing]
+identity = "-"

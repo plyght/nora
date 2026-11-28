@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nora
+GenericName=Ring Health
+Exec=nora-linux
+Terminal=false
+Categories=Utility;
+StartupNotify=true

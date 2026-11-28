@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+project="$PWD"
+root="$(cd ../.. && pwd)"
+staging="$project/.brisk-staging"
+mkdir -p "$staging/Sources" "$staging/FFI"
+if command -v rustup >/dev/null; then
+    rust_bin="$(dirname "$(rustup which rustc)")"
+    export PATH="$rust_bin:$PATH"
+fi
+export CARGO_TARGET_DIR="$staging/rust"
+cargo build --locked --release --lib --bin uniffi-bindgen --manifest-path "$root/core/Cargo.toml" -p nora-core
+(cd "$root/core" && "$CARGO_TARGET_DIR/release/uniffi-bindgen" generate --library "$CARGO_TARGET_DIR/release/libnora_core.dylib" --language swift --out-dir "$staging/FFI")
+ln -sfn ../rust/release/libnora_core.a "$staging/FFI/libnora_core.a"
+mv "$staging/FFI/nora_core.swift" "$staging/Sources/nora_core.swift"
+printf 'module nora_coreFFI { header "nora_coreFFI.h" export * }\n' > "$staging/FFI/module.modulemap"
+for name in HealthModels SummaryAdapter Scoring; do
+    cp "$root/ios/Nora/Model/$name.swift" "$staging/Sources/$name.swift"
+done
+for name in RingLink RingService RingConnection SyncMeter LiveHeartRateStore; do
+    sed -e '/^import NoraCore$/d' \
+        -e 's/let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)\[0\]/let dir = DesktopPaths.directory/' \
+        "$root/ios/Nora/Ring/$name.swift" |
+        awk '/^final class (RingConnection|RingService|SyncMeter) / { print "@MainActor" } { print }' > "$staging/Sources/$name.swift"
+done
+cp "$root/ios/Nora/Charts/LiveTrace.swift" "$staging/Sources/LiveTrace.swift"
+for file in "$project"/Sources/*.swift; do
+    cp "$file" "$staging/Sources/"
+done
+brisk build --release

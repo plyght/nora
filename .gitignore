@@ -11,3 +11,5 @@ xcuserdata/
 # local secrets
 *.key
 key.hex
+
+desktop/relay/__pycache__/
