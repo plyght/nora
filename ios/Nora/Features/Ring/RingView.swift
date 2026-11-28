@@ -19,6 +19,7 @@ struct RingView: View {
                         .padding(.horizontal, 16)
 
                     syncSection
+                    if model.mode == .ring { backgroundSection }
 
                     VStack(alignment: .leading, spacing: 14) {
                         SectionHeader(title: "Finish")
@@ -89,7 +90,7 @@ struct RingView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(syncTitle).font(NoraFont.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
-                        Text("Last synced \(Format.relative(RingService.lastSync))")
+                        Text("Last synced \(Format.relative(model.connection.lastSync ?? RingService.lastSync))")
                             .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                     }
                     Spacer()
@@ -146,7 +147,26 @@ struct RingView: View {
         }
     }
 
+    private var backgroundSection: some View {
+        @Bindable var connection = model.connection
+        return VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "When Nora is closed")
+            Card(padding: 16) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Background", selection: $connection.backgroundMode) {
+                        ForEach(RingConnection.BackgroundMode.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(connection.backgroundMode.detail)
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
     private var syncTitle: String {
+        if model.connection.isRunning { return model.connection.phase.label }
         if case .syncing(let stage) = model.ring.activity { return stage }
         return model.ring.lastError == nil ? "Up to date" : "Last sync failed"
     }

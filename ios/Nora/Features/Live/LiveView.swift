@@ -27,7 +27,7 @@ struct LiveView: View {
             .scrollIndicators(.hidden)
         }
         .safeAreaInset(edge: .bottom) { controls(live) }
-        .onAppear { if !live.isActive { model.toggleLive() } }
+        .onAppear { model.ensureLive() }
         .sensoryFeedback(.impact(weight: .light), trigger: zone(live.bpm))
     }
 

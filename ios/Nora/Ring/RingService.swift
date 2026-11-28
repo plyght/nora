@@ -16,8 +16,6 @@ final class RingService {
     private(set) var activity: Activity = .idle
     private(set) var lastError: String?
 
-    private var liveSession: RingSession?
-    private var liveLink: RingLink?
 
     static var databaseURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -25,7 +23,7 @@ final class RingService {
         return dir.appendingPathComponent("ring.sqlite")
     }
 
-    private var peripheralID: UUID? {
+    static var peripheralID: UUID? {
         get { UserDefaults.standard.string(forKey: "ring.peripheral").flatMap(UUID.init) }
         set { UserDefaults.standard.set(newValue?.uuidString, forKey: "ring.peripheral") }
     }
@@ -86,49 +84,12 @@ final class RingService {
         }
     }
 
-    // MARK: Live
-
-    func startLive(feed: LiveFeed, baseline: Baselines) {
-        guard let key = Keychain.loadKey() else {
-            feed.update(state: .failed("Pair a ring to go live"))
-            return
-        }
-        guard activity == .idle else { return }
-        activity = .live
-        feed.begin(stop: { [weak self] in self?.stopLive() })
-        let link = RingLink(preferredID: peripheralID)
-        liveLink = link
-        Task {
-            defer { self.activity = .idle; self.liveSession = nil; self.liveLink = nil }
-            do {
-                let connected = try await link.connect()
-                peripheralID = connected.id
-                let session = RingSession(writer: LinkWriter(link))
-                liveSession = session
-                let pump = Task.detached { for await f in link.frames { session.pushFrame(data: f) } }
-                defer { pump.cancel(); link.disconnect() }
-                _ = try await session.live(
-                    keyHex: key,
-                    baseline: LiveBaseline(restingHr: baseline.restingHR, rmssdMs: baseline.hrv),
-                    withMotion: false,
-                    listener: LiveBridge(feed: feed)
-                )
-            } catch {
-                if feed.isActive { feed.update(state: .failed(error.localizedDescription)) }
-            }
-        }
-    }
-
-    func stopLive() {
-        liveSession?.cancel(reason: "closed")
-    }
-
     // MARK: Plumbing
 
     private func withSession<T>(_ body: (RingSession) async throws -> T) async throws -> T {
-        let link = RingLink(preferredID: peripheralID)
+        let link = RingLink(preferredID: Self.peripheralID)
         let connected = try await link.connect()
-        peripheralID = connected.id
+        Self.peripheralID = connected.id
         let session = RingSession(writer: LinkWriter(link))
         let pump = Task.detached { for await f in link.frames { session.pushFrame(data: f) } }
         defer {
@@ -140,7 +101,7 @@ final class RingService {
 
     func forget() {
         Keychain.deleteKey()
-        peripheralID = nil
+        Self.peripheralID = nil
         try? FileManager.default.removeItem(at: Self.databaseURL)
         UserDefaults.standard.removeObject(forKey: "ring.lastSync")
     }

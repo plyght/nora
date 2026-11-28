@@ -1,8 +1,12 @@
+import BackgroundTasks
 import SwiftUI
 
 @main
 struct NoraApp: App {
     @State private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    static let refreshTaskID = "com.plyght.nora.sync"
 
     var body: some Scene {
         WindowGroup {
@@ -11,6 +15,27 @@ struct NoraApp: App {
                 .ringFinish(model.finish)
                 .task { await model.load() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: model.appBecameActive()
+            case .background:
+                model.appWentBackground()
+                Self.scheduleRefresh()
+            default: break
+            }
+        }
+        .backgroundTask(.appRefresh(Self.refreshTaskID)) {
+            await model.backgroundSync()
+            Self.scheduleRefresh()
+        }
+    }
+
+    /// Ask iOS to wake Nora for a quick sync roughly every 30 minutes, so data is
+    /// already fresh when the app opens. (iOS decides the exact timing.)
+    nonisolated static func scheduleRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: refreshTaskID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        try? BGTaskScheduler.shared.submit(request)
     }
 }
 

@@ -16,6 +16,7 @@ final class AppModel {
     var modelRevision = 0
 
     let ring = RingService()
+    let connection = RingConnection()
     let live = LiveFeed()
 
     // Persisted preferences.
@@ -64,6 +65,9 @@ final class AppModel {
             snapshot = DemoData.snapshot()
         case .ring:
             await loadFromDatabase()
+            // Also covers a background relaunch by CoreBluetooth state restoration,
+            // where the scene never becomes active.
+            appBecameActive()
         }
     }
 
@@ -74,12 +78,12 @@ final class AppModel {
         }
         isRefreshing = true
         defer { isRefreshing = false }
-        do {
-            try await ring.sync()
-        } catch {
-            banner = error.localizedDescription
+        if connection.isRunning {
+            await connection.syncNow()          // reloads via onSynced
+        } else {
+            do { try await ring.sync() } catch { banner = error.localizedDescription }
+            await loadFromDatabase()
         }
-        await loadFromDatabase()
     }
 
     private func loadFromDatabase() async {
@@ -109,23 +113,69 @@ final class AppModel {
     // MARK: Live
 
     func toggleLive() {
-        if live.isActive {
+        if mode == .ring {
+            connection.liveEnabled.toggle()
+            if connection.liveEnabled { appBecameActive() }
+        } else if live.isActive {
             live.stop()
-        } else if mode == .ring {
-            ring.startLive(feed: live, baseline: snapshot?.baselines ?? .population)
         } else {
             live.startDemo(baseline: snapshot?.baselines ?? .population)
         }
+    }
+
+    /// Make sure live is on (used when the Live screen opens).
+    func ensureLive() {
+        if mode == .ring {
+            connection.liveEnabled = true
+            appBecameActive()
+        } else if !live.isActive {
+            live.startDemo(baseline: snapshot?.baselines ?? .population)
+        }
+    }
+
+    // MARK: Lifecycle — zero-tap sync
+
+    /// Foreground: show cached data instantly, then connect, sync and go live.
+    func appBecameActive() {
+        guard mode == .ring, Keychain.loadKey() != nil else { return }
+        connection.start(
+            feed: live,
+            baseline: { [weak self] in self?.snapshot?.baselines ?? .population },
+            onSynced: { [weak self] in await self?.reloadAfterSync() })
+    }
+
+    /// Background: release the ring so it goes back to normal background logging.
+    func appWentBackground() {
+        // "Stay live" keeps the link: iOS keeps BLE apps running and wakes Nora for
+        // every beat the ring sends, so live data and syncs continue in the background.
+        guard connection.backgroundMode == .saveBattery else { return }
+        connection.stop()
+        live.detach()
+    }
+
+    /// Opportunistic background refresh (BGAppRefreshTask): one quick sync.
+    func backgroundSync() async {
+        guard mode == .ring, !connection.isRunning else { return }
+        _ = try? await ring.sync()
+        await loadFromDatabase()
+    }
+
+    private func reloadAfterSync() async {
+        await loadFromDatabase()
     }
 
     // MARK: Onboarding
 
     func completeOnboarding(mode: Mode) {
         self.mode = mode
-        Task { await load() }
+        Task {
+            await load()
+            appBecameActive()
+        }
     }
 
     func resetApp() {
+        connection.stop()
         live.stop()
         ring.forget()
         mode = nil

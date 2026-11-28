@@ -3,7 +3,7 @@ import NoraCore
 import Observation
 
 /// What the live screen and the live accessory render. Fed by the ring (via
-/// `RingService.startLive`) or by the demo simulator — both push beats through the
+/// `RingConnection`) or by the demo simulator — both push beats through the
 /// same Rust `LiveMetricsHandle`, so demo numbers behave exactly like real ones.
 @Observable
 final class LiveFeed {
@@ -52,6 +52,21 @@ final class LiveFeed {
         stopper = stop
         startedAt = .now
         state = .connecting
+    }
+
+    /// Re-attach to a fresh live session without clearing the trace — the always-on
+    /// connection pauses live every few minutes to sync, and the chart shouldn't reset.
+    func attach(stop: @escaping () -> Void) {
+        demoTask?.cancel()
+        stopper = stop
+        if startedAt == nil { startedAt = .now }
+        if state != .streaming { state = trace.isEmpty ? .connecting : .waitingForSignal }
+    }
+
+    /// The live session paused (for a sync); keep the numbers on screen.
+    func detach() {
+        stopper = nil
+        if state == .streaming || state == .waitingForSignal || state == .connecting { state = .idle }
     }
 
     func update(state new: State) { state = new }

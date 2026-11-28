@@ -51,6 +51,10 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private var writeChar: CBCharacteristic?
     private var pendingNotify: Set<CBUUID> = []
     private let preferredID: UUID?
+    /// The always-on connection opts into CoreBluetooth state restoration, so iOS
+    /// relaunches Nora in the background for ring events even if it was terminated.
+    private let restorable: Bool
+    static let restoreID = "com.plyght.nora.central"
 
     private var connectCont: CheckedContinuation<Connected, Error>?
     private var writeCont: CheckedContinuation<Void, Error>?
@@ -64,8 +68,9 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     let frames: AsyncStream<Data>
 
-    init(preferredID: UUID?) {
+    init(preferredID: UUID?, restorable: Bool = false) {
         self.preferredID = preferredID
+        self.restorable = restorable
         var cont: AsyncStream<Data>.Continuation!
         frames = AsyncStream(bufferingPolicy: .bufferingNewest(16_384)) { cont = $0 }
         super.init()
@@ -80,8 +85,9 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
                 try await withCheckedThrowingContinuation { cont in
                     self.lock.withLock { self.connectCont = cont }
                     self.queue.async {
-                        self.central = CBCentralManager(delegate: self, queue: self.queue,
-                                                        options: [CBCentralManagerOptionShowPowerAlertKey: true])
+                        var options: [String: Any] = [CBCentralManagerOptionShowPowerAlertKey: true]
+                        if self.restorable { options[CBCentralManagerOptionRestoreIdentifierKey] = Self.restoreID }
+                        self.central = CBCentralManager(delegate: self, queue: self.queue, options: options)
                     }
                 }
             }
@@ -119,9 +125,23 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     // MARK: Central delegate
 
+    /// iOS hands back the ring connection it kept alive while Nora was not running.
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        if let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral])?.first {
+            peripheral = restored
+            restored.delegate = self
+        }
+    }
+
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
+            if let restored = peripheral {
+                // Restored link: re-discover so notifications are re-subscribed.
+                if restored.state == .connected { restored.discoverServices([RingGATT.service]) }
+                else { central.connect(restored) }
+                return
+            }
             if let id = preferredID, let known = central.retrievePeripherals(withIdentifiers: [id]).first {
                 attach(known)
             } else if let connected = central.retrieveConnectedPeripherals(withServices: [RingGATT.service]).first {
