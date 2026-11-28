@@ -143,6 +143,7 @@ struct IntensityChart: View {
     @State private var drawn = 0
     @State private var played = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
 
     private var hourly: [TimedValue] {
         let cal = Calendar.current
@@ -156,7 +157,7 @@ struct IntensityChart: View {
     var body: some View {
         let hours = hourly
         Chart(Array(hours.enumerated()), id: \.element.id) { i, v in
-            let on = reduceMotion || i < drawn
+            let on = reduceMotion || i < drawn || Entrance.isSettled(entranceScope)
             BarMark(x: .value("hour", v.date, unit: .hour),
                     y: .value("intensity", on ? max(v.value, 0.08) : 0.08),
                     width: .ratio(0.62))
@@ -167,6 +168,7 @@ struct IntensityChart: View {
         .onScrollVisibilityChange(threshold: 0.6) { visible in
             guard visible, !played else { return }
             played = true
+            if Entrance.isSettled(entranceScope) { drawn = hours.count; return }
             Task {
                 for i in 1...max(hours.count, 1) {
                     withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.5)) { drawn = i }

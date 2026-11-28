@@ -38,9 +38,21 @@ struct SkeletonToday: View {
         let snap = Self.placeholder
         VStack(spacing: 24) {
             if let day = snap.today {
+                // Same blocks, sizes and spacing as TodayView, so nothing shifts
+                // when the real content replaces it.
+                DayStrip(days: snap.days, selectedID: .constant(day.id))
+                    .padding(.horizontal, 16)
                 Digest(day: day, baselines: snap.baselines)
                     .padding(.horizontal, 20)
-                ScoreGauge(score: nil, label: "Readiness", tint: Palette.textTertiary, size: 228)
+                VStack(spacing: 22) {
+                    ScoreRings(rings: [.init(metric: .readiness, value: nil),
+                                       .init(metric: .sleep, value: nil),
+                                       .init(metric: .activity, value: nil)],
+                               focus: .readiness, size: 236)
+                    Text("Loading").font(NoraFont.callout.weight(.medium))
+                    Capsule().fill(Palette.surface).frame(height: 52).padding(.horizontal, 16)
+                }
+                .padding(.top, 4)
                 VStack(spacing: 14) {
                     SectionHeader(title: "Your day")
                     Card { Color.clear.frame(height: 190) }

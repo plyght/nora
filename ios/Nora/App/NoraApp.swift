@@ -99,19 +99,19 @@ struct MainTabs: View {
         TabView(selection: $tab) {
             Tab("Today", systemImage: "sun.horizon", value: AppTab.today) {
                 TodayView(showRing: $showRing)
-                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
+                    .tabPage("today", clearance: Self.scrollClearance)
             }
             Tab("Sleep", systemImage: "moon.zzz", value: AppTab.sleep) {
                 SleepView(showRing: $showRing)
-                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
+                    .tabPage("sleep", clearance: Self.scrollClearance)
             }
             Tab("Activity", systemImage: "flame", value: AppTab.activity) {
                 ActivityView(showRing: $showRing)
-                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
+                    .tabPage("activity", clearance: Self.scrollClearance)
             }
             Tab("Trends", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.trends) {
                 TrendsView(showRing: $showRing)
-                    .contentMargins(.bottom, Self.scrollClearance, for: .scrollContent)
+                    .tabPage("trends", clearance: Self.scrollClearance)
             }
         }
         // The tab bar stays put: minimising it on scroll moved the live accessory
@@ -141,6 +141,16 @@ struct MainTabs: View {
         case "trends": .trends
         default: .today
         }
+    }
+}
+
+private extension View {
+    /// Per-tab setup: a fixed bottom margin, and an entrance scope so each tab's
+    /// entrance plays on its first visit only — switching back is a clean cut.
+    func tabPage(_ scope: String, clearance: CGFloat) -> some View {
+        contentMargins(.bottom, clearance, for: .scrollContent)
+            .environment(\.entranceScope, scope)
+            .onDisappear { Entrance.settle(scope) }
     }
 }
 

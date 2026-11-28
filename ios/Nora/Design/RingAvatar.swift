@@ -13,11 +13,18 @@ struct RingAvatar: View {
     var size: CGFloat = 40
 
     @Environment(\.colorScheme) private var scheme
-    @State private var image: UIImage?
+    @State private var rendered: UIImage?
     /// A little variety: each launch frames the band at a slightly different angle.
     private static let roll = Double.random(in: 20...140)
+    /// One render per finish/model/appearance per launch. Every tab has its own
+    /// header (and avatar); without this each tab switch re-rendered SceneKit on the
+    /// main thread and the switch stuttered.
+    private static var cache: [String: UIImage] = [:]
+
+    private var cacheKey: String { "\(finish.rawValue)-\(model.rawValue)-\(scheme == .dark ? "dark" : "light")" }
 
     var body: some View {
+        let image = Self.cache[cacheKey] ?? rendered
         ZStack {
             Circle().fill(Palette.surfaceRaised)
             if let image {
@@ -39,10 +46,16 @@ struct RingAvatar: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(Palette.hairline, lineWidth: 0.5))
-        .task(id: "\(finish.rawValue)-\(model.rawValue)-\(scheme)") {
+        .task(id: cacheKey) {
+            let key = cacheKey
+            guard Self.cache[key] == nil else { return }
+            // Let the screen's first frame go out before rendering.
+            await Task.yield()
+            guard !Task.isCancelled, Self.cache[key] == nil else { return }
             let bg = UIColor(Palette.surfaceRaised).resolvedColor(with: UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light))
-            let rendered = Ring3DScene.avatarSnapshot(finish: finish, model: model, background: bg, pixels: 240)
-            withAnimation(Motion.standard) { image = rendered }
+            guard let snapshot = Ring3DScene.avatarSnapshot(finish: finish, model: model, background: bg, pixels: 240) else { return }
+            Self.cache[key] = snapshot
+            withAnimation(Motion.standard) { rendered = snapshot }
         }
         .accessibilityHidden(true)
     }

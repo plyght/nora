@@ -19,6 +19,7 @@ struct RingGauge<Center: View>: View {
     @ViewBuilder var center: Center
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
     @State private var shown: Double = 0
     @State private var pulse = false
 
@@ -44,7 +45,7 @@ struct RingGauge<Center: View>: View {
         }
         .scaleEffect(pulse ? 1.02 : 1)
         .onAppear {
-            withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = progress }
+            Entrance.play(in: entranceScope, Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = progress }
         }
         .onChange(of: progress) { _, new in
             withAnimation(Motion.standard) { shown = new }

@@ -5,6 +5,7 @@ struct SleepView: View {
     @Binding var showRing: Bool
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
     /// The night replays once, the first time the stages chart is seen.
     @State private var replay: Double = 0
     @State private var replayedFor: String?
@@ -83,6 +84,7 @@ struct SleepView: View {
                             .onScrollVisibilityChange(threshold: 0.6) { visible in
                                 guard visible, replayedFor != night.id else { return }
                                 replayedFor = night.id
+                                if Entrance.isSettled(entranceScope) { replay = 1; return }
                                 replay = 0
                                 withAnimation(.timingCurve(0.45, 0, 0.25, 1, duration: 3.2)) { replay = 1 }
                             }

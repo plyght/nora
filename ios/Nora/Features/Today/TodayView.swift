@@ -147,12 +147,13 @@ struct Digest: View {
     let baselines: Baselines
     @State private var resolved: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
 
     var body: some View {
         sentence
             .textRenderer(LineResolveRenderer(progress: reduceMotion ? 1 : resolved))
             .onAppear {
-                withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 1.4)) { resolved = 1 }
+                Entrance.play(in: entranceScope, .timingCurve(0.23, 1, 0.32, 1, duration: 1.4)) { resolved = 1 }
             }
             .onChange(of: day.id) { _, _ in
                 resolved = 0
