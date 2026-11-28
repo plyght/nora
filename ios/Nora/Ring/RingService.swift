@@ -201,6 +201,9 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
         case "auth", "starting", "ready", "streaming", "no_signal", "keeping_sensor_warm",
              "live_sensor_configured", "live_sensor_check_failed", "stopped":
             RingTrace.record("Live stream state=\(state)")
+        case _ where state == "live_restored" || state.hasPrefix("live_restore_failed"):
+            // Teardown: whether the ring acknowledged going back to its own mode.
+            RingTrace.record("Live stream state=\(state)")
         default:
             break
         }
