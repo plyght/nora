@@ -2,15 +2,34 @@
 name = "nora-linux"
 version = "0.1.0"
 edition = "2024"
+# zui pins Rust 1.95.0 in its rust-toolchain.toml; this is the oldest toolchain it builds with.
 rust-version = "1.95"
 license = "MIT"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# zui: Zeron's standalone fork of GPUI. Pinned to a commit so builds are reproducible.
+gpui = { git = "https://github.com/zeronsh/zui", rev = "361ff20b919fdfb80199ee6d9aed725300cb7d54" }
+gpui_platform = { git = "https://github.com/zeronsh/zui", rev = "361ff20b919fdfb80199ee6d9aed725300cb7d54", features = ["wayland", "x11"] }
+image = { version = "0.25.1", default-features = false, features = ["png"] }
+lyon = "1.0"
 nora-desktop = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+unicode-segmentation = "1.10"
+
+# zui's workspace patches these crates; git dependencies don't carry [patch] sections,
+# so consumers repeat them (same revisions as zui's own Cargo.lock).
+[patch.crates-io]
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "eb6b4fd17b9af5ecc226546bdd04185391b3e265" }
+
+[profile.dev.package]
+# Keep debug builds usable: GPUI's proc macros and the software rasterizers are hot.
+gpui_macros = { opt-level = 3 }
+resvg = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
 
 [profile.release]
 lto = "thin"
