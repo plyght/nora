@@ -5,6 +5,7 @@ project="$PWD"
 root="$(cd ../.. && pwd)"
 staging="$project/.brisk-staging"
 mkdir -p "$staging/Sources" "$staging/FFI"
+rm -f "$staging/Sources/"*.swift
 if command -v rustup >/dev/null; then
     rust_bin="$(dirname "$(rustup which rustc)")"
     export PATH="$rust_bin:$PATH"
@@ -15,7 +16,7 @@ cargo build --locked --release --lib --bin uniffi-bindgen --bin nora-mcp --manif
 ln -sfn ../rust/release/libnora_core.a "$staging/FFI/libnora_core.a"
 mv "$staging/FFI/nora_core.swift" "$staging/Sources/nora_core.swift"
 printf 'module nora_coreFFI { header "nora_coreFFI.h" export * }\n' > "$staging/FFI/module.modulemap"
-for name in HealthModels SummaryAdapter Scoring; do
+for name in HealthModels SummaryAdapter Scoring SleepLivePolicy; do
     cp "$root/ios/Nora/Model/$name.swift" "$staging/Sources/$name.swift"
 done
 for name in RingLink RingService RingConnection SyncMeter LiveHeartRateStore; do
