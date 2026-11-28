@@ -544,9 +544,15 @@ struct DesktopSettings: View {
     @State private var relayToken = ""
     @State private var manualSetup = false
     @State private var confirmForget = false
+    /// Pairing window of a relay running on this Mac, if one is open.
+    @State private var relayPairing: DesktopRelayPairing?
 
     var body: some View {
         Form {
+            if let relayPairing {
+                DesktopRelayPairingSection(pairing: relayPairing)
+            }
+
             Section {
                 HStack(spacing: 10) {
                     Circle().fill(statusColor).frame(width: 8, height: 8)
@@ -600,6 +606,14 @@ struct DesktopSettings: View {
         .frame(width: 480)
         .onAppear { relayURL = model.relayURL }
         .onChange(of: model.relayURL) { relayURL = model.relayURL }
+        .task {
+            // The relay rewrites pairing.json when pairing opens, is used or closes.
+            while !Task.isCancelled {
+                let current = DesktopRelayPairing.read()
+                if current != relayPairing { relayPairing = current }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
         .confirmationDialog("Forget this iPhone?", isPresented: $confirmForget) {
             Button("Forget iPhone", role: .destructive, action: model.forgetRelay)
         } message: {
