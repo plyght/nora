@@ -44,7 +44,11 @@ app="$(brisk path --release)"
 # (the iPhone's app-icon art) for the Ring page.
 mkdir -p "$app/Contents/Resources"
 sips -Z 512 "$root/ios/Nora/Assets.xcassets/AppIcon.appiconset/icon.png" \
-    --out "$app/Contents/Resources/RingArt.png" >/dev/null
+    --out "$app/Contents/Resources/RingArt-silver.png" >/dev/null
+for set in "$root"/ios/Nora/Assets.xcassets/AppIcon-*.appiconset; do
+    finish="${set##*/AppIcon-}"; finish="${finish%.appiconset}"
+    sips -Z 512 "$set/icon.png" --out "$app/Contents/Resources/RingArt-$finish.png" >/dev/null
+done
 helper="$app/Contents/MacOS/nora-mcp"
 cp "$CARGO_TARGET_DIR/release/nora-mcp" "$helper"
 /usr/bin/codesign --force --sign - "$helper"

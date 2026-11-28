@@ -327,6 +327,8 @@ final class RelayPublisher {
             "distance": Preferences.distance.rawValue,
             "activeCalorieGoal": Preferences.activeCalorieGoal,
             "stepGoal": Preferences.stepGoal,
+            // The ring's finish, so desktops show the ring the wearer actually has.
+            "finish": UserDefaults.standard.string(forKey: "finish") ?? "silver",
         ] as [String: Any]
         let hourly = hourlySource.filter { hourlyFields.contains($0.key) }
         // Sorted keys keep the bytes (and so the digest) stable for the same content.

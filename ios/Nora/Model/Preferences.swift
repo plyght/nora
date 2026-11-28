@@ -8,6 +8,10 @@ nonisolated enum Preferences {
     static let distanceKey = "prefs.distanceUnit"
     static let calorieGoalKey = "prefs.activeCalorieGoal"
     static let stepGoalKey = "prefs.stepGoal"
+    /// The ring's finish as the iPhone shares it (desktops only; the iPhone keeps
+    /// its own under "finish").
+    static let finishKey = "prefs.finish"
+    static var sharedFinish: String { defaults.string(forKey: finishKey) ?? "silver" }
 
     static let defaultCalorieGoal: Double = 500
     static let defaultStepGoal = 8000
@@ -54,6 +58,8 @@ nonisolated enum Preferences {
         set((shared["distance"] as? String).flatMap(DistanceUnit.init)?.rawValue, distanceKey)
         set((shared["activeCalorieGoal"] as? NSNumber).map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil }, calorieGoalKey)
         set((shared["stepGoal"] as? NSNumber).map(\.intValue).flatMap { $0 > 0 ? $0 : nil }, stepGoalKey)
+        // Letters only: it names a bundled image on the desktop.
+        set((shared["finish"] as? String).flatMap { $0.allSatisfy(\.isLetter) && $0.count < 24 ? $0 : nil }, finishKey)
         if changed { defaults.set(true, forKey: syncedKey) }
         return changed
     }

@@ -247,11 +247,12 @@ struct SentenceTests {
 @Suite(.serialized) struct PreferenceSyncTests {
     @Test func appliesTheIPhonesGoalsAndUnits() {
         let keys = [Preferences.energyKey, Preferences.temperatureKey, Preferences.distanceKey,
-                    Preferences.calorieGoalKey, Preferences.stepGoalKey, Preferences.syncedKey]
+                    Preferences.calorieGoalKey, Preferences.stepGoalKey, Preferences.syncedKey,
+                    Preferences.finishKey]
         defer { keys.forEach { UserDefaults.standard.removeObject(forKey: $0) } }
         let summary: [String: Any] = ["nora_preferences": [
             "energy": "kilojoules", "temperature": "fahrenheit", "distance": "miles",
-            "activeCalorieGoal": 650, "stepGoal": 9000, "bogus": "ignored"]]
+            "activeCalorieGoal": 650, "stepGoal": 9000, "finish": "roseGold", "bogus": "ignored"]]
         #expect(Preferences.apply(shared: summary))
         #expect(Preferences.energy == .kilojoules)
         #expect(Preferences.temperature == .fahrenheit)
@@ -259,8 +260,10 @@ struct SentenceTests {
         #expect(Preferences.activeCalorieGoal == 650)
         #expect(Preferences.stepGoal == 9000)
         #expect(Preferences.syncedFromPhone)
+        #expect(Preferences.sharedFinish == "roseGold")
         #expect(!Preferences.apply(shared: summary), "same values: nothing changes")
-        #expect(!Preferences.apply(shared: ["nora_preferences": ["energy": "furlongs", "stepGoal": -1]]))
+        #expect(!Preferences.apply(shared: ["nora_preferences": ["energy": "furlongs", "stepGoal": -1,
+                                                                 "finish": "../../etc"]]))
     }
 }
 

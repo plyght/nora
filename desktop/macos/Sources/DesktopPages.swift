@@ -419,7 +419,8 @@ struct RingPage: View {
         HStack(spacing: 18) {
             // The same rendered ring as the app icon, as an icon tile.
             Group {
-                if let art = Bundle.main.image(forResource: "RingArt") {
+                if let art = Bundle.main.image(forResource: "RingArt-\(Preferences.sharedFinish)")
+                    ?? Bundle.main.image(forResource: "RingArt-silver") {
                     Image(nsImage: art).resizable().interpolation(.high)
                 } else {
                     Palette.surface
