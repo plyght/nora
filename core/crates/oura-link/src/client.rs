@@ -943,10 +943,61 @@ pub fn parse_live_hr_frames(frame: &[u8]) -> impl Iterator<Item = HeartRateSampl
     live_hr_notifications(frame).flatten()
 }
 
+/// One daytime-HR subscription indication (ext `0x28`, capability `0x02`) with
+/// its header fields, whether or not it carries a valid beat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaytimeHrIndication {
+    /// Feature status byte `[4]` (meaning not documented upstream; reported raw).
+    pub status: u8,
+    /// Feature state byte `[5]` (likewise raw).
+    pub state: u8,
+    /// `[6..8]` little-endian "time since" field; its unit is not documented.
+    pub time_since: u16,
+    /// The beat, when the IBI word is VALID and plausible.
+    pub sample: Option<HeartRateSample>,
+}
+
+impl PartialEq for HeartRateSample {
+    fn eq(&self, other: &Self) -> bool {
+        (self.bpm, self.ibi_ms) == (other.bpm, other.ibi_ms)
+    }
+}
+impl Eq for HeartRateSample {}
+
+/// Every daytime-HR indication in a (possibly multi-packet) notification frame —
+/// the same frames [`parse_live_hr_frame`] reads, without dropping the ones that
+/// carry no valid beat, so state changes are visible too.
+pub fn daytime_hr_indications(frame: &[u8]) -> impl Iterator<Item = DaytimeHrIndication> + '_ {
+    complete_packets(frame)
+        .filter(|packet| is_daytime_hr_notification(packet))
+        .map(|packet| DaytimeHrIndication {
+            status: packet[4],
+            state: packet[5],
+            time_since: u16::from_le_bytes([packet[6], packet[7]]),
+            sample: parse_live_hr_frame(packet),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transport::mock::MockTransport;
+
+    #[test]
+    fn daytime_hr_indications_keep_beatless_state_frames() {
+        // valid 1000 ms beat, then an invalid-IBI indication with a state change.
+        let frame = [
+            0x2f, 0x08, 0x28, 0x02, 0x01, 0x03, 0x05, 0x00, 0xe8, 0x13,
+            0x2f, 0x08, 0x28, 0x02, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00,
+        ];
+        let all: Vec<_> = daytime_hr_indications(&frame).collect();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].sample, Some(HeartRateSample { bpm: 60, ibi_ms: 1000 }));
+        assert_eq!((all[0].status, all[0].state, all[0].time_since), (1, 3, 5));
+        assert_eq!(all[1].sample, None);
+        assert_eq!((all[1].status, all[1].state, all[1].time_since), (0, 4, 256));
+        assert_eq!(daytime_hr_indications(&[0x2f, 0x02, 0x21, 0x02]).count(), 0);
+    }
 
     #[tokio::test]
     async fn reads_firmware_over_mock() {
