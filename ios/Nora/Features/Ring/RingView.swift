@@ -344,28 +344,27 @@ struct RingCard: View {
     var modelRevision = 0
     var status: String?
 
+    /// Matches the inset-grouped list's row content inset, so the card's text lines
+    /// up with the rows and section headers below it.
+    private static let inset: CGFloat = 20
+    private static let height: CGFloat = 190
+    /// The ring's frame, a little shorter than the card. The camera leaves about a
+    /// tenth of the frame clear on every side, so the ring never reaches an edge.
+    private static let ringSide: CGFloat = 176
+
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(Color(hex: 0x141518))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(.white.opacity(0.08), lineWidth: 1)
-                )
-
-            Ring3DView(finish: finish, shape: shape, usSize: usSize, interactive: false, modelRevision: modelRevision)
-                .frame(width: 230, height: 230)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                .offset(x: 46, y: 8)
-
+        HStack(alignment: .center, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(device?.name ?? "Your ring")
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Text("\(shape.name) · \(finish.name) · Size \(usSize)")
                     .font(NoraFont.callout)
                     .foregroundStyle(.white.opacity(0.72))
-                Spacer()
+                    .lineLimit(2)
+                Spacer(minLength: 0)
                 if let status {
                     Text(status)
                         .font(NoraFont.callout.weight(.medium).monospacedDigit())
@@ -374,9 +373,28 @@ struct RingCard: View {
                         .contentTransition(.opacity)
                 }
             }
-            .padding(22)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(.vertical, Self.inset)
+            .padding(.leading, Self.inset)
+
+            Ring3DView(finish: finish, shape: shape, usSize: usSize, interactive: false,
+                       modelRevision: modelRevision, turnDuration: 20)
+                .ringEdgeFade()
+                .frame(width: Self.ringSide, height: Self.ringSide)
+                // The ring sits ~10% inside its frame, so this leaves the same visual
+                // gap to the card's edge as the text inset on the left.
+                .padding(.trailing, Self.inset - Self.ringSide * 0.1)
+                .accessibilityHidden(true)
         }
-        .frame(height: 190)
+        .background {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(Color(hex: 0x141518))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .strokeBorder(.white.opacity(0.08), lineWidth: 1)
+                )
+        }
+        .frame(height: Self.height)
         .clipShape(.rect(cornerRadius: 28, style: .continuous))
         .contentShape(.rect(cornerRadius: 28, style: .continuous))
         .environment(\.colorScheme, .dark)

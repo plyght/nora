@@ -83,6 +83,7 @@ struct AppearanceView: View {
             Section {
                 Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
                            interactive: false, modelRevision: model.modelRevision)
+                    .ringEdgeFade()
                     .frame(height: 220)
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)

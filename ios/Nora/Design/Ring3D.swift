@@ -63,13 +63,19 @@ struct Ring3DView: UIViewRepresentable {
     var interactive = true
     /// Bump to reload after the user imports or removes a custom model.
     var modelRevision = 0
-    /// Idle spin rate multiplier (1 = one turn every 14 s). Eases between values.
+    /// Idle spin rate multiplier (1 = one turn every `turnDuration`). Eases between values.
     var spin: Double = 1
+    /// Seconds per idle turn at `spin` 1.
+    var turnDuration: Double = 14
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
+        // Fully transparent so nothing but the ring is ever composited: an opaque
+        // layer over a clear background shows stray edge pixels at the frame sides.
         view.backgroundColor = .clear
+        view.isOpaque = false
+        view.layer.isOpaque = false
         view.antialiasingMode = .multisampling4X
         view.preferredFramesPerSecond = 60
         view.isUserInteractionEnabled = interactive
@@ -103,6 +109,7 @@ struct Ring3DView: UIViewRepresentable {
             SCNTransaction.commit()
             coordinator.finish = finish
         }
+        coordinator.turnDuration = CGFloat(max(turnDuration, 1))
         coordinator.setIdle(!reduceMotion, on: pivot)
         coordinator.setSpin(spin, on: pivot)
     }
@@ -114,6 +121,7 @@ struct Ring3DView: UIViewRepresentable {
         var shape: RingModel?
         var size: Int?
         var revision = -1
+        var turnDuration: CGFloat = 14
         private var idling = false
         private weak var pivot: SCNNode?
         private var startAngles = SCNVector3Zero
@@ -159,7 +167,7 @@ struct Ring3DView: UIViewRepresentable {
         }
 
         private func applyIdleSpin(rate: CGFloat, to pivot: SCNNode) {
-            pivot.runAction(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 14 / rate)),
+            pivot.runAction(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: turnDuration / rate)),
                             forKey: "idle")
         }
 
@@ -185,11 +193,26 @@ struct Ring3DView: UIViewRepresentable {
                 level.timingMode = .easeInEaseOut
                 var steps: [SCNAction] = [spin, level]
                 if idling {
-                    steps.append(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 14)))
+                    steps.append(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: turnDuration / spin)))
                 }
                 pivot.runAction(.sequence(steps), forKey: "idle")
             default: break
             }
+        }
+    }
+}
+
+extension View {
+    /// Feathers the left and right edges of a ring view so a highlight that reaches
+    /// the frame never ends in a hard, bright column of pixels.
+    func ringEdgeFade(_ fraction: CGFloat = 0.06) -> some View {
+        mask {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black, location: fraction),
+                .init(color: .black, location: 1 - fraction),
+                .init(color: .clear, location: 1),
+            ], startPoint: .leading, endPoint: .trailing)
         }
     }
 }

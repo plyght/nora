@@ -60,6 +60,7 @@ struct RevealCurtain: View {
                 Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
                            interactive: false, modelRevision: model.modelRevision,
                            spin: streaming ? 3.2 : 1)
+                    .ringEdgeFade()
                     .frame(height: Self.ringHeight)
                     .padding(.top, Self.ringTop)
                     .scaleEffect(lifted && !reduceMotion ? 1.1 : 1)
