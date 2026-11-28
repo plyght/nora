@@ -2,9 +2,17 @@ import SwiftUI
 
 /// Sleep stages as stepped rounded bars on four lanes (Awake on top, Deep at the
 /// bottom), one colour family, with time labels underneath.
-struct Hypnogram: View {
+struct Hypnogram: View, Animatable {
     let night: SleepNight
     var showsAxis = true
+    /// 0…1 — how much of the night has been drawn. Animating this replays the
+    /// night left to right behind a thin cursor.
+    var reveal: Double = 1
+
+    var animatableData: Double {
+        get { reveal }
+        set { reveal = newValue }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -27,6 +35,7 @@ struct Hypnogram: View {
                 // one continuous trace rather than floating blocks.
                 for (a, b) in zip(night.segments, night.segments.dropFirst()) {
                     let x = size.width * b.start.timeIntervalSince(night.start) / total
+                    guard x <= size.width * reveal else { continue }
                     let y0 = (CGFloat(a.stage.lane) + 0.5) * laneH
                     let y1 = (CGFloat(b.stage.lane) + 0.5) * laneH
                     var link = Path()
@@ -35,12 +44,22 @@ struct Hypnogram: View {
                     ctx.stroke(link, with: .color(b.stage.color.opacity(0.45)), lineWidth: 1)
                 }
 
+                let limit = size.width * reveal
                 for seg in night.segments {
                     let x0 = size.width * seg.start.timeIntervalSince(night.start) / total
-                    let x1 = size.width * seg.end.timeIntervalSince(night.start) / total
+                    let x1 = min(size.width * seg.end.timeIntervalSince(night.start) / total, limit)
+                    guard x1 > x0 else { continue }
                     let y = CGFloat(seg.stage.lane) * laneH + (laneH - barH) / 2
                     let rect = CGRect(x: x0, y: y, width: max(x1 - x0, 1.5), height: barH)
                     ctx.fill(Path(roundedRect: rect, cornerRadius: min(barH / 2, 3)), with: .color(seg.stage.color))
+                }
+
+                // Replay cursor while the night is being drawn.
+                if reveal < 1 {
+                    var cursor = Path()
+                    cursor.move(to: CGPoint(x: limit, y: 0))
+                    cursor.addLine(to: CGPoint(x: limit, y: size.height))
+                    ctx.stroke(cursor, with: .color(.primary.opacity(0.35)), lineWidth: 1)
                 }
             }
             if showsAxis {

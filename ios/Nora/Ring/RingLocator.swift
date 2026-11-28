@@ -119,7 +119,7 @@ nonisolated struct Proximity: Equatable, Sendable {
     var band: String {
         guard let rssi else { return "Searching" }
         switch rssi {
-        case -55.0...: return "Right here"
+        case (-55.0)...: return "Right here"
         case -67.0 ..< -55.0: return "Very close"
         case -78.0 ..< -67.0: return "Nearby"
         default: return "In range — far"

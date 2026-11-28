@@ -4,6 +4,10 @@ import SwiftUI
 struct SleepView: View {
     @Binding var showRing: Bool
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The night replays once, the first time the stages chart is seen.
+    @State private var replay: Double = 0
+    @State private var replayedFor: String?
 
     var body: some View {
         @Bindable var model = model
@@ -72,7 +76,19 @@ struct SleepView: View {
                         Text("Stages appear once the ring finishes analysing the night.")
                             .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                     } else {
-                        Hypnogram(night: night).frame(height: 132)
+                        Hypnogram(night: night, reveal: reduceMotion ? 1 : replay)
+                            .frame(height: 132)
+                            .onScrollVisibilityChange(threshold: 0.6) { visible in
+                                guard visible, replayedFor != night.id else { return }
+                                replayedFor = night.id
+                                replay = 0
+                                withAnimation(.timingCurve(0.45, 0, 0.25, 1, duration: 3.2)) { replay = 1 }
+                            }
+                            .task(id: night.id) {
+                                // Safety net if visibility isn't reported.
+                                try? await Task.sleep(for: .seconds(4))
+                                if replay < 1 { replay = 1 }
+                            }
                         StageBreakdown(night: night)
                     }
                 }

@@ -137,6 +137,10 @@ struct ActivityView: View {
 /// hair-thin 15-minute stalks. Height = average intensity above rest.
 struct IntensityChart: View {
     let values: [TimedValue]
+    /// Hours drawn so far — the day grows in hour by hour the first time it's seen.
+    @State private var drawn = 0
+    @State private var played = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hourly: [TimedValue] {
         let cal = Calendar.current
@@ -148,11 +152,29 @@ struct IntensityChart: View {
     }
 
     var body: some View {
-        Chart(hourly) { v in
-            BarMark(x: .value("hour", v.date, unit: .hour), y: .value("intensity", max(v.value, 0.08)),
+        let hours = hourly
+        Chart(Array(hours.enumerated()), id: \.element.id) { i, v in
+            let on = reduceMotion || i < drawn
+            BarMark(x: .value("hour", v.date, unit: .hour),
+                    y: .value("intensity", on ? max(v.value, 0.08) : 0.08),
                     width: .ratio(0.62))
-                .foregroundStyle(color(v.value))
+                .foregroundStyle(on ? color(v.value) : Palette.activity.opacity(0.12))
                 .clipShape(.capsule)
+        }
+        .chartYScale(domain: 0...max(1, (hours.map(\.value).max() ?? 1) * 1.05))
+        .onScrollVisibilityChange(threshold: 0.6) { visible in
+            guard visible, !played else { return }
+            played = true
+            Task {
+                for i in 1...max(hours.count, 1) {
+                    withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.5)) { drawn = i }
+                    try? await Task.sleep(for: .milliseconds(55))
+                }
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(3))
+            if drawn == 0 { drawn = hours.count }
         }
         .chartYAxis(.hidden)
         .chartXAxis {
