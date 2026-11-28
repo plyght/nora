@@ -102,6 +102,8 @@ struct MainTabs: View {
     @State private var tab: AppTab = Self.initialTab
     @State private var showLive = false
     @State private var showRing = false
+    @State private var showChat = false
+    @State private var showIntelligenceSettings = false
 
     /// Breathing room below the last card so it scrolls fully clear of the tab bar
     /// and the live accessory. Fixed, so nothing shifts while scrolling.
@@ -138,10 +140,19 @@ struct MainTabs: View {
         .sheet(isPresented: $showRing) {
             RingView()
         }
+        .sheet(isPresented: $showChat) {
+            ChatView(topic: .sleep)
+        }
+        .sheet(isPresented: $showIntelligenceSettings) {
+            NavigationStack { IntelligenceSettingsView() }
+        }
         .onAppear {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("-NoraLive") { showLive = true }
             if args.contains("-NoraRing") { showRing = true }
+            // CI screenshots of Nora Intelligence (with -NoraIntelligenceDemo YES).
+            if args.contains("-NoraChat") { showChat = true }
+            if args.contains("-NoraIntelligenceSettings") { showIntelligenceSettings = true }
         }
     }
 

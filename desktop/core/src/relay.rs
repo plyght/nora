@@ -357,10 +357,17 @@ mod tests {
             })
         };
         assert!(history_response(304, None, body, &cache).is_err());
-        let first = history_response(200, Some("\"t1\""), body, &cache).unwrap().unwrap();
+        let first = history_response(200, Some("\"t1\""), body, &cache)
+            .unwrap()
+            .unwrap();
         assert_eq!(cache.lock().unwrap().as_ref().unwrap().0, "\"t1\"");
-        let again = history_response(304, None, || unreachable!(), &cache).unwrap().unwrap();
-        assert_eq!((again.updated_at_ms, again.summary), (first.updated_at_ms, first.summary));
+        let again = history_response(304, None, || unreachable!(), &cache)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (again.updated_at_ms, again.summary),
+            (first.updated_at_ms, first.summary)
+        );
         assert!(history_response(404, None, body, &cache).unwrap().is_none());
         assert!(cache.lock().unwrap().is_none());
         history_response(200, None, body, &cache).unwrap();

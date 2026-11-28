@@ -186,12 +186,12 @@ struct Ring3DView: UIViewRepresentable {
             case .ended, .cancelled:
                 // Spin on with the finger's momentum, settle back to the idle tilt.
                 let v = g.velocity(in: view)
-                let spin = SCNAction.rotateBy(x: 0, y: CGFloat(v.x) * 0.0012, z: 0, duration: 1.1)
-                spin.timingMode = .easeOut
+                let fling = SCNAction.rotateBy(x: 0, y: CGFloat(v.x) * 0.0012, z: 0, duration: 1.1)
+                fling.timingMode = .easeOut
                 let level = SCNAction.rotateTo(x: 0, y: CGFloat(pivot.eulerAngles.y) + CGFloat(v.x) * 0.0012,
                                                z: 0, duration: 0.9, usesShortestUnitArc: true)
                 level.timingMode = .easeInEaseOut
-                var steps: [SCNAction] = [spin, level]
+                var steps: [SCNAction] = [fling, level]
                 if idling {
                     steps.append(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: turnDuration / spin)))
                 }
@@ -381,7 +381,7 @@ enum Ring3DScene {
     static func apply(_ finish: RingFinish, to node: SCNNode, model: RingModel = .ring4) {
         // Imported models: tint every geometry in the tree, unless the user chose
         // to keep the model's own materials.
-        guard let band = node.childNodes.first(where: { $0.geometry is SCNGeometry && $0.geometry?.elements.count == 2 }) else {
+        guard let band = node.childNodes.first(where: { $0.geometry?.elements.count == 2 }) else {
             guard !UserDefaults.standard.bool(forKey: "ring.keepModelMaterials") else { return }
             node.enumerateHierarchy { child, _ in
                 if let g = child.geometry, !(g is SCNSphere) { g.materials = [material(finish.material(for: model))] }

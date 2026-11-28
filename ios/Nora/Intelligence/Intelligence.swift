@@ -104,6 +104,25 @@ final class Intelligence {
         verifiedTiers = Set(d.stringArray(forKey: Keys.verified) ?? [])
         summaries = (d.data(forKey: Keys.summaries)).flatMap { try? JSONDecoder().decode([String: DailySummary].self, from: $0) } ?? [:]
         if saved != nil, let cached = d.data(forKey: Keys.catalog) { allModels = (try? ModelCatalog.parse(cached)) ?? [] }
+        if Self.isDemo { enterDemo() }
+    }
+
+    // MARK: Demo (CI screenshots: `-NoraIntelligenceDemo YES`)
+
+    /// Signed in with sample models, a written summary and a seeded conversation;
+    /// nothing touches the network.
+    static let isDemo = UserDefaults.standard.bool(forKey: "NoraIntelligenceDemo")
+
+    private func enterDemo() {
+        status = .signedIn
+        email = "you@example.com"
+        let model = { (slug: String, name: String) in
+            ModelInfo(slug: slug, displayName: name, visibility: "list", efforts: ["low", "medium", "high"],
+                      defaultEffort: "medium", serviceTiers: [], speedTiers: ["fast"])
+        }
+        allModels = [model("gpt-6.2-sol", "GPT-6.2 Sol"), model("gpt-6.2-astra", "GPT-6.2 Astra"),
+                     model("gpt-6.1-sol", "GPT-6.1 Sol"), model("gpt-6-luna", "GPT-6 Luna")]
+        selectedModelSlug = allModels.first?.slug
     }
 
     // MARK: Sign in / out
@@ -318,6 +337,9 @@ final class Intelligence {
     /// a fresher one is pending; the caller shows its template fallback otherwise).
     func summary(for day: DayRecord) -> String? {
         guard status == .signedIn else { return nil }
+        if Self.isDemo {
+            return "Good evening. You slept 7h 38m with plenty of deep sleep early on, and your HRV is up on last week — a good day to push a little harder."
+        }
         return summaries[day.id]?.text
     }
 
@@ -325,7 +347,7 @@ final class Intelligence {
     /// regenerates after new data, debounced and at most every 30 minutes. Call
     /// from `.task(id: summaryKey(for:))` so a newer key cancels a pending wait.
     func updateSummary(day: DayRecord, snapshot: HealthSnapshot, live: LiveReading?) async {
-        guard isReady, let model = selectedModel else { return }
+        guard isReady, !Self.isDemo, let model = selectedModel else { return }
         let key = summaryKey(for: day)
         let cached = summaries[day.id]
         if cached?.key == key { return }
@@ -388,6 +410,7 @@ final class Intelligence {
             return existing
         }
         let fresh = ChatSession(topic: topic, intelligence: self)
+        if Self.isDemo { fresh.seedDemo() }
         chats[topic] = fresh
         return fresh
     }
@@ -455,6 +478,25 @@ final class ChatSession: Identifiable {
 
     func stop() {
         task?.cancel()
+    }
+
+    /// A finished sample exchange for screenshots (see `Intelligence.isDemo`).
+    func seedDemo() {
+        let now = Date.now
+        messages = [
+            ChatMessage(id: UUID(), role: .user, text: "Why was my deep sleep higher last night?",
+                        phase: .done, startedAt: now.addingTimeInterval(-40)),
+            ChatMessage(id: UUID(), role: .assistant, text: """
+            Last night you got **1h 42m of deep sleep**, about 25 minutes more than your two-week average. A few things lined up:
+
+            - **Earlier bedtime.** You were asleep by 10:48 pm, so more of the night fell in the first cycles, where most deep sleep happens.
+            - **Lower heart rate.** Your resting HR settled at 52 bpm, 3 below usual, which usually comes with deeper, steadier sleep.
+            - **A quieter evening.** No workout after 6 pm, and your stress stayed low through the evening.
+
+            If you want more nights like this, keeping the earlier bedtime is the biggest lever.
+            """, reasoning: "Comparing last night's stages with the 14-day baseline\nChecking bedtime, resting heart rate and evening activity",
+                        phase: .done, startedAt: now.addingTimeInterval(-36), thoughtFor: 6),
+        ]
     }
 
     private func respond(context: String) {

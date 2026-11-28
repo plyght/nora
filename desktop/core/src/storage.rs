@@ -403,7 +403,10 @@ mod tests {
         fs::create_dir(&data).unwrap();
         fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
         Storage::new(data.clone()).unwrap();
-        assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 
     #[test]
@@ -412,12 +415,17 @@ mod tests {
         let store = Storage::new(root.path().to_path_buf()).unwrap();
         let relay = "http://example.invalid";
         store.save_relay_token(relay, "token").unwrap();
-        store.save_relay_history(relay, &serde_json::json!({"summary": {}})).unwrap();
+        store
+            .save_relay_history(relay, &serde_json::json!({"summary": {}}))
+            .unwrap();
         assert!(store.relay_database(relay).exists());
         store.clear_relay_token(relay).unwrap();
         assert!(store.relay_token(relay).unwrap().is_none());
         assert!(!store.relay_database(relay).exists());
-        assert!(!store.relay_database(relay).with_extension("sqlite-wal").exists());
+        assert!(!store
+            .relay_database(relay)
+            .with_extension("sqlite-wal")
+            .exists());
         store.clear_relay_token(relay).unwrap();
     }
 
