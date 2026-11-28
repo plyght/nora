@@ -24,7 +24,7 @@ nonisolated enum Palette {
     static let sleep = dynamic(dark: 0x8E9BFF, light: 0x4A57D6)       // periwinkle
     static let activity = dynamic(dark: 0xFFA463, light: 0xD9661E)    // apricot
     static let heart = dynamic(dark: 0xFF7B8C, light: 0xD63F58)       // rose
-    static let stress = dynamic(dark: 0xF2C14E, light: 0xB98912)      // wheat
+    static let stress = dynamic(dark: 0xEE8C7E, light: 0xBF5446)      // coral
     static let oxygen = dynamic(dark: 0x9FD3DD, light: 0x3B8797)      // glacier
     static let temperature = dynamic(dark: 0xC9A9E8, light: 0x7E58B0) // lilac
 
@@ -36,7 +36,8 @@ nonisolated enum Palette {
 
     // MARK: Status
     static let good = readiness
-    static let caution = stress
+    /// "Fair" stays neutral so only genuine warnings carry colour.
+    static let caution = textSecondary
     static let attention = dynamic(dark: 0xF2A48C, light: 0xC2553A)
 
     static func dynamic(dark: UInt32, darkAlpha: Double = 1, light: UInt32, lightAlpha: Double = 1) -> Color {

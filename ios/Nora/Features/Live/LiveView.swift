@@ -145,16 +145,19 @@ struct LiveView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Stress").sectionLabel()
                     Spacer()
-                    if let stress = live.stress {
-                        let reading = Int(stress.rounded())
-                        Text("\(reading)")
-                            .font(NoraFont.callout.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(Palette.stress)
-                            .liveMetricAnimation(reading)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let stress = live.stress {
+                            let reading = Int(stress.rounded())
+                            Text("\(reading)")
+                                .font(NoraFont.callout.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Palette.textPrimary)
+                                .liveMetricAnimation(reading)
+                        }
+                        Text(stressLabel(live.stress))
+                            .font(NoraFont.callout)
+                            .foregroundStyle(Palette.textSecondary)
                     }
-                    Text(stressLabel(live.stress))
-                        .font(NoraFont.callout.weight(.medium))
-                        .foregroundStyle(Palette.stress)
+                    .accessibilityElement(children: .combine)
                 }
                 StressBar(value: live.stress)
                 if live.stressTrace.count > 2 {
