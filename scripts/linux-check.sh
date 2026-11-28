@@ -20,7 +20,7 @@ done < <(find "$APP" "$ROOT/ios/NoraTests" "$ROOT/ios/NoraCoreSupport" -name '*.
 
 echo "==> model layer: typecheck + tests"
 mkdir -p "$WORK/Sources/NoraModel" "$WORK/Tests/NoraModelTests"
-for f in Model/HealthModels.swift Model/Scoring.swift Model/DemoData.swift Model/SummaryAdapter.swift Model/SleepLivePolicy.swift Design/Palette.swift; do
+for f in Model/HealthModels.swift Model/Scoring.swift Model/DemoData.swift Model/SummaryAdapter.swift Model/LinkModePolicy.swift Design/Palette.swift; do
   { echo "import Foundation"; sed -E '/^import (SwiftUI|UIKit)$/d' "$APP/$f"; } > "$WORK/Sources/NoraModel/$(basename "$f")"
 done
 cat > "$WORK/Sources/NoraModel/Stubs.swift" <<'SWIFT'

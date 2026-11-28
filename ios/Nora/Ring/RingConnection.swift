@@ -36,67 +36,77 @@ final class RingConnection {
     private(set) var lastSync: Date? = RingService.lastSync
     private(set) var lastError: String?
 
-    /// Whether live heart rate streams between syncs. On by default — that's the point.
+    /// Whether live heart rate streams while Nora is on screen. On by default.
     var liveEnabled = UserDefaults.standard.object(forKey: "live.enabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(liveEnabled, forKey: "live.enabled")
-            idleWait?.cancel()
-            if !liveEnabled {
-                resumeLiveFromSleep()
-                if syncSession == nil { liveSession?.cancel(reason: "live off") }
-            }
+            if liveEnabled { if liveIntended { wakeIdleWait() } }
+            else { endLive(reason: "live off") }
         }
     }
 
-    /// Slow live to brief check-ins while the wearer is likely asleep. On by default:
-    /// continuous overnight streaming may keep the ring from recording its own sleep
-    /// analysis. An explicit stored choice still wins.
-    var sleepAwareLiveEnabled = UserDefaults.standard.object(forKey: "live.sleepAware") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(sleepAwareLiveEnabled, forKey: "live.sleepAware")
-            if !sleepAwareLiveEnabled { resumeLiveFromSleep() }
+    /// Whether live may run right now: set from `LinkModeState` (Nora's scene is
+    /// active and someone touched it recently). Off, the link stays passive: the ring
+    /// keeps its own automatic mode and is free to record the night. A fresh process
+    /// (e.g. a background relaunch) starts without it on iOS.
+    #if os(iOS)
+    private(set) var liveIntended = false
+    #else
+    private(set) var liveIntended = true
+    #endif
+
+    func setLiveIntended(_ intended: Bool) {
+        guard intended != liveIntended else { return }
+        liveIntended = intended
+        RingTrace.record("Live intended=\(intended)")
+        #if os(iOS)
+        RelayPublisher.shared.setLiveSuspended(!intended)
+        #endif
+        if intended {
+            // Leave the passive wait right away: open → live in one round-trip.
+            wakeIdleWait()
+        } else {
+            endLive(reason: "not on screen")
         }
     }
 
-    private(set) var sleepThrottled = false {
-        didSet {
-            #if os(iOS)
-            if sleepThrottled != oldValue { RelayPublisher.shared.setLiveSuspended(sleepThrottled) }
-            #endif
-        }
+    /// Gone: live never runs off screen any more, so there's nothing to slow during
+    /// sleep. Kept only so the settings toggle still builds until it's removed.
+    @available(*, deprecated, message: "Remove the toggle: live never runs off screen now.")
+    var sleepAwareLiveEnabled: Bool {
+        get { false }
+        set {}
     }
-    private var sleepLease: ContinuousClock.Instant?
-    private var sleepProbeDue: ContinuousClock.Instant?
-    private var sleepRetryAfter: ContinuousClock.Instant?
-    private var lastSleepEvidenceUnix: Double?
-    private var sleepPauseRequested = false
+
+    /// Live streams only while both the user and the app state allow it.
+    private var liveAllowed: Bool { liveEnabled && liveIntended }
+    private var livePauseRequested = false
 
     var isRunning: Bool { loop != nil }
 
-    /// What happens when Nora leaves the screen.
+    /// What happens when Nora leaves the screen. (Raw values kept for stored settings.)
     enum BackgroundMode: String, CaseIterable, Identifiable {
-        /// Keep the link: live heart rate and periodic syncs continue in the background.
+        /// Keep the link open: the ring's own readings and periodic syncs continue.
         case stayLive
         /// Release the ring; rely on background refresh syncs.
         case saveBattery
         var id: String { rawValue }
-        var title: String { self == .stayLive ? "Stay live" : "Save battery" }
+        var title: String { self == .stayLive ? "Stay connected" : "Save battery" }
         var detail: String {
             self == .stayLive
-                ? "Keeps streaming and syncing when Nora is closed. Uses more ring and phone battery."
-                : "Lets the ring rest when Nora is closed and syncs every so often."
+                ? "Stays connected when Nora is closed: the ring's own heart-rate readings and syncs keep arriving."
+                : "Lets the ring go when Nora is closed and syncs every so often."
         }
     }
 
     var backgroundMode = BackgroundMode(rawValue: UserDefaults.standard.string(forKey: "background.mode") ?? "") ?? .stayLive {
-        didSet {
-            UserDefaults.standard.set(backgroundMode.rawValue, forKey: "background.mode")
-            if backgroundMode != .stayLive { resumeLiveFromSleep() }
-        }
+        didSet { UserDefaults.standard.set(backgroundMode.rawValue, forKey: "background.mode") }
     }
 
     /// How often the live stream pauses for an incremental history sync.
     static let resyncInterval: Duration = .seconds(300)
+    /// How often history syncs while passive (in the background, mostly).
+    static let passiveResyncInterval: Duration = .seconds(600)
 
     /// Notified of link up/down so the last-seen location stays right.
     var locator: RingLocator?
@@ -121,6 +131,7 @@ final class RingConnection {
     private var syncSession: RingSession?
     private var syncTask: Task<Void, Never>?
     private var liveSession: RingSession?
+    private var passiveSession: RingSession?
     private var startLiveHistory: (() -> Void)?
     private var syncRequested = false {
         didSet {
@@ -167,12 +178,10 @@ final class RingConnection {
 
     func setForeground(_ foreground: Bool) {
         isForeground = foreground
-        if foreground { resumeLiveFromSleep() }
         connectingLink?.setForegroundRecoveryEnabled(foreground)
     }
 
     func stop() {
-        resumeLiveFromSleep()
         pendingStart = nil
         loop?.cancel()
         idleWait?.cancel()
@@ -182,61 +191,21 @@ final class RingConnection {
             syncSession.cancel(reason: "app inactive")
         }
         liveSession?.cancel(reason: "app inactive")
+        passiveSession?.cancel(reason: "app inactive")
         finishWaiters()
     }
 
-    func resumeLiveFromSleep() {
-        if sleepThrottled {
-            idleWait?.cancel()
-            RingTrace.record("Sleep check-ins ended")
-        }
-        sleepThrottled = false
-        sleepLease = nil
-        sleepProbeDue = nil
-        sleepRetryAfter = ContinuousClock.now + .seconds(300)
-    }
-
-    func updateSleepThrottle(_ evidence: RingSleepEvidence?, feed: LiveFeed) {
-        guard sleepAwareLiveEnabled, liveEnabled, backgroundMode == .stayLive, !isForeground else { return }
-        let now = Date.now
-        let clock = ContinuousClock.now
-        guard let evidence, lastSleepEvidenceUnix != evidence.evaluatedUnix else { return }
-        lastSleepEvidenceUnix = evidence.evaluatedUnix
-        if sleepThrottled {
-            guard SleepLivePolicy.canStayAsleep(evidence, now: now),
-                  let probe = sleepProbeDue, clock < probe else {
-                resumeLiveFromSleep()
-                return
-            }
-            sleepLease = clock + .seconds(360)
-            return
-        }
-        guard sleepRetryAfter.map({ clock >= $0 }) ?? true,
-              SleepLivePolicy.shouldSlow(evidence, now: now, hour: Calendar.current.component(.hour, from: now),
-                                         recentPulse: feed.lastReadingAt, trace: feed.trace) else { return }
-        sleepThrottled = true
-        RingTrace.record("Sleep check-ins started motion=\(evidence.motion.rawValue) ringState=\(evidence.ringState.rawValue) sleepTemperature=\(evidence.nocturnalTemperature)")
-        sleepLease = clock + .seconds(360)
-        sleepProbeDue = clock + .seconds(1200)
-        if syncSession == nil { interruptLiveForSleep() }
-    }
-
-    private func interruptLiveForSleep() {
+    /// Ends the live session now (its teardown puts the ring back in its own
+    /// automatic heart-rate mode); the loop carries on passively on the same link.
+    private func endLive(reason: String) {
         guard let liveSession else { return }
-        sleepPauseRequested = true
-        liveSession.cancel(reason: "sleep check-in")
+        livePauseRequested = true
+        liveSession.cancel(reason: reason)
     }
 
     private func wakeIdleWait() {
         idleWait?.cancel()
-    }
-
-    private func expireSleepThrottle() {
-        guard sleepThrottled else { return }
-        let now = ContinuousClock.now
-        if sleepLease.map({ now >= $0 }) == true || sleepProbeDue.map({ now >= $0 }) == true {
-            resumeLiveFromSleep()
-        }
+        passiveSession?.cancel(reason: "link event")
     }
 
     private var hasFreshHistory: Bool {
@@ -253,7 +222,7 @@ final class RingConnection {
     private func requestSync() -> Bool {
         guard syncSession == nil, !syncRequested else { return false }
         syncRequested = true
-        idleWait?.cancel()
+        wakeIdleWait()
         startLiveHistory?()
         return true
     }
@@ -305,7 +274,6 @@ final class RingConnection {
                     pump.cancel()
                     link.disconnect()
                     activeLink = nil
-                    if sleepThrottled { resumeLiveFromSleep() }
                     locator?.ringDisconnected()
                 }
                 // Reopening shortly after a sync? Go live immediately; history can wait
@@ -313,8 +281,8 @@ final class RingConnection {
                 var historyDue = !hasFreshHistory
 
                 while !Task.isCancelled, !slot.isClosed {
-                    expireSleepThrottle()
-                    if liveEnabled && !sleepThrottled {
+                    if liveAllowed {
+                        // Live first; a due history sync rides along once live is ready.
                         if historyDue { syncRequested = true }
 
                         // 2. Live until the next resync (or until asked to sync / stop).
@@ -338,7 +306,7 @@ final class RingConnection {
                             continue
                         }
                         liveFallbackToSync = false
-                        if liveEnabled, !sleepThrottled, !sleepPauseRequested, !Task.isCancelled {
+                        if liveAllowed, !livePauseRequested, !Task.isCancelled {
                             throw RingLinkError.disconnected
                         }
                         historyDue = !hasFreshHistory
@@ -356,20 +324,36 @@ final class RingConnection {
                         }
                         if Task.isCancelled { break }
                         phase = .paused
-                        // Idle on the open link until it's time to sync again.
-                        let until = ContinuousClock.now + Self.resyncInterval
+                        let until = ContinuousClock.now + Self.passiveResyncInterval
+                        #if os(iOS)
+                        // Passive until it's time to sync again: the ring stays in its own
+                        // automatic mode and its readings come to the phone.
+                        if !Task.isCancelled, !slot.isClosed, !syncRequested, !liveAllowed {
+                            let session = RingSession(writer: LinkWriter(link))
+                            slot.set(session)
+                            passiveSession = session
+                            let deadline = Task { [weak session] in
+                                do { try await Task.sleep(until: until, tolerance: .seconds(5), clock: .continuous) }
+                                catch { return }
+                                session?.cancel(reason: "resync")
+                            }
+                            await runPassive(session, key: key, feed: feed)
+                            deadline.cancel()
+                            passiveSession = nil
+                        }
+                        #endif
+                        // Idle on the open link until it's time to sync again (also covers
+                        // a passive session that ended early or isn't available).
                         while !Task.isCancelled, !slot.isClosed, !syncRequested,
-                              (!liveEnabled || sleepThrottled), ContinuousClock.now < until {
-                            let deadline = min(until, sleepLease ?? until, sleepProbeDue ?? until)
+                              !liveAllowed, ContinuousClock.now < until {
                             let waiting = Task<Void, Never> {
-                                try? await Task.sleep(until: deadline, tolerance: .seconds(1), clock: .continuous)
+                                try? await Task.sleep(until: until, tolerance: .seconds(1), clock: .continuous)
                             }
                             idleWait = waiting
                             await waiting.value
                             idleWait = nil
-                            expireSleepThrottle()
                         }
-                        historyDue = !liveEnabled || sleepThrottled || !hasFreshHistory
+                        historyDue = !liveAllowed || !hasFreshHistory
                     }
                 }
                 if slot.isClosed, !Task.isCancelled { throw RingLinkError.disconnected }
@@ -401,7 +385,7 @@ final class RingConnection {
     private func runLive(_ session: RingSession, key: String, feed: LiveFeed,
                          baseline: () -> Baselines, onSynced: @escaping () async -> Void) async throws {
         liveSession = session
-        sleepPauseRequested = false
+        livePauseRequested = false
         liveFallbackToSync = false
         phase = .live
         let startingBeats = feed.beatCount
@@ -469,7 +453,7 @@ final class RingConnection {
 
     private func startHistoryWhileLive(_ session: RingSession, key: String, feed: LiveFeed,
                                        onSynced: @escaping () async -> Void) {
-        guard let loop, !loop.isCancelled, liveEnabled, liveSession === session,
+        guard let loop, !loop.isCancelled, liveAllowed, liveSession === session,
               syncRequested, syncSession == nil else { return }
         syncSession = session
         syncTask = Task {
@@ -479,8 +463,7 @@ final class RingConnection {
                 finishWaiters()
                 if !Task.isCancelled {
                     phase = .live
-                    if !liveEnabled { session.cancel(reason: "live off") }
-                    else if sleepThrottled { interruptLiveForSleep() }
+                    if !liveAllowed { endLive(reason: liveEnabled ? "not on screen" : "live off") }
                 }
             }
             do { try await syncHistory(session, key: key, feed: feed, onSynced: onSynced) }

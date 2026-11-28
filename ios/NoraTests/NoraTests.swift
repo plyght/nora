@@ -137,52 +137,53 @@ struct SummaryAdapterTests {
     }
 }
 
-struct SleepLivePolicyTests {
-    let now = Date(timeIntervalSince1970: 1_790_000_000)
+struct LinkModePolicyTests {
+    let t0 = Date(timeIntervalSince1970: 1_790_000_000)
 
-    @Test func `low motion or pulse loss alone stays live`() {
-        let quiet = evidence(motion: .quiet)
-        #expect(!SleepLivePolicy.shouldSlow(quiet, now: now, hour: 23, recentPulse: nil, trace: []))
-        #expect(!SleepLivePolicy.shouldSlow(quiet, now: now, hour: 23, recentPulse: now,
-                                            trace: pulses(recent: 60, earlier: 60)))
+    private func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+
+    @Test func `a fresh process (background relaunch) is passive, never live`() {
+        let state = LinkModeState()
+        #expect(state.mode(at: t0) == .passive)
+        #expect(state.reducing(.interaction(at: t0)).mode(at: t0) == .passive)
+        #expect(state.reducing(.stayConnected(false)).mode(at: t0) == .released)
     }
 
-    @Test func `motion and a sustained overnight pulse drop can slow live`() {
-        let quiet = evidence(motion: .quiet)
-        let trace = pulses(recent: 60, earlier: 70)
-        #expect(SleepLivePolicy.shouldSlow(quiet, now: now, hour: 23, recentPulse: now, trace: trace))
-        #expect(!SleepLivePolicy.shouldSlow(quiet, now: now, hour: 14, recentPulse: now, trace: trace))
-        #expect(!SleepLivePolicy.shouldSlow(evidence(motion: .unknown), now: now, hour: 23,
-                                            recentPulse: now, trace: trace))
+    @Test func `the active scene runs live; anything else ends it at once`() {
+        let active = LinkModeState().reducing(.scene(.active, at: t0))
+        #expect(active.mode(at: t0) == .live)
+        #expect(active.reducing(.scene(.inactive, at: at(1))).mode(at: at(1)) == .passive)
+        #expect(active.reducing(.scene(.background, at: at(1))).mode(at: at(1)) == .passive)
+        let saving = active.reducing(.stayConnected(false))
+        #expect(saving.mode(at: t0) == .live)
+        #expect(saving.reducing(.scene(.background, at: at(1))).mode(at: at(1)) == .released)
     }
 
-    @Test func `ring sleep and nocturnal temperature can support slowing`() {
-        #expect(SleepLivePolicy.shouldSlow(evidence(motion: .unknown, ringState: .asleep),
-                                           now: now, hour: 14, recentPulse: nil, trace: []))
-        #expect(SleepLivePolicy.shouldSlow(evidence(motion: .quiet, nocturnalTemperature: true),
-                                           now: now, hour: 23, recentPulse: nil, trace: []))
+    @Test func `left open untouched drops to passive until the next touch`() {
+        var state = LinkModeState().reducing(.scene(.active, at: t0))
+        #expect(state.mode(at: at(29)) == .live)
+        #expect(state.idleDeadline(at: at(29)) == at(30))
+        #expect(state.mode(at: at(30)) == .passive)
+        #expect(state.idleDeadline(at: at(30)) == nil)
+        state.reduce(.interaction(at: at(31)))
+        #expect(state.mode(at: at(31)) == .live)
+        #expect(state.mode(at: at(60)) == .live)
+        #expect(state.mode(at: at(61)) == .passive)
     }
 
-    @Test func `active movement and stale evidence resume live`() {
-        let moving = evidence(motion: .active, ringState: .asleep)
-        let stale = evidence(motion: .quiet, age: 121)
-        #expect(!SleepLivePolicy.shouldSlow(moving, now: now, hour: 23, recentPulse: nil, trace: []))
-        #expect(!SleepLivePolicy.canStayAsleep(moving, now: now))
-        #expect(!SleepLivePolicy.canStayAsleep(stale, now: now))
-        #expect(!SleepLivePolicy.canStayAsleep(evidence(motion: .unknown), now: now))
-        #expect(SleepLivePolicy.canStayAsleep(evidence(motion: .quiet), now: now))
+    @Test func `touches only count while on screen`() {
+        var state = LinkModeState().reducing(.scene(.active, at: t0)).reducing(.scene(.background, at: at(1)))
+        state.reduce(.interaction(at: at(45)))
+        #expect(state.mode(at: at(45)) == .passive)
+        // Coming back to the screen is itself a touch, even after the idle timeout.
+        state.reduce(.scene(.active, at: at(90)))
+        #expect(state.mode(at: at(90)) == .live)
     }
 
-    private func evidence(motion: RingSleepEvidence.Motion, ringState: RingSleepEvidence.RingState = .unknown,
-                          nocturnalTemperature: Bool = false, age: TimeInterval = 0) -> RingSleepEvidence {
-        RingSleepEvidence(evaluatedUnix: now.timeIntervalSince1970 - age, motion: motion,
-                          ringState: ringState, nocturnalTemperature: nocturnalTemperature)
-    }
-
-    private func pulses(recent: Double, earlier: Double) -> [(Date, Double)] {
-        (0..<144).map { index in
-            (now.addingTimeInterval(Double(index) * -5), index < 72 ? recent : earlier)
-        }
+    @Test func `live switched off stays passive on screen`() {
+        let state = LinkModeState().reducing(.liveEnabled(false)).reducing(.scene(.active, at: t0))
+        #expect(state.mode(at: t0) == .passive)
+        #expect(state.reducing(.liveEnabled(true)).mode(at: t0) == .live)
     }
 }
 

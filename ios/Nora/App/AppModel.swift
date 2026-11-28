@@ -2,6 +2,7 @@ import Foundation
 import NoraCore
 import Observation
 import SwiftUI
+import UIKit
 
 /// App-wide state. One instance, injected through the environment.
 @Observable
@@ -73,6 +74,16 @@ final class AppModel {
             hasRingSnapshot = !cached.days.isEmpty
         }
         if mode != nil && (snapshot == nil || args.contains("-NoraHoldCurtain")) { cover() }
+
+        // Live must end the moment Nora stops being on screen, and before the process
+        // goes away. The scene only reports active/background, so watch these too.
+        let center = NotificationCenter.default
+        _ = center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appBecameInactive() }
+        }
+        _ = center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appWillTerminate() }
+        }
     }
 
     var selectedDay: DayRecord? {
@@ -96,12 +107,22 @@ final class AppModel {
         Task {
             try? await Task.sleep(for: .seconds(8))
             while id == coverID, awaitingFirstData,
-                  SyncMeter.shared.isActive, SyncMeter.shared.stage != .building,
+                  (SyncMeter.shared.isActive && SyncMeter.shared.stage != .building) || stillFetchingFirstData,
                   Date.now.timeIntervalSince(coveredAt) < 180 {
                 try? await Task.sleep(for: .milliseconds(500))
             }
             guard id == coverID else { return }
             firstDataArrived()
+        }
+    }
+
+    /// Nothing to show yet and the ring is still connecting or syncing: keep the
+    /// curtain up rather than reveal an empty screen.
+    private var stillFetchingFirstData: Bool {
+        guard mode == .ring, snapshot?.days.isEmpty ?? true else { return false }
+        switch connection.phase {
+        case .connecting, .syncing: return true
+        default: return false
         }
     }
 
@@ -131,7 +152,7 @@ final class AppModel {
             guard id == coverID else { return }
             awaitingFirstData = false
             revealing = false
-            if !connection.isRunning || connection.phase == .live { SyncMeter.shared.end() }
+            if case .syncing = connection.phase, connection.isRunning {} else { SyncMeter.shared.end() }
         }
     }
 
@@ -168,12 +189,35 @@ final class AppModel {
         }
         isRefreshing = true
         defer { isRefreshing = false }
+        // Prefer the always-on link, so only one session ever talks to the ring.
+        if !connection.isRunning { ensureRingConnection() }
         if connection.isRunning {
-            await connection.syncNow()          // reloads via onSynced
+            await connection.syncNow()          // reloads via onSynced; bounded
         } else if accessories.isRegistered {
-            do { try await ring.sync() } catch { banner = error.localizedDescription }
+            do { try await oneShotSync() } catch { banner = error.localizedDescription }
             await loadFromDatabase()
         }
+    }
+
+    /// A standalone sync over its own link, for when the always-on connection isn't
+    /// running. While it runs, the connection may not start (and vice versa), so the
+    /// ring never has two owners.
+    private var oneShotSyncing = false
+    private var connectionStartDeferred = false
+
+    private func oneShotSync() async throws {
+        guard !connection.isRunning, !oneShotSyncing, ring.activity == .idle else {
+            throw RingService.ServiceError.busy
+        }
+        oneShotSyncing = true
+        defer {
+            oneShotSyncing = false
+            if connectionStartDeferred {
+                connectionStartDeferred = false
+                ensureRingConnection()
+            }
+        }
+        try await ring.sync()
     }
 
     private func loadFromDatabase() async {
@@ -218,19 +262,25 @@ final class AppModel {
 
     // MARK: Live
 
+    /// What the ring link is doing by design: live only while Nora is on screen and
+    /// recently touched, passive (the ring's own readings) otherwise.
+    private(set) var linkState = LinkModeState()
+    var linkMode: LinkMode { linkState.mode(at: .now) }
+    private var idleTimer: Task<Void, Never>?
+
     var isShowingLiveHeartRate: Bool {
-        live.state == .streaming && (mode != .ring || (connection.liveEnabled && connection.isConnected && !connection.sleepThrottled))
+        live.state == .streaming && (mode != .ring || (connection.liveEnabled && connection.isConnected && connection.liveIntended))
     }
 
     var liveStatusLabel: String {
         if mode == .ring {
             guard connection.liveEnabled else { return "Live paused" }
-            if connection.sleepThrottled { return "Sleep check-ins" }
             switch connection.phase {
             case .retrying: return "Reconnecting"
             case .off, .connecting: return live.lastReadingAt == nil ? "Connecting to ring" : "Reconnecting"
             case .live, .paused, .syncing: break
             }
+            if !connection.liveIntended { return "Ring readings" }
         }
         switch live.state {
         case .idle, .connecting: return mode == .ring ? "Starting live" : live.state.label
@@ -241,12 +291,8 @@ final class AppModel {
 
     func toggleLive() {
         if mode == .ring {
-            if connection.sleepThrottled {
-                connection.resumeLiveFromSleep()
-                ensureRingConnection()
-                return
-            }
-            connection.liveEnabled = !live.isActive
+            connection.liveEnabled.toggle()
+            noteInteraction()
             if connection.liveEnabled { ensureRingConnection() }
         } else if live.isActive {
             live.stop()
@@ -258,20 +304,50 @@ final class AppModel {
     /// Make sure live is on (used when the Live screen opens).
     func ensureLive() {
         if mode == .ring {
-            if connection.sleepThrottled { connection.resumeLiveFromSleep() }
             connection.liveEnabled = true
+            noteInteraction()
             ensureRingConnection()
         } else if !live.isActive {
             live.startDemo(baseline: snapshot?.baselines ?? .population)
         }
     }
 
+    /// The UI calls this on touches (taps, scrolls, gestures). Nora left open but
+    /// untouched for 30 minutes drops live to passive until the next touch.
+    func noteInteraction() {
+        let now = Date.now
+        // Cheap enough per gesture, but no need to re-plan for every scroll tick.
+        if linkMode == .live, let touched = linkState.lastInteraction, now.timeIntervalSince(touched) < 30 { return }
+        linkState.reduce(.interaction(at: now))
+        applyLinkMode()
+    }
+
+    private func applyLinkMode() {
+        linkState.reduce(.liveEnabled(connection.liveEnabled))
+        linkState.reduce(.stayConnected(connection.backgroundMode == .stayLive))
+        let now = Date.now
+        connection.setLiveIntended(linkState.mode(at: now) == .live)
+        idleTimer?.cancel()
+        idleTimer = nil
+        if let deadline = linkState.idleDeadline(at: now) {
+            idleTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(1, deadline.timeIntervalSinceNow + 1)))
+                guard !Task.isCancelled, let self else { return }
+                RingTrace.record("No touches for 30 min: live drops to passive")
+                self.applyLinkMode()
+            }
+        }
+    }
+
     // MARK: Lifecycle — zero-tap sync
 
-    /// Foreground: show cached data instantly, then connect, sync and go live.
+    /// Foreground: show cached data instantly, then connect (or reuse the open link)
+    /// and go live; a due history sync runs alongside.
     func appBecameActive() {
         guard mode == .ring else { return }
+        linkState.reduce(.scene(.active, at: .now))
         connection.setForeground(true)
+        applyLinkMode()
         live.refreshSignalState()
         let reusedLink = connection.isConnected
         let queuedRefresh = connection.requestForegroundSync()
@@ -279,46 +355,94 @@ final class AppModel {
         RingTrace.record("Foreground ring reusedLink=\(reusedLink) queuedRefresh=\(queuedRefresh)")
     }
 
+    /// Not on screen any more (Control Center, app switcher, locking): live ends now.
+    func appBecameInactive() {
+        guard linkState.scene == .active else { return }
+        linkState.reduce(.scene(.inactive, at: .now))
+        applyLinkMode()
+    }
+
+    /// Best effort before the process goes away: end live so the ring returns to its
+    /// own mode even if nothing runs after this.
+    func appWillTerminate() {
+        linkState.reduce(.scene(.background, at: .now))
+        applyLinkMode()
+        connection.stop()
+    }
+
     func prepareRingAtLaunch() {
         guard mode == .ring, connection.backgroundMode == .stayLive, RingService.peripheralID != nil else { return }
+        // A (background) launch starts passive: `linkState` begins in `.background`,
+        // so nothing goes live until the scene is actually active.
+        applyLinkMode()
         RingTrace.record("App launch preparing restorable ring connection")
         ensureRingConnection()
     }
 
+    /// The ring isn't registered with AccessorySetupKit, so the always-on link can't
+    /// start. The UI shows a "Set up ring" banner that calls `setUpRing()`.
+    private(set) var needsRingSetup = false
+    /// The setup sheet is offered by itself at most once per launch.
+    private var promptedRingSetup = false
+
+    /// Shows the AccessorySetupKit sheet (from the "Set up ring" banner).
+    func setUpRing() {
+        guard mode == .ring, Keychain.loadKey() != nil else { return }
+        Task {
+            guard (try? await accessories.register(knownPeripheral: RingService.peripheralID,
+                                                   name: "Oura \(shape.name)")) != nil else {
+                needsRingSetup = !accessories.isRegistered
+                return
+            }
+            UserDefaults.standard.set(true, forKey: "ask.prompted")
+            needsRingSetup = false
+            // Reconnect under the new registration.
+            connection.stop()
+            ensureRingConnection()
+        }
+    }
+
     private func ensureRingConnection() {
         guard mode == .ring, Keychain.loadKey() != nil else { return }
-        // Default on: register the ring with AccessorySetupKit (one system sheet, once)
+        // Default on: register the ring with AccessorySetupKit (one system sheet)
         // so iOS can bring Nora back for the ring even after a swipe-away.
         accessories.onNeedsRegistration = { [weak self] in
-            guard let self, !UserDefaults.standard.bool(forKey: "ask.prompted") else { return }
-            Task {
-                guard (try? await self.accessories.register(knownPeripheral: RingService.peripheralID,
-                                                             name: "Oura \(self.shape.name)")) != nil else { return }
-                UserDefaults.standard.set(true, forKey: "ask.prompted")
-                // Reconnect under the new registration.
-                self.connection.stop()
-                self.ensureRingConnection()
-            }
+            guard let self else { return }
+            self.needsRingSetup = true
+            guard !self.promptedRingSetup, !UserDefaults.standard.bool(forKey: "ask.prompted") else { return }
+            self.promptedRingSetup = true
+            self.setUpRing()
         }
         accessories.onActivated = { [weak self] in self?.ensureRingConnection() }
         accessories.activate()
         guard accessories.isRegistered else { return }
+        needsRingSetup = false
+        // One owner at a time: wait for a standalone sync to finish first.
+        guard !oneShotSyncing, ring.activity == .idle else {
+            connectionStartDeferred = true
+            return
+        }
+        if !connection.isRunning && awaitingFirstData && !SyncMeter.shared.isActive {
+            SyncMeter.shared.begin()        // "Finding your ring" on the curtain
+        }
         connection.start(
             feed: live,
             baseline: { [weak self] in self?.snapshot?.baselines ?? .population },
             onSynced: { [weak self] in await self?.reloadAfterSync() })
     }
 
-    /// Background: release the ring so it goes back to normal background logging.
+    /// Background: live always ends (the ring goes back to its own mode). "Stay
+    /// connected" keeps the link open for the ring's own readings and syncs; "Save
+    /// battery" lets the ring go.
     func appWentBackground() {
-        // "Stay live" keeps the link: iOS keeps BLE apps running and wakes Nora for
-        // every beat the ring sends, so live data and syncs continue in the background.
         guard mode == .ring else { return }
+        linkState.reduce(.scene(.background, at: .now))
+        applyLinkMode()
         connection.setForeground(false)
         let keepLink = connection.backgroundMode == .stayLive
         RingTrace.record("Background ring keepLink=\(keepLink) connected=\(connection.isConnected)")
         if keepLink {
-            if connection.liveEnabled, accessories.isRegistered { ensureRingConnection() }
+            if accessories.isRegistered { ensureRingConnection() }
             return
         }
         connection.stop()
@@ -329,16 +453,18 @@ final class AppModel {
     func backgroundSync() async {
         guard mode == .ring, accessories.isRegistered else { return }
         if connection.isRunning {
-            if connection.sleepThrottled && connection.isConnected { await connection.syncNow() }
+            if connection.isConnected,
+               RingService.lastSync.map({ Date.now.timeIntervalSince($0) > 300 }) ?? true {
+                await connection.syncNow()
+            }
             return
         }
-        _ = try? await ring.sync()
+        _ = try? await oneShotSync()
         await loadFromDatabase()
     }
 
     private func reloadAfterSync() async {
         await loadFromDatabase()
-        connection.updateSleepThrottle(snapshot?.sleepLiveEvidence, feed: live)
         firstDataArrived()
     }
 

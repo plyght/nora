@@ -26,6 +26,10 @@ final class LiveFeed {
     private(set) var state: State = .idle
     private(set) var bpm: Double?
     private(set) var lastReadingAt: Date?
+    /// Where `bpm` came from: the live stream, or one of the ring's own automatic
+    /// readings while passive (show its age, e.g. "3 min ago").
+    private(set) var readingSource: ReadingSource?
+    enum ReadingSource: Equatable { case live, passive }
     private(set) var rmssd: Double?
     private(set) var stress: Double?
     /// Monotonic beat counter — views key pulses off it.
@@ -99,6 +103,21 @@ final class LiveFeed {
         publishRelay(state: "streaming")
     }
 
+    /// One of the ring's own automatic readings, received while passive. Updates the
+    /// headline number (and the Live Activity / relay) without touching live state.
+    func ingestPassiveReading(bpm value: Double, at date: Date) {
+        guard value.isFinite, (25...230).contains(value), date > (lastReadingAt ?? .distantPast),
+              date <= .now.addingTimeInterval(60) else { return }
+        LiveHeartRateStore.shared.record(LiveHeartRateReading(date: date, bpm: value, hrv: nil, stress: nil))
+        bpm = value
+        lastReadingAt = date
+        readingSource = .passive
+        liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, readingAt: date, streaming: false, finish: finish)
+        #if os(iOS)
+        RelayPublisher.shared.offerLive(bpm: bpm, hrv: nil, stress: nil, at: date, state: "passive")
+        #endif
+    }
+
     private func publishRelay(state: String) {
         #if os(iOS)
         guard ringSessionID != nil else { return }
@@ -136,6 +155,7 @@ final class LiveFeed {
     private func ingest(_ beat: LiveBeat) {
         let t = Date(timeIntervalSince1970: beat.unixMs / 1000)
         lastReadingAt = t
+        readingSource = .live
         bpm = beat.smoothedBpm
         rmssd = beat.rmssdMs
         stress = beat.stress
