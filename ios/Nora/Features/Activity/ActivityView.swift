@@ -6,7 +6,6 @@ struct ActivityView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         let day = model.selectedDay
 
         ZStack(alignment: .top) {
@@ -15,8 +14,6 @@ struct ActivityView: View {
                 VStack(spacing: 24) {
                     ScreenHeader(title: "Activity", date: day?.date ?? .now, showRing: $showRing)
                     if let snapshot = model.snapshot, let day {
-                        DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
-                            .padding(.horizontal, 16)
                         if let a = day.activity {
                             hero(a).staggered(0)
                             sections(a, day: day, snapshot: snapshot)

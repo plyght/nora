@@ -166,15 +166,22 @@ private extension View {
 
 /// Shared header for the four tabs: a big title with the date under it, and the
 /// ring button. Where the screen shows a day, the title and date are one button
-/// that opens a calendar of every day with data.
+/// that opens a calendar of every day with data; while a past day is shown, a
+/// small Today button sits beside the ring button to jump back.
 struct ScreenHeader: View {
     let title: String
     var date: Date? = .now
     @Binding var showRing: Bool
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var choosingDay = false
 
     private var canChooseDay: Bool { date != nil && (model.snapshot?.days.count ?? 0) > 1 }
+
+    private var viewingPastDay: Bool {
+        guard date != nil, let latest = model.snapshot?.today, let shown = model.selectedDay else { return false }
+        return shown.id != latest.id
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -182,17 +189,35 @@ struct ScreenHeader: View {
                 Button { choosingDay = true } label: { titleBlock }
                     .buttonStyle(.pressable)
                     .accessibilityLabel(date.map { "\(title), \($0.formatted(date: .long, time: .omitted))" } ?? title)
-                    .accessibilityHint("Choose another day")
+                    .accessibilityHint("Opens a calendar to choose another day")
             } else {
                 titleBlock
             }
             Spacer()
+            if viewingPastDay {
+                Button {
+                    withAnimation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion)) {
+                        model.selectedDayID = model.snapshot?.today?.id
+                    }
+                } label: {
+                    Text("Today")
+                        .font(NoraFont.label)
+                        .foregroundStyle(Palette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(Palette.surfaceRaised, in: .capsule)
+                }
+                .buttonStyle(.pressable)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .accessibilityHint("Shows the latest day")
+            }
             Button { showRing = true } label: {
                 RingAvatar(finish: model.finish, model: model.shape, size: 40)
             }
             .buttonStyle(.pressable)
             .accessibilityLabel("Ring and settings")
         }
+        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: viewingPastDay)
         .padding(.horizontal, 20)
         .padding(.top, 4)
         .sheet(isPresented: $choosingDay) {
@@ -209,19 +234,10 @@ struct ScreenHeader: View {
                 .font(.largeTitle.weight(.bold))
                 .foregroundStyle(Palette.textPrimary)
             if let date {
-                HStack(spacing: 4) {
-                    Text(date, format: .dateTime.month(.wide).day())
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Palette.textSecondary)
-                        .contentTransition(.numericText())
-                    if canChooseDay {
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Palette.textTertiary)
-                            .rotationEffect(.degrees(choosingDay ? 180 : 0))
-                            .animation(Motion.standard, value: choosingDay)
-                    }
-                }
+                Text(date, format: .dateTime.month(.wide).day())
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.textSecondary)
+                    .contentTransition(.numericText())
             }
         }
         .contentShape(.rect)
@@ -254,7 +270,7 @@ struct DayCalendarSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Latest") { pick(days.last) }
+                    Button("Today") { pick(days.last) }
                         .disabled(days.last.map { $0.id == model.selectedDay?.id } ?? true)
                 }
             }

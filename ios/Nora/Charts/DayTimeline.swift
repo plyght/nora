@@ -87,7 +87,8 @@ struct DayTimeline: View {
     }
 }
 
-/// Seven-day strip for picking a day (newest on the right).
+/// Seven-day strip for picking a day (newest on the right). Not shown at the
+/// moment: the header's calendar is the date navigation. Kept for a possible return.
 struct DayStrip: View {
     let days: [DayRecord]
     @Binding var selectedID: String?

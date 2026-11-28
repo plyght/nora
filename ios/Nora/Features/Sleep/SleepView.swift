@@ -11,7 +11,6 @@ struct SleepView: View {
     @State private var replayedFor: String?
 
     var body: some View {
-        @Bindable var model = model
         let day = model.selectedDay
 
         ZStack(alignment: .top) {
@@ -20,8 +19,6 @@ struct SleepView: View {
                 VStack(spacing: 24) {
                     ScreenHeader(title: "Sleep", date: day?.date ?? .now, showRing: $showRing)
                     if let snapshot = model.snapshot, let day {
-                        DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
-                            .padding(.horizontal, 16)
                         if let night = day.night {
                             hero(night, score: day.availableSleepScore).staggered(0)
                             sections(night, score: day.availableSleepScore, snapshot: snapshot)

@@ -6,7 +6,6 @@ struct TodayView: View {
     @State private var focus: Metric = .readiness
 
     var body: some View {
-        @Bindable var model = model
         let day = model.selectedDay
 
         ZStack(alignment: .top) {
@@ -22,8 +21,6 @@ struct TodayView: View {
                             .padding(.horizontal, 16)
                     }
                     if let snapshot = model.snapshot, let day {
-                        DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
-                            .padding(.horizontal, 16)
                         Digest(day: day, baselines: snapshot.hasPersonalBaseline ? snapshot.baselines : nil)
                             .padding(.horizontal, 20)
                         hero(day)
