@@ -31,11 +31,16 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable && rustup component add rustfmt clippy --toolchain stable
-      - run: sudo apt-get update && sudo apt-get install -y desktop-file-utils libdbus-1-dev pkg-config libegl1 libgl1-mesa-dri libx11-xcb1 libxkbcommon-x11-0 xvfb xdotool
+      # zui (GPUI) links xcb and xkbcommon and renders through Vulkan; on the runner that
+      # is Mesa's software rasterizer (lavapipe). Wayland client libraries are loaded at runtime.
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y desktop-file-utils libdbus-1-dev pkg-config
+          libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-client0
+          libvulkan1 mesa-vulkan-drivers xvfb xdotool
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -69,7 +74,6 @@ jobs:
               (.[1].result.tools | length == 3) and
               (.[2].result.structuredContent.sources | map(.source) == ["iphone", "direct"])
             '
-          export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run --auto-servernum bash -e -c '
             "$1" --data-dir "$2" &
             pid=$!
