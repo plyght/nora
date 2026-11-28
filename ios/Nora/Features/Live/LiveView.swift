@@ -185,8 +185,8 @@ struct LiveView: View {
         Button {
             model.toggleLive()
         } label: {
-            Label(live.isActive ? "Pause live" : "Resume live",
-                  systemImage: live.isActive ? "pause.fill" : "play.fill")
+            Label(model.liveSwitchedOn ? "Pause live" : "Resume live",
+                  systemImage: model.liveSwitchedOn ? "pause.fill" : "play.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .padding(.horizontal, 8)
         }

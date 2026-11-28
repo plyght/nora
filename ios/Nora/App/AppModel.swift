@@ -289,6 +289,10 @@ final class AppModel {
         }
     }
 
+    /// Whether live is switched on (what the play/pause control shows), independent of
+    /// whether beats are arriving right now (the link may be reconnecting).
+    var liveSwitchedOn: Bool { mode == .ring ? connection.liveEnabled : live.isActive }
+
     func toggleLive() {
         if mode == .ring {
             connection.liveEnabled.toggle()

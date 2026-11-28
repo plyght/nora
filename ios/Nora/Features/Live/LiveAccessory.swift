@@ -44,14 +44,14 @@ struct LiveAccessory: View {
                         .font(.system(size: 15, weight: .medium))
                 }
                 Spacer(minLength: 0)
-                Image(systemName: live.isActive ? "stop.fill" : "play.fill")
+                Image(systemName: model.liveSwitchedOn ? "stop.fill" : "play.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
                     .contentShape(.rect)
                     .onTapGesture { model.toggleLive() }
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel(live.isActive ? "Stop live" : "Start live")
+                    .accessibilityLabel(model.liveSwitchedOn ? "Stop live" : "Start live")
             }
             .padding(.horizontal, 14)
         }
