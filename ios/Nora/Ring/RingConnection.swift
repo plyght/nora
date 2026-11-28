@@ -215,7 +215,7 @@ final class RingConnection {
                         slot.set(live)
                         liveSession = live
                         phase = .live
-                        feed.attach(stop: { [weak self] in self?.liveEnabled = false })
+                        let feedSession = feed.attach(stop: { [weak self] in self?.liveEnabled = false })
                         let timer = Task {
                             try? await Task.sleep(for: Self.resyncInterval)
                             live.cancel(reason: "resync")
@@ -230,7 +230,7 @@ final class RingConnection {
                             _ = try await live.live(
                                 keyHex: key,
                                 baseline: LiveBaseline(restingHr: base.restingHR, rmssdMs: base.hrv),
-                                withMotion: false, listener: LiveBridge(feed: feed))
+                                withMotion: false, listener: LiveBridge(feed: feed, sessionID: feedSession))
                         } catch SyncError.Interrupted {
                             // resync / stop / live toggled off — all expected
                         }

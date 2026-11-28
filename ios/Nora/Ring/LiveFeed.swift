@@ -48,6 +48,7 @@ final class LiveFeed {
 
     private var demoTask: Task<Void, Never>?
     private var stopper: (() -> Void)?
+    private(set) var ringSessionID: UUID?
 
     // MARK: Inputs
 
@@ -60,15 +61,19 @@ final class LiveFeed {
 
     /// Re-attach to a fresh live session without clearing the trace — the always-on
     /// connection pauses live every few minutes to sync, and the chart shouldn't reset.
-    func attach(stop: @escaping () -> Void) {
+    func attach(stop: @escaping () -> Void) -> UUID {
         demoTask?.cancel()
         stopper = stop
         if startedAt == nil { startedAt = .now }
         if state != .streaming { state = trace.isEmpty ? .connecting : .waitingForSignal }
+        let id = UUID()
+        ringSessionID = id
+        return id
     }
 
     /// The live session paused (for a sync); keep the numbers on screen.
     func detach() {
+        ringSessionID = nil
         liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, streaming: false, finish: finish)
         stopper = nil
         if isActive { state = .idle }
@@ -76,7 +81,31 @@ final class LiveFeed {
 
     func update(state new: State) { state = new }
 
-    func ingest(_ beat: LiveBeat) {
+    func ingestRingBeat(_ beat: LiveBeat, sessionID: UUID) {
+        guard ringSessionID == sessionID else { return }
+        LiveHeartRateStore.shared.record(
+            LiveHeartRateReading(date: Date(timeIntervalSince1970: beat.unixMs / 1000),
+                                 bpm: beat.smoothedBpm, hrv: beat.rmssdMs, stress: beat.stress)
+        )
+        ingest(beat)
+    }
+
+    func restoreRecent(_ readings: [LiveHeartRateReading]) {
+        let firstNew = trace.first?.0 ?? .distantFuture
+        let older = readings.filter { $0.date < firstNew }
+        trace = Array((older.map { ($0.date, $0.bpm) } + trace).suffix(900))
+        stressTrace = Array((older.compactMap { r in r.stress.map { (r.date, $0) } } + stressTrace).suffix(900))
+        minBPM = trace.map(\.1).min()
+        maxBPM = trace.map(\.1).max()
+    }
+
+    func clearRingHistory() {
+        reset()
+        startedAt = nil
+        LiveHeartRateStore.shared.clear()
+    }
+
+    private func ingest(_ beat: LiveBeat) {
         let t = Date(timeIntervalSince1970: beat.unixMs / 1000)
         bpm = beat.smoothedBpm
         rmssd = beat.rmssdMs
@@ -94,6 +123,7 @@ final class LiveFeed {
     }
 
     func stop() {
+        ringSessionID = nil
         demoTask?.cancel()
         demoTask = nil
         state = .idle
@@ -105,6 +135,7 @@ final class LiveFeed {
     }
 
     private func reset() {
+        ringSessionID = nil
         demoTask?.cancel()
         bpm = nil; rmssd = nil; stress = nil
         beatCount = 0; trace = []; stressTrace = []

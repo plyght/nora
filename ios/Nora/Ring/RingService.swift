@@ -158,11 +158,16 @@ nonisolated final class ProgressBridge: SyncProgressListener, @unchecked Sendabl
 
 nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
     private weak var feed: LiveFeed?
-    init(feed: LiveFeed) { self.feed = feed }
+    private let sessionID: UUID
+
+    init(feed: LiveFeed, sessionID: UUID) {
+        self.feed = feed
+        self.sessionID = sessionID
+    }
 
     func onBeat(beat: LiveBeat) {
         let box = UncheckedBox(beat)
-        Task { @MainActor [weak feed] in feed?.ingest(box.value) }
+        Task { @MainActor [weak feed, sessionID] in feed?.ingestRingBeat(box.value, sessionID: sessionID) }
     }
 
     func onMotion(motion: LiveMotion) {}
@@ -174,12 +179,13 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
         default:
             break
         }
-        Task { @MainActor [weak feed] in
+        Task { @MainActor [weak feed, sessionID] in
+            guard let feed, feed.ringSessionID == sessionID else { return }
             switch state {
-            case "auth": feed?.update(state: .connecting)
-            case "starting": feed?.update(state: .waitingForSignal)
-            case "streaming": feed?.update(state: .streaming)
-            case "no_signal": feed?.update(state: .noSignal)
+            case "auth": feed.update(state: .connecting)
+            case "starting": feed.update(state: .waitingForSignal)
+            case "streaming": feed.update(state: .streaming)
+            case "no_signal": feed.update(state: .noSignal)
             default: break
             }
         }

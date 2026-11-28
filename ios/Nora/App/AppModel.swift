@@ -83,6 +83,7 @@ final class AppModel {
     // MARK: Loading curtain
 
     private var coverID = 0
+    private var restoredLiveHistory = false
 
     private func cover() {
         awaitingFirstData = true
@@ -145,6 +146,14 @@ final class AppModel {
             if mode == .demo && !live.isActive { live.startDemo(baseline: snapshot?.baselines ?? .population) }
             if mode == .demo { firstDataArrived() }
         case .ring:
+            if !restoredLiveHistory {
+                restoredLiveHistory = true
+                let recent = await LiveHeartRateStore.shared.recent()
+                if mode == .ring {
+                    live.restoreRecent(recent)
+                    RingTrace.record("Restored saved live heart-rate samples: \(recent.count)")
+                }
+            }
             await loadFromDatabase()
             // Also covers a background relaunch by CoreBluetooth state restoration,
             // where the scene never becomes active.
@@ -198,7 +207,8 @@ final class AppModel {
     nonisolated private static func buildSnapshot(path: String, tz: Int64, device: DeviceStatus) async throws -> HealthSnapshot {
         let summary = Data(summaryJson(dbPath: path, tzOffset: tz).utf8)
         let hourly = Data(hourlyHrJson(dbPath: path, tzOffset: tz, days: 30).utf8)
-        return try SummaryAdapter.snapshot(summary: summary, hourlyHR: hourly, device: device)
+        let liveHeartRate = await LiveHeartRateStore.shared.history()
+        return try SummaryAdapter.snapshot(summary: summary, hourlyHR: hourly, liveHeartRate: liveHeartRate, device: device)
     }
 
     // MARK: Live
@@ -300,6 +310,8 @@ final class AppModel {
     func resetApp() {
         connection.stop()
         live.stop()
+        live.clearRingHistory()
+        restoredLiveHistory = false
         ring.forget()
         SnapshotCache.clear()
         mode = nil

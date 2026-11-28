@@ -8,7 +8,9 @@ import Foundation
 nonisolated enum SummaryAdapter {
     typealias JSON = [String: Any]
 
-    static func snapshot(summary: Data, hourlyHR: Data?, device fallback: DeviceStatus) throws -> HealthSnapshot {
+    static func snapshot(
+        summary: Data, hourlyHR: Data?, liveHeartRate: [TimedValue] = [], device fallback: DeviceStatus
+    ) throws -> HealthSnapshot {
         guard let root = try JSONSerialization.jsonObject(with: summary) as? JSON else {
             throw AdapterError.malformed
         }
@@ -24,15 +26,20 @@ nonisolated enum SummaryAdapter {
             return (ymd, TimedValue(date: Date(timeIntervalSince1970: unix), value: v))
         }
 
-        // One record per wake day that has anything at all.
-        var ymds = Set(nights.map(\.id)).union(dailies.keys).union(hrBins.map(\.0))
-        ymds = ymds.filter { !$0.isEmpty }
         let fmt = DateFormatter.ymd
+        let ringHeartRate = Dictionary(grouping: hrBins, by: \.0).mapValues { $0.map(\.1) }
+        let recordedHeartRate = Dictionary(grouping: liveHeartRate) { fmt.string(from: $0.date) }
+        // One record per wake day that has anything at all.
+        var ymds = Set(nights.map(\.id)).union(dailies.keys).union(ringHeartRate.keys).union(recordedHeartRate.keys)
+        ymds = ymds.filter { !$0.isEmpty }
         var days: [DayRecord] = ymds.sorted().compactMap { ymd in
             guard let date = fmt.date(from: ymd) else { return nil }
             let n = nights.filter { $0.id == ymd }.max { $0.timeInBed < $1.timeInBed }
             let act = (dailies[ymd] as? JSON).map { activity($0, profile: profiles[ymd] as? [Any], day: date) }
-            let hr = hrBins.filter { $0.0 == ymd }.map(\.1).sorted { $0.date < $1.date }
+            let synced = ringHeartRate[ymd] ?? []
+            let syncedDates = Set(synced.map(\.date))
+            let recorded = (recordedHeartRate[ymd] ?? []).filter { !syncedDates.contains($0.date) }
+            let hr = (synced + recorded).sorted { $0.date < $1.date }
             return DayRecord(id: ymd, date: date, night: n, activity: act, heartRate: hr, stress: [])
         }
 
