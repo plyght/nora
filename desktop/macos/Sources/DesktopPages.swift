@@ -234,11 +234,12 @@ struct RingPage: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(model.snapshot?.device.name ?? "Oura Ring").font(.largeTitle.weight(.semibold))
                 Text(model.status).foregroundStyle(.secondary)
-                if let charge = model.snapshot?.device.battery {
-                    Label("\(charge)%", systemImage: "battery.75percent").font(.caption)
-                }
             }
             Spacer()
+        }
+
+        if let device = model.snapshot?.device {
+            DesktopBatteryCard(device: device)
         }
 
         if model.archive != nil {

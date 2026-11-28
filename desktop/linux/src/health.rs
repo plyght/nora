@@ -48,6 +48,131 @@ impl Score {
     }
 }
 
+pub const BATTERY_HISTORY_SECS: f64 = 7.0 * 86_400.0;
+
+pub struct BatteryReading {
+    pub unix_seconds: f64,
+    pub percent: f64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BatteryStatus {
+    Collecting,
+    Stale,
+    Full,
+    ToFull(u64),
+    ToEmpty(u64),
+}
+
+pub fn battery_history(summary: &Value, now: f64) -> Vec<BatteryReading> {
+    let Some(rows) = summary
+        .pointer("/device/battery_history")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut readings = rows
+        .iter()
+        .filter_map(|row| {
+            let unix_seconds = number(&row[0])?;
+            let percent = number(&row[1])?;
+            (unix_seconds > 0.0 && unix_seconds <= now && (0.0..=100.0).contains(&percent))
+                .then_some(BatteryReading {
+                    unix_seconds,
+                    percent,
+                })
+        })
+        .collect::<Vec<_>>();
+    readings.sort_by(|a, b| a.unix_seconds.total_cmp(&b.unix_seconds));
+    readings.reverse();
+    readings.dedup_by(|a, b| a.unix_seconds == b.unix_seconds);
+    readings.reverse();
+    readings
+}
+
+pub fn battery_week(readings: &[BatteryReading], now: f64) -> &[BatteryReading] {
+    &readings
+        [readings.partition_point(|reading| reading.unix_seconds < now - BATTERY_HISTORY_SECS)..]
+}
+
+pub fn battery_status(readings: &[BatteryReading], now: f64, current: Option<u8>) -> BatteryStatus {
+    let Some(latest) = readings.last() else {
+        return BatteryStatus::Collecting;
+    };
+    let age = now - latest.unix_seconds;
+    if age > 6.0 * 3600.0 {
+        return BatteryStatus::Stale;
+    }
+    if current.is_some_and(|current| f64::from(current) != latest.percent.round()) {
+        return BatteryStatus::Collecting;
+    }
+    if latest.percent == 100.0 {
+        return BatteryStatus::Full;
+    }
+    let Some((previous, changed)) = readings
+        .windows(2)
+        .rev()
+        .find_map(|pair| (pair[0].percent != pair[1].percent).then(|| (&pair[0], &pair[1])))
+    else {
+        return BatteryStatus::Collecting;
+    };
+    let rising = changed.percent > previous.percent;
+    let (recent, minimum_span, window) = if rising {
+        (45.0 * 60.0, 10.0 * 60.0, 2.0 * 3600.0)
+    } else {
+        (6.0 * 3600.0, 2.0 * 3600.0, 48.0 * 3600.0)
+    };
+    if now - changed.unix_seconds > recent {
+        return BatteryStatus::Collecting;
+    }
+
+    let mut estimate = None;
+    let mut changes = 0;
+    for pair in readings.windows(2).rev() {
+        let step = pair[1].percent - pair[0].percent;
+        let span = latest.unix_seconds - pair[0].unix_seconds;
+        if span > window || (rising && step < 0.0) || (!rising && step > 0.0) {
+            break;
+        }
+        changes += usize::from(step != 0.0);
+        let points = (latest.percent - pair[0].percent).abs();
+        if changes >= 2 && span >= minimum_span && points >= 5.0 {
+            let remaining = if rising {
+                100.0 - latest.percent
+            } else {
+                latest.percent
+            };
+            estimate = Some(remaining * span / points - age);
+        }
+    }
+
+    let Some(seconds) = estimate.filter(|value| *value > 0.0 && *value <= 14.0 * 86_400.0) else {
+        return BatteryStatus::Collecting;
+    };
+    if rising {
+        BatteryStatus::ToFull(seconds.round() as u64)
+    } else {
+        BatteryStatus::ToEmpty(seconds.round() as u64)
+    }
+}
+
+pub fn battery_duration(seconds: u64) -> String {
+    let minutes = seconds.div_ceil(60).max(1);
+    match minutes {
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{}h {:02}m", minutes / 60, minutes % 60),
+        _ => format!("{}d {}h", minutes / 1440, minutes / 60 % 24),
+    }
+}
+
+pub fn battery_timestamp(unix_seconds: f64) -> String {
+    Local
+        .timestamp_opt(unix_seconds as i64, 0)
+        .single()
+        .map(|time| time.format("%b %d, %H:%M").to_string())
+        .unwrap_or_default()
+}
+
 pub fn days(summary: &Value, hourly: &Value) -> Vec<String> {
     let mut result = BTreeSet::new();
     if let Some(map) = summary["activity_daily"].as_object() {
@@ -297,6 +422,74 @@ mod tests {
                 [Some((1000.0, 62.0)), None]
             );
         }
+    }
+
+    #[test]
+    fn battery_estimates_require_a_recent_consistent_trend() {
+        let now = BATTERY_HISTORY_SECS + 20_000.0;
+        let readings =
+            |readings| battery_history(&json!({"device": {"battery_history": readings}}), now);
+        let rising = readings(json!([[now - 1200.0, 20], [now - 600.0, 25], [now, 30]]));
+        let falling = readings(json!([[now - 14_400.0, 90], [now - 7200.0, 86], [now, 82]]));
+        let reversed = readings(json!([[now - 1200.0, 20], [now - 600.0, 35], [now, 30]]));
+        let short = readings(json!([[now - 500.0, 20], [now - 250.0, 25], [now, 30]]));
+        let single_change = readings(json!([[now - 1200.0, 20], [now - 600.0, 20], [now, 30]]));
+        let too_slow = readings(json!([
+            [now - 120_000.0, 99],
+            [now - 60_000.0, 97],
+            [now, 94]
+        ]));
+        assert_eq!(
+            battery_status(&rising, now, None),
+            BatteryStatus::ToFull(8400)
+        );
+        assert_eq!(
+            battery_status(&falling, now, None),
+            BatteryStatus::ToEmpty(147_600)
+        );
+        assert_eq!(
+            battery_status(&rising, now + 24001.0, None),
+            BatteryStatus::Stale
+        );
+        assert_eq!(
+            battery_status(&rising, now, Some(28)),
+            BatteryStatus::Collecting
+        );
+        assert_eq!(
+            battery_status(&reversed, now, None),
+            BatteryStatus::Collecting
+        );
+        assert_eq!(battery_status(&short, now, None), BatteryStatus::Collecting);
+        assert_eq!(
+            battery_status(&single_change, now, None),
+            BatteryStatus::Collecting
+        );
+        assert_eq!(
+            battery_status(&too_slow, now, None),
+            BatteryStatus::Collecting
+        );
+    }
+
+    #[test]
+    fn battery_history_keeps_latest_week_and_recognizes_full_charge() {
+        let now = BATTERY_HISTORY_SECS + 100.0;
+        let data = json!({"device": {"battery_history": [
+            [now, 99], [now - 30.0, 50], [now - BATTERY_HISTORY_SECS - 1.0, 70],
+            [now + 1.0, 25], [now - 1.0, 103], [now, 100]
+        ]}});
+        let readings = battery_history(&data, now);
+        assert_eq!(
+            battery_week(&readings, now)
+                .iter()
+                .map(|reading| reading.percent)
+                .collect::<Vec<_>>(),
+            [50.0, 100.0]
+        );
+        assert_eq!(battery_status(&readings, now, None), BatteryStatus::Full);
+        assert_eq!(
+            battery_status(&readings, now, Some(99)),
+            BatteryStatus::Collecting
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import Charts
 import UniformTypeIdentifiers
 import SwiftUI
 
@@ -21,6 +22,11 @@ struct RingView: View {
                     RingCard(device: model.snapshot?.device, finish: model.finish, shape: model.shape, usSize: model.ringSize, mode: model.mode,
                              modelRevision: model.modelRevision)
                         .padding(.horizontal, 16)
+
+                    if model.mode == .ring {
+                        RingBatteryCard(device: model.snapshot?.device)
+                            .padding(.horizontal, 16)
+                    }
 
                     syncSection
 
@@ -388,5 +394,121 @@ struct SizeStepper: View {
             }
         }
         .onChange(of: range) { _, r in size = size.clamped(to: r) }
+    }
+}
+
+private struct RingBatteryCard: View {
+    let device: DeviceStatus?
+
+    private var recent: [TimedValue] {
+        let cutoff = Date.now.addingTimeInterval(-7 * 86_400)
+        return (device?.batteryHistory ?? []).filter { $0.date >= cutoff }
+    }
+
+    private var estimateText: String? {
+        if let estimate = BatteryTrend.estimate(recent) {
+            let duration = Duration.seconds(estimate.remaining).formatted(
+                .units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2)
+            )
+            return estimate.charging ? "About \(duration) until full" : "About \(duration) left"
+        }
+        return nil
+    }
+
+    var body: some View {
+        let points = recent
+        Card(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Label("Battery", systemImage: "battery.75percent")
+                        .font(NoraFont.body.weight(.semibold))
+                    Spacer()
+                    if let percent = device?.battery {
+                        Text("\(percent)%").monospacedDigit()
+                            .contentTransition(.numericText(value: Double(percent)))
+                    }
+                }
+                if points.count > 1 {
+                    RingBatteryChart(points: points)
+                    HStack(spacing: 5) {
+                        Image(systemName: "bolt.fill").foregroundStyle(.green)
+                        Text("Battery level rising")
+                    }
+                    .font(NoraFont.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                }
+                if let estimateText {
+                    Text(estimateText).font(NoraFont.body.weight(.medium))
+                } else if let latest = device?.batteryHistory?.last,
+                          Date.now.timeIntervalSince(latest.date) > 6 * 3_600 {
+                    Text("Waiting for a fresh battery reading")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                } else if points.last?.value == 100 {
+                    Text("Fully charged").font(NoraFont.body.weight(.medium))
+                } else {
+                    Text("Collecting readings for a time estimate")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
+                if let latest = (device?.batteryHistory ?? []).last {
+                    Text("Last reading \(latest.date.formatted(.relative(presentation: .named)))")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
+            }
+            .foregroundStyle(Palette.textPrimary)
+            .animation(.easeOut(duration: 0.25), value: device?.battery)
+        }
+    }
+}
+
+private struct RingBatteryChart: View {
+    let points: [TimedValue]
+
+    private struct Segment: Identifiable {
+        let id: Int
+        let earlier: TimedValue
+        let later: TimedValue
+        var charging: Bool { BatteryTrend.chargingSegment(from: earlier, to: later) }
+    }
+
+    private var segments: [Segment] {
+        zip(points, points.dropFirst()).enumerated().compactMap { index, pair in
+            guard pair.1.date.timeIntervalSince(pair.0.date) <= 6 * 3_600 else { return nil }
+            return Segment(id: index, earlier: pair.0, later: pair.1)
+        }
+    }
+
+    var body: some View {
+        Chart {
+            ForEach(segments) { segment in
+                mark(segment.earlier, in: segment)
+                mark(segment.later, in: segment)
+            }
+            if let latest = points.last {
+                PointMark(x: .value("Time", latest.date), y: .value("Battery percent", latest.value))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .chartYScale(domain: 0.0...100.0)
+        .chartYAxis {
+            AxisMarks(values: [0.0, 50.0, 100.0]) {
+                AxisGridLine()
+                AxisValueLabel()
+            }
+        }
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
+        .frame(height: 112)
+        .accessibilityLabel("Battery level over the last seven days")
+    }
+
+    private func mark(_ reading: TimedValue, in segment: Segment) -> some ChartContent {
+        let width: CGFloat = segment.charging ? 3 : 2
+        let color = segment.charging ? Color.green : Color.accentColor
+        return LineMark(
+            x: .value("Time", reading.date),
+            y: .value("Battery percent", reading.value),
+            series: .value("Interval", String(segment.id))
+        )
+        .foregroundStyle(color)
+        .lineStyle(StrokeStyle(lineWidth: width, lineCap: .round))
     }
 }

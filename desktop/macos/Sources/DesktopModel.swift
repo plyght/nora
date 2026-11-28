@@ -99,7 +99,15 @@ final class DesktopModel {
         guard !started else { return }
         started = true
         foreground = NSApp.isActive
-        relayReadToken = Keychain.loadKey("relay-read-token")
+        let hasSavedRelay = !relayURL.isEmpty
+        let hasStoredRing = RingService.peripheralID != nil
+        let saved = await Task.detached(priority: .userInitiated) {
+            (
+                relayToken: hasSavedRelay ? Keychain.loadKey("relay-read-token") : nil,
+                paired: hasStoredRing && Keychain.loadKey() != nil
+            )
+        }.value
+        if relayReadToken == nil { relayReadToken = saved.relayToken }
         do {
             if let setup = try DesktopRelaySetup.read(), configureRelay(url: setup.url, token: setup.readToken) {
                 try FileManager.default.removeItem(at: DesktopRelaySetup.file)
@@ -107,11 +115,15 @@ final class DesktopModel {
         } catch {
             self.error = "Could not import relay setup. Use a valid private relay-setup.json file or enter the relay in Settings."
         }
-        paired = RingService.peripheralID != nil && Keychain.loadKey() != nil
+        paired = paired || saved.paired
         await feed.restore()
         if source == .relay {
             relayHistoryDate = snapshot?.device.lastSync
-            startRelayPolling()
+            if relayReadToken == nil, !relayURL.isEmpty {
+                relayStatus = "Reconnect to the iPhone relay in Settings"
+            } else {
+                startRelayPolling()
+            }
         } else {
             await loadHistory()
             resume()

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    health::{self, Day, Score},
+    health::{self, BatteryStatus, Day, Score},
     visual::{self, ACTIVITY, Finish, HEART, READINESS, SECONDARY, SLEEP},
 };
 
@@ -857,6 +857,7 @@ impl Nora {
                 self.ring_status(ui, snapshot);
             }
         }
+        self.battery_status(ui, snapshot);
         visual::card(ui, |ui| {
             visual::section(ui, "Display");
             let mut changed = ui
@@ -1053,8 +1054,7 @@ impl Nora {
         }
     }
     fn ring_status(&self, ui: &mut Ui, snapshot: &Snapshot) {
-        if snapshot.battery_percent.is_none()
-            && snapshot.rssi.is_none()
+        if snapshot.rssi.is_none()
             && snapshot.serial.is_none()
             && snapshot.last_sync_unix_ms.is_none()
         {
@@ -1063,20 +1063,6 @@ impl Nora {
         visual::card(ui, |ui| {
             visual::section(ui, "Ring details");
             ui.horizontal_wrapped(|ui| {
-                if let Some(percent) = snapshot.battery_percent {
-                    labeled_value(
-                        ui,
-                        "Battery",
-                        &format!(
-                            "{percent}%{}",
-                            if snapshot.charging == Some(true) {
-                                " · Charging"
-                            } else {
-                                ""
-                            }
-                        ),
-                    );
-                }
                 if let Some(rssi) = snapshot.rssi {
                     labeled_value(ui, "Signal", &format!("{rssi} dBm"));
                 }
@@ -1087,6 +1073,56 @@ impl Nora {
                     labeled_value(ui, "Last sync", &sync);
                 }
             });
+        });
+    }
+
+    fn battery_status(&self, ui: &mut Ui, snapshot: &Snapshot) {
+        let now = unix_ms() as f64 / 1000.0;
+        let readings = health::battery_history(&snapshot.summary, now);
+        let percent = snapshot
+            .battery_percent
+            .map(f64::from)
+            .or_else(|| readings.last().map(|reading| reading.percent));
+        let status = health::battery_status(&readings, now, snapshot.battery_percent);
+        let chart = health::battery_week(&readings, now);
+        visual::card(ui, |ui| {
+            visual::section(ui, "Ring battery");
+            ui.horizontal_wrapped(|ui| {
+                metric(
+                    ui,
+                    "Battery level",
+                    percent,
+                    "%",
+                    ACTIVITY,
+                    self.settings.reduce_motion,
+                );
+                match status {
+                    BatteryStatus::ToFull(seconds) => {
+                        labeled_value(ui, "Estimated to full", &health::battery_duration(seconds));
+                    }
+                    BatteryStatus::ToEmpty(seconds) => {
+                        labeled_value(ui, "Estimated to empty", &health::battery_duration(seconds));
+                    }
+                    BatteryStatus::Full => visual::hint(ui, "Fully charged"),
+                    BatteryStatus::Collecting => {
+                        visual::hint(ui, "Collecting readings for an estimate")
+                    }
+                    BatteryStatus::Stale => {
+                        visual::hint(ui, "Waiting for a recent battery reading")
+                    }
+                }
+            });
+            if chart.is_empty() {
+                visual::hint(ui, "No battery readings in the last seven days.");
+            } else {
+                visual::battery_plot(ui, chart, now);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("━").color(SLEEP));
+                    visual::hint(ui, "Battery level");
+                    ui.label(RichText::new("━").color(ACTIVITY));
+                    visual::hint(ui, "Level rising");
+                });
+            }
         });
     }
 

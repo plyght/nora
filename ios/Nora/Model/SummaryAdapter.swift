@@ -58,6 +58,14 @@ nonisolated enum SummaryAdapter {
             device.serial = d["serial"] as? String ?? device.serial
             device.firmware = d["firmware"] as? String ?? device.firmware
             device.battery = num(d["battery_pct"]).map { Int($0) } ?? device.battery
+            if let rows = d["battery_history"] as? [[Double]] {
+                var readings: [Date: TimedValue] = [:]
+                for row in rows where row.count == 2 && row[0].isFinite && row[0] > 0 && (0...100).contains(row[1]) {
+                    let date = Date(timeIntervalSince1970: row[0])
+                    readings[date] = TimedValue(date: date, value: row[1])
+                }
+                device.batteryHistory = readings.values.sorted { $0.date < $1.date }
+            }
         }
         return HealthSnapshot(days: days, baselines: baselines, device: device)
     }

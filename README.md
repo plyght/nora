@@ -4,6 +4,7 @@ A local-first client for smart rings on iPhone, macOS, and Linux. Connect the ri
 
 - **Live tracking.** Beat-by-beat heart rate, rolling HRV and a live stress index stream straight from the ring. It shows in the tab bar's accessory slot, and as a full-screen view.
 - **Today, Sleep, Activity, Trends.** Readiness, sleep and activity scores whose contributors you can see, a timeline of the whole day, sleep stages, overnight signals, and trends measured against your own baselines.
+- **Ring battery.** A seven-day chart shows synced battery readings and highlights periods when the level rises. Recent, consistent readings can give an estimate to full or empty.
 - **Your ring, rendered.** A real-time 3D ring built from each model's published dimensions and your ring size, with physically based materials for each finish (titanium, DLC black, PVD gold and rose gold, ceramic). The whole app takes its accent colour and atmosphere from the finish you pick.
 - **Native iOS 26.** SwiftUI and Liquid Glass chrome, with support for Dynamic Type, Reduce Motion and light/dark mode.
 

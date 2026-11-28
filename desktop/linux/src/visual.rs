@@ -2,6 +2,8 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Frame, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 
+use crate::health::{BATTERY_HISTORY_SECS, BatteryReading, battery_timestamp};
+
 pub const CANVAS: Color32 = Color32::from_rgb(16, 17, 24);
 pub const SURFACE: Color32 = Color32::from_rgb(27, 29, 39);
 pub const LINE: Color32 = Color32::from_rgb(48, 51, 65);
@@ -347,6 +349,72 @@ pub fn plot(
     }
     draw(&mut line);
     response
+}
+
+pub fn battery_plot(ui: &mut Ui, readings: &[BatteryReading], now: f64) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 142.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let area = Rect::from_min_max(rect.min + vec2(37.0, 8.0), rect.max - vec2(5.0, 18.0));
+    let font = FontId::monospace(10.0);
+    for percent in [0, 25, 50, 75, 100] {
+        let y = area.bottom() - percent as f32 / 100.0 * area.height();
+        painter.line_segment(
+            [pos2(area.left(), y), pos2(area.right(), y)],
+            Stroke::new(0.8, LINE),
+        );
+        painter.text(
+            pos2(area.left() - 6.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{percent}%"),
+            font.clone(),
+            SECONDARY,
+        );
+    }
+    for (x, alignment, label) in [
+        (area.left(), Align2::LEFT_BOTTOM, "7 days ago"),
+        (area.right(), Align2::RIGHT_BOTTOM, "Now"),
+    ] {
+        painter.text(
+            pos2(x, rect.bottom()),
+            alignment,
+            label,
+            font.clone(),
+            SECONDARY,
+        );
+    }
+    let point = |reading: &BatteryReading| {
+        pos2(
+            area.right()
+                - ((now - reading.unix_seconds) / BATTERY_HISTORY_SECS) as f32 * area.width(),
+            area.bottom() - (reading.percent / 100.0) as f32 * area.height(),
+        )
+    };
+    for pair in readings.windows(2) {
+        if pair[1].unix_seconds - pair[0].unix_seconds <= 12.0 * 3600.0 {
+            let color = if pair[1].percent > pair[0].percent {
+                ACTIVITY
+            } else {
+                SLEEP
+            };
+            painter.line_segment([point(&pair[0]), point(&pair[1])], Stroke::new(2.0, color));
+        }
+    }
+    for reading in readings {
+        painter.circle_filled(point(reading), 1.6, SLEEP);
+    }
+    if let Some(pointer) = response.hover_pos()
+        && let Some(reading) = readings.iter().min_by(|a, b| {
+            (point(a).x - pointer.x)
+                .abs()
+                .total_cmp(&(point(b).x - pointer.x).abs())
+        })
+        && (point(reading).x - pointer.x).abs() <= 12.0
+    {
+        painter.circle_filled(point(reading), 4.0, TEXT);
+        let time = battery_timestamp(reading.unix_seconds);
+        response.on_hover_text(format!("{:.0}% · {time}", reading.percent));
+    }
 }
 
 pub fn stage_plot(ui: &mut Ui, stages: &[serde_json::Value]) {

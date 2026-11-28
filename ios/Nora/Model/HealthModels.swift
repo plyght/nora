@@ -182,6 +182,47 @@ nonisolated struct DeviceStatus: Codable, Hashable, Sendable {
     var battery: Int?
     var charging: Bool = false
     var lastSync: Date?
+    var batteryHistory: [TimedValue]?
+}
+
+nonisolated struct BatteryTrend: Sendable {
+    let charging: Bool
+    let remaining: TimeInterval
+
+    static func chargingSegment(from earlier: TimedValue, to later: TimedValue) -> Bool {
+        let span = later.date.timeIntervalSince(earlier.date)
+        return span > 0 && span <= 6 * 3_600 && later.value >= earlier.value + 1
+    }
+
+    static func estimate(_ readings: [TimedValue], at now: Date = .now) -> BatteryTrend? {
+        guard readings.count >= 3, let latest = readings.last,
+              now.timeIntervalSince(latest.date) >= -300,
+              let previous = readings.dropLast().last(where: { abs(latest.value - $0.value) >= 1 })
+        else { return nil }
+        let charging = latest.value > previous.value
+        let age = max(0, now.timeIntervalSince(latest.date))
+        let minimumSpan: TimeInterval = charging ? 600 : 7_200
+        let maximumSpan: TimeInterval = charging ? 10_800 : 172_800
+        guard age <= (charging ? 3_600 : 21_600), charging ? latest.value < 100 : latest.value > 0 else {
+            return nil
+        }
+
+        var newer = latest
+        for (index, earlier) in readings.dropLast().reversed().enumerated() {
+            let span = latest.date.timeIntervalSince(earlier.date)
+            if span > maximumSpan || newer.date.timeIntervalSince(earlier.date) > 21_600 { break }
+            let step = newer.value - earlier.value
+            if charging ? step < -1 : step > 1 { break }
+            newer = earlier
+            let change = charging ? latest.value - earlier.value : earlier.value - latest.value
+            guard index >= 1, span >= minimumSpan, change >= 5 else { continue }
+            let percentRemaining = charging ? 100 - latest.value : latest.value
+            let remaining = span * percentRemaining / change - age
+            guard remaining >= 60, remaining <= 14 * 86_400 else { return nil }
+            return BatteryTrend(charging: charging, remaining: remaining)
+        }
+        return nil
+    }
 }
 
 /// Everything the app shows, in one value.
