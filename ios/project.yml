@@ -57,8 +57,10 @@ targets:
     platform: iOS
     sources:
       - path: Nora
+      - path: Shared
     dependencies:
       - target: NoraCore
+      - target: NoraWidgets
     settings:
       base:
         SWIFT_VERSION: "6.0"
@@ -73,6 +75,22 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Nora/Support/Nora.entitlements
         OTHER_LDFLAGS: [-lsqlite3]
         LD_RUNPATH_SEARCH_PATHS: [$(inherited), "@executable_path/Frameworks"]
+
+  # Live Activity (Lock Screen + Dynamic Island) for live heart rate.
+  NoraWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NoraWidgets
+      - path: Shared
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.plyght.nora.widgets
+        INFOPLIST_FILE: NoraWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: [$(inherited), "@executable_path/Frameworks", "@executable_path/../../Frameworks"]
 
   NoraTests:
     type: bundle.unit-test

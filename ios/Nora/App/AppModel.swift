@@ -21,7 +21,10 @@ final class AppModel {
 
     // Persisted preferences.
     var finish: RingFinish {
-        didSet { UserDefaults.standard.set(finish.rawValue, forKey: "finish") }
+        didSet {
+            UserDefaults.standard.set(finish.rawValue, forKey: "finish")
+            live.finish = finish
+        }
     }
     var shape: RingModel {
         didSet { UserDefaults.standard.set(shape.rawValue, forKey: "shape") }
@@ -50,6 +53,9 @@ final class AppModel {
         if args.contains("-NoraOnboarding") { mode = nil }
         else if defaults.bool(forKey: "NoraDemo") { mode = .demo }
         if let f = defaults.string(forKey: "NoraFinish").flatMap(RingFinish.init) { finish = f }
+        live.finish = finish
+        // Last-known data on the very first frame.
+        if mode == .ring { snapshot = SnapshotCache.load() }
     }
 
     var selectedDay: DayRecord? {
@@ -96,7 +102,9 @@ final class AppModel {
         let tz = Int64(TimeZone.current.secondsFromGMT() / 3600)
         let device = DeviceStatus(name: "Your ring", lastSync: RingService.lastSync)
         do {
-            snapshot = try await Self.buildSnapshot(path: path, tz: tz, device: device)
+            let fresh = try await Self.buildSnapshot(path: path, tz: tz, device: device)
+            snapshot = fresh
+            Task.detached(priority: .utility) { SnapshotCache.save(fresh) }
         } catch {
             banner = error.localizedDescription
         }
@@ -178,6 +186,7 @@ final class AppModel {
         connection.stop()
         live.stop()
         ring.forget()
+        SnapshotCache.clear()
         mode = nil
         snapshot = nil
     }

@@ -113,9 +113,16 @@ final class RingConnection {
                     link.disconnect()
                 }
                 backoff = 2
+                // Reopening shortly after a sync? Go live immediately; history can wait
+                // for the next resync tick.
+                var skipSync = lastSync.map { Date.now.timeIntervalSince($0) < 120 } ?? false
 
                 while !Task.isCancelled {
                     // 1. Incremental history sync.
+                    if skipSync && !syncRequested {
+                        skipSync = false
+                    } else {
+                    skipSync = false
                     let sync = RingSession(writer: LinkWriter(link))
                     slot.set(sync)
                     phase = .syncing("Syncing")
@@ -131,6 +138,7 @@ final class RingConnection {
                     syncRequested = false
                     await onSynced()
                     finishWaiters()
+                    }
                     if Task.isCancelled { break }
 
                     // 2. Live until the next resync (or until asked to sync / stop).

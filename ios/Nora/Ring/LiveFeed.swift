@@ -42,6 +42,10 @@ final class LiveFeed {
         }
     }
 
+    /// Mirrors the feed to the Lock Screen / Dynamic Island when enabled.
+    let liveActivity = LiveActivityController()
+    var finish: RingFinish = .silver
+
     private var demoTask: Task<Void, Never>?
     private var stopper: (() -> Void)?
 
@@ -65,6 +69,7 @@ final class LiveFeed {
 
     /// The live session paused (for a sync); keep the numbers on screen.
     func detach() {
+        liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, streaming: false, finish: finish)
         stopper = nil
         if state == .streaming || state == .waitingForSignal || state == .connecting { state = .idle }
     }
@@ -85,6 +90,7 @@ final class LiveFeed {
         if trace.count > 900 { trace.removeFirst(trace.count - 900) }
         if stressTrace.count > 900 { stressTrace.removeFirst(stressTrace.count - 900) }
         if state != .streaming { state = .streaming }
+        liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, streaming: true, finish: finish)
     }
 
     func stop() {
@@ -92,6 +98,7 @@ final class LiveFeed {
         demoTask = nil
         stopper?()
         stopper = nil
+        liveActivity.end()
         if case .failed = state { return }
         state = .idle
     }

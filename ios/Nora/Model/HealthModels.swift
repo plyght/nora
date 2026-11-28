@@ -4,7 +4,7 @@ import SwiftUI
 // directly, and the ring source by adapting the Rust core's summary JSON. Screens
 // only ever see these types.
 
-nonisolated struct TimedValue: Identifiable, Hashable, Sendable {
+nonisolated struct TimedValue: Codable, Identifiable, Hashable, Sendable {
     let date: Date
     let value: Double
     var id: Date { date }
@@ -12,7 +12,7 @@ nonisolated struct TimedValue: Identifiable, Hashable, Sendable {
 
 // MARK: - Sleep
 
-nonisolated enum SleepStage: Int, CaseIterable, Sendable {
+nonisolated enum SleepStage: Int, CaseIterable, Codable, Sendable {
     case awake = 0, rem, light, deep
 
     /// Hypnogram lane, top to bottom.
@@ -39,14 +39,14 @@ nonisolated enum SleepStage: Int, CaseIterable, Sendable {
     }
 }
 
-nonisolated struct StageSegment: Hashable, Sendable {
+nonisolated struct StageSegment: Codable, Hashable, Sendable {
     let stage: SleepStage
     let start: Date
     let end: Date
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
 
-nonisolated struct SleepNight: Identifiable, Hashable, Sendable {
+nonisolated struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let start: Date
     let end: Date
@@ -89,7 +89,7 @@ nonisolated struct SleepNight: Identifiable, Hashable, Sendable {
 
 // MARK: - Activity
 
-nonisolated struct Workout: Identifiable, Hashable, Sendable {
+nonisolated struct Workout: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let kind: String
     let symbol: String
@@ -100,7 +100,7 @@ nonisolated struct Workout: Identifiable, Hashable, Sendable {
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
 
-nonisolated struct ActivityDay: Hashable, Sendable {
+nonisolated struct ActivityDay: Codable, Hashable, Sendable {
     let steps: Int
     let activeKcal: Double
     let totalKcal: Double
@@ -115,7 +115,7 @@ nonisolated struct ActivityDay: Hashable, Sendable {
 
 // MARK: - Scores
 
-nonisolated struct Contributor: Identifiable, Hashable, Sendable {
+nonisolated struct Contributor: Codable, Identifiable, Hashable, Sendable {
     let title: String
     let value: String
     /// 0…1 — how well this factor is doing.
@@ -132,7 +132,7 @@ nonisolated struct Contributor: Identifiable, Hashable, Sendable {
     }
 }
 
-nonisolated struct Score: Hashable, Sendable {
+nonisolated struct Score: Codable, Hashable, Sendable {
     let value: Int?
     let contributors: [Contributor]
 
@@ -151,7 +151,7 @@ nonisolated struct Score: Hashable, Sendable {
 
 // MARK: - Day
 
-nonisolated struct DayRecord: Identifiable, Hashable, Sendable {
+nonisolated struct DayRecord: Codable, Identifiable, Hashable, Sendable {
     /// yyyy-MM-dd of the (wake) day.
     let id: String
     let date: Date
@@ -166,7 +166,7 @@ nonisolated struct DayRecord: Identifiable, Hashable, Sendable {
     var activityScore: Score = .empty
 }
 
-nonisolated struct Baselines: Hashable, Sendable {
+nonisolated struct Baselines: Codable, Hashable, Sendable {
     var restingHR: Double
     var hrv: Double
     var respiratoryRate: Double
@@ -175,7 +175,7 @@ nonisolated struct Baselines: Hashable, Sendable {
     static let population = Baselines(restingHR: 60, hrv: 45, respiratoryRate: 14.5, sleepHours: 7.5)
 }
 
-nonisolated struct DeviceStatus: Hashable, Sendable {
+nonisolated struct DeviceStatus: Codable, Hashable, Sendable {
     var name: String
     var serial: String?
     var firmware: String?
@@ -185,7 +185,7 @@ nonisolated struct DeviceStatus: Hashable, Sendable {
 }
 
 /// Everything the app shows, in one value.
-nonisolated struct HealthSnapshot: Hashable, Sendable {
+nonisolated struct HealthSnapshot: Codable, Hashable, Sendable {
     /// Ascending by date; the last is today.
     var days: [DayRecord]
     var baselines: Baselines
@@ -238,4 +238,27 @@ nonisolated enum Format {
         if now.timeIntervalSince(date) < 60 { return "Just now" }
         return date.formatted(.relative(presentation: .named))
     }
+}
+
+// MARK: - Snapshot cache
+
+/// The last snapshot on disk, so a cold launch renders real data on the first frame —
+/// before Bluetooth, the database or the Rust core do anything.
+nonisolated enum SnapshotCache {
+    private static var url: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("snapshot.json")
+    }
+
+    static func load() -> HealthSnapshot? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(HealthSnapshot.self, from: data)
+    }
+
+    static func save(_ snapshot: HealthSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func clear() { try? FileManager.default.removeItem(at: url) }
 }

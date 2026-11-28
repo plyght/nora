@@ -29,7 +29,7 @@ struct TodayView: View {
                     } else if model.snapshot != nil {
                         EmptyState()
                     } else {
-                        ProgressView().padding(.top, 120)
+                        SkeletonToday()
                     }
                 }
                 .padding(.bottom, 32)

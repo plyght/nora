@@ -139,7 +139,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
             if let restored = peripheral {
                 // Restored link: re-discover so notifications are re-subscribed.
                 if restored.state == .connected { restored.discoverServices([RingGATT.service]) }
-                else { central.connect(restored) }
+                else { attach(restored) }
                 return
             }
             if let id = preferredID, let known = central.retrievePeripherals(withIdentifiers: [id]).first {
@@ -166,7 +166,9 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private func attach(_ p: CBPeripheral) {
         peripheral = p
         p.delegate = self
-        central.connect(p)
+        // Ask iOS to transparently reconnect if the ring drops (range, charger),
+        // so the link comes back without Nora having to scan again.
+        central.connect(p, options: restorable ? [CBConnectPeripheralOptionEnableAutoReconnect: true] : nil)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {

@@ -8,6 +8,7 @@ struct RingView: View {
     @State private var importing = false
     @State private var hasCustomModel = Ring3DScene.customModelURL != nil
     @AppStorage("ring.keepModelMaterials") private var keepModelMaterials = false
+    @AppStorage("liveActivity.enabled") private var liveActivityOn = true
 
     var body: some View {
         @Bindable var model = model
@@ -20,6 +21,7 @@ struct RingView: View {
 
                     syncSection
                     if model.mode == .ring { backgroundSection }
+                    liveActivitySection
 
                     VStack(alignment: .leading, spacing: 14) {
                         SectionHeader(title: "Finish")
@@ -145,6 +147,22 @@ struct RingView: View {
                 model.banner = error.localizedDescription
             }
         }
+    }
+
+    private var liveActivitySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Lock Screen")
+            Card(padding: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Live Activity", isOn: $liveActivityOn)
+                        .font(NoraFont.callout.weight(.semibold))
+                        .onChange(of: liveActivityOn) { _, on in model.live.liveActivity.enabled = on }
+                    Text("Shows your live heart rate, HRV and stress on the Lock Screen and in the Dynamic Island.")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
     }
 
     private var backgroundSection: some View {
