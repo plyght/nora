@@ -1,161 +1,233 @@
 import Charts
 import SwiftUI
 
-struct DataCard<Content: View>: View {
+/// A sentence-case header for content that isn't a single card (the vitals grid).
+struct SectionHeader: View {
     let title: String
-    @ViewBuilder var content: Content
-
-    init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
+    var detail: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !title.isEmpty { Text(title).font(.headline) }
-            content
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).font(NoraFont.title).foregroundStyle(Palette.textPrimary)
+            Spacer()
+            if let detail { Text(detail).font(NoraFont.caption).foregroundStyle(Palette.textSecondary) }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 2)
     }
 }
 
-struct MetricNumber: View {
-    let value: String
-    let unit: String?
-    let title: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+private let tileColumns = [GridItem(.adaptive(minimum: 180), spacing: 12)]
+
+// MARK: - Today
+
+struct TodayPage: View {
+    let day: DayRecord
+    let snapshot: HealthSnapshot
+    @State private var focus = DesktopScore.readiness
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value)
-                    .font(.title2.weight(.semibold).monospacedDigit())
-                    .contentTransition(reduceMotion ? .identity : .numericText())
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: value)
-                if let unit { Text(unit).font(.caption).foregroundStyle(.secondary) }
-            }
+        Digest(day: day, baselines: snapshot.baselines)
+            .padding(.bottom, 4)
+
+        HStack(alignment: .center, spacing: 36) {
+            ScoreRings(day: day, focus: $focus, size: 196)
+            ScoreSwitcher(day: day, focus: $focus)
+                .frame(maxWidth: 300)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-}
+        .staggered(1)
 
-struct ScoreTile: View {
-    let title: String
-    let score: Score
-    let tint: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        DataCard("Your day") { DayTimeline(day: day) }
+            .staggered(2)
 
-    var body: some View {
-        DataCard(title) {
-            MetricNumber(value: score.value.map(String.init) ?? "–", unit: nil, title: score.verdict)
-            ProgressView(value: Double(score.value ?? 0), total: 100)
-                .tint(tint)
-                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: score.value)
-                .accessibilityHidden(true)
-        }
-    }
-}
-
-struct Contributors: View {
-    let values: [Contributor]
-    var title = "Contributors"
-
-    var body: some View {
-        if !values.isEmpty {
-            DataCard(title) {
-                ForEach(values) { value in
-                    VStack(alignment: .leading, spacing: 5) {
-                        LabeledContent(value.title, value: value.value)
-                        ProgressView(value: value.fraction.clamped(to: 0 ... 1)).tint(value.status.1)
-                            .accessibilityLabel(value.status.0)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Vitals", detail: "Last night")
+            LazyVGrid(columns: tileColumns, spacing: 12) {
+                MetricTile(symbol: "heart", tint: Palette.heart, label: "Resting heart rate",
+                           value: Format.number(day.restingHR), unit: "bpm", series: snapshot.trend(\.restingHR),
+                           footnote: baselineNote(day.restingHR, snapshot.baselines.restingHR, unit: "bpm"))
+                MetricTile(symbol: "leaf", tint: Palette.readiness, label: "HRV",
+                           value: Format.number(day.hrv), unit: "ms", series: snapshot.trend(\.hrv),
+                           footnote: baselineNote(day.hrv, snapshot.baselines.hrv, unit: "ms"))
+                MetricTile(symbol: "thermometer.medium", tint: Palette.temperature, label: "Temperature",
+                           value: Format.signed(day.temperatureDelta), unit: "°C", series: snapshot.trend(\.temperatureDelta),
+                           footnote: day.temperatureDelta == nil ? "Needs a few nights of data" : "Against your baseline")
+                MetricTile(symbol: "drop", tint: Palette.oxygen, label: "Blood oxygen",
+                           value: Format.number(day.spo2), unit: "%", series: snapshot.trend(\.spo2),
+                           footnote: "Overnight average")
             }
         }
+        .staggered(3)
+
+        Contributors(values: focus.value(for: day).contributors, title: "\(focus.rawValue) contributors", tint: focus.tint)
+            .staggered(4)
+    }
+
+    private func baselineNote(_ value: Double?, _ baseline: Double, unit: String) -> String {
+        guard let value else { return "No reading" }
+        let difference = value - baseline
+        if abs(difference) < 1 { return "At your baseline" }
+        return "\(Format.signed(difference, digits: 0)) \(unit) against baseline"
     }
 }
 
-struct TimeSeries: View {
-    let series: [TimedValue]
-    let tint: Color
-    var unit: String?
-    var baseline: Double?
-    var bars = false
-    var emphasizes: Date?
-    var digits = 0
-    @State private var selection: Date?
+// MARK: - Sleep
 
-    var body: some View {
-        if series.isEmpty {
-            Text("No readings available").foregroundStyle(.secondary).frame(minHeight: 48)
-        } else {
-            let ordered = series.sorted { $0.date < $1.date }
-            let selected = selection.flatMap { time in
-                ordered.min { abs($0.date.timeIntervalSince(time)) < abs($1.date.timeIntervalSince(time)) }
-            }
-            Chart {
-                if let baseline {
-                    RuleMark(y: .value("Usual", baseline))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(Array(ordered.enumerated()), id: \.offset) { _, point in
-                    if bars {
-                        BarMark(x: .value("Day", point.date, unit: .day), y: .value("Reading", point.value))
-                            .foregroundStyle(tint.opacity(emphasizes == nil || point.date == emphasizes ? 0.95 : 0.45))
-                    } else if ordered.count == 1 {
-                        PointMark(x: .value("Time", point.date), y: .value("Reading", point.value))
-                            .foregroundStyle(tint)
-                    } else {
-                        LineMark(x: .value("Time", point.date), y: .value("Reading", point.value))
-                            .interpolationMethod(.monotone)
-                            .foregroundStyle(tint)
-                    }
-                }
-                if let selected {
-                    RuleMark(x: .value("Selected", selected.date)).foregroundStyle(.secondary.opacity(0.5))
-                    PointMark(x: .value("Time", selected.date), y: .value("Reading", selected.value))
-                        .foregroundStyle(.primary)
-                }
-            }
-            .frame(height: 125)
-            .chartXSelection(value: $selection)
-            .chartYScale(domain: .automatic(includesZero: bars))
-
-            if let shown = selected ?? ordered.last {
-                HStack {
-                    Text(Format.number(shown.value, digits: digits) + (unit.map { " " + $0 } ?? ""))
-                        .foregroundStyle(tint)
-                    Text(shown.date, format: .dateTime.month(.abbreviated).day().hour().minute())
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-struct SleepChart: View {
+struct SleepPage: View {
+    let day: DayRecord
     let night: SleepNight
+    @State private var replay: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Chart(Array(night.segments.enumerated()), id: \.offset) { entry in
-            RectangleMark(
-                xStart: .value("Start", entry.element.start), xEnd: .value("End", entry.element.end),
-                yStart: .value("Stage", Double(entry.element.stage.rawValue)),
-                yEnd: .value("Stage", Double(entry.element.stage.rawValue) + 0.75)
-            )
-            .foregroundStyle(entry.element.stage.color)
+        let score = day.availableSleepScore
+        HStack(alignment: .center, spacing: 36) {
+            ContributorGauge(segments: score.contributors, weights: [0.35, 0.15, 0.15, 0.15, 0.10, 0.10],
+                             tint: Palette.sleep, diameter: 196) {
+                VStack(spacing: 2) {
+                    Text(Format.duration(night.totalSleep))
+                        .font(NoraFont.hero(36)).heroTracking(36)
+                        .foregroundStyle(Palette.textPrimary)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    Text("Asleep").sectionLabel()
+                }
+                .padding(.horizontal, 28)
+            }
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 28) {
+                    HeroStat(title: "Score", value: score.value.map(String.init) ?? "–")
+                    HeroStat(title: "In bed", value: Format.duration(night.timeInBed))
+                    HeroStat(title: "Efficiency",
+                             value: night.efficiency?.formatted(.percent.precision(.fractionLength(0))) ?? "–")
+                }
+                ContributorHint(segments: score.contributors)
+                if night.isEstimated {
+                    Text("Stages estimated from heart rate and motion")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
+            }
         }
-        .chartYScale(domain: 0.0 ... 4.0)
-        .chartYAxis(.hidden)
-        .frame(height: 95)
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        DataCard("Stages", detail: "\(night.start.formatted(.dateTime.hour().minute())) – \(night.end.formatted(.dateTime.hour().minute()))") {
+            if night.segments.isEmpty {
+                Text("Sleep stages are unavailable for this night.")
+                    .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+            } else {
+                Hypnogram(night: night, reveal: reduceMotion ? 1 : replay)
+                    .frame(height: 132)
+                    .task(id: night.id) {
+                        replay = 0
+                        withAnimation(.timingCurve(0.45, 0, 0.25, 1, duration: 2.4)) { replay = 1 }
+                    }
+                if night.hasCompleteStaging {
+                    StageBreakdown(night: night).padding(.top, 4)
+                }
+            }
+        }
+        .staggered(1)
+
+        DataCard("Overnight") {
+            nightSignal(night.heartRateIsInBedPulse ? "Heart rate in bed" : "Heart rate",
+                        highlight: night.lowestHR.map { "Lowest \(Format.number($0)) bpm" },
+                        values: night.heartRate, tint: Palette.heart, unit: "bpm")
+            Divider().overlay(Palette.hairline)
+            nightSignal("HRV", highlight: night.averageHRV.map { "Average \(Format.number($0)) ms" },
+                        values: night.hrv, tint: Palette.readiness, unit: "ms")
+        }
+        .staggered(2)
+
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Details")
+            LazyVGrid(columns: tileColumns, spacing: 12) {
+                MetricTile(symbol: "moon", tint: Palette.sleep, label: "Time to fall asleep",
+                           value: Format.number(night.latency.map { $0 / 60 }), unit: "min")
+                MetricTile(symbol: "wind", tint: Palette.oxygen, label: "Breathing",
+                           value: Format.number(night.respiratoryRate, digits: 1), unit: "br/min")
+                MetricTile(symbol: "drop", tint: Palette.oxygen, label: "Blood oxygen",
+                           value: Format.number(night.spo2), unit: "%")
+                MetricTile(symbol: "thermometer.medium", tint: Palette.temperature, label: "Temperature",
+                           value: Format.signed(night.temperatureDelta), unit: "°C")
+            }
+        }
+        .staggered(3)
+
+        Contributors(values: score.contributors, title: "Sleep contributors", tint: Palette.sleep)
+            .staggered(4)
+    }
+
+    @ViewBuilder
+    private func nightSignal(_ title: String, highlight: String?, values: [TimedValue], tint: Color, unit: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).font(NoraFont.callout.weight(.medium)).foregroundStyle(Palette.textPrimary)
+            Spacer()
+            if let highlight { Text(highlight).font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textSecondary) }
+        }
+        TimeSeries(series: values, tint: tint, unit: unit, height: 100)
     }
 }
+
+// MARK: - Activity
+
+struct ActivityPage: View {
+    let day: DayRecord
+    let activity: ActivityDay
+    let snapshot: HealthSnapshot
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 36) {
+            ContributorGauge(segments: day.activityScore.contributors, weights: [0.4, 0.3, 0.15, 0.15],
+                             tint: Palette.activity, diameter: 196) {
+                VStack(spacing: 2) {
+                    Text(activity.steps.formatted())
+                        .font(NoraFont.hero(36)).heroTracking(36)
+                        .foregroundStyle(Palette.textPrimary)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    Text("Steps").sectionLabel()
+                }
+                .padding(.horizontal, 28)
+            }
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 28) {
+                    HeroStat(title: "Active", value: "\(Format.number(activity.activeKcal)) kcal")
+                    if activity.goalKcal > 0 {
+                        HeroStat(title: "Goal",
+                                 value: activity.goalProgress.formatted(.percent.precision(.fractionLength(0))))
+                    }
+                    HeroStat(title: "Distance", value: Measurement(value: activity.distanceMeters, unit: UnitLength.meters)
+                        .formatted(.measurement(width: .abbreviated, usage: .road)))
+                }
+                ContributorHint(segments: day.activityScore.contributors)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        DataCard("Movement", detail: "By hour") { MovementChart(samples: activity.intensity) }
+            .staggered(1)
+
+        DataCard("Workouts") {
+            if activity.workouts.isEmpty {
+                Text("No workouts detected").font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+            } else {
+                ForEach(activity.workouts) { DesktopWorkoutRow(workout: $0) }
+            }
+        }
+        .staggered(2)
+
+        DataCard("Steps", detail: "Last 14 days") {
+            let steps = snapshot.days.suffix(14).compactMap { day in
+                day.steps.map { TimedValue(date: day.date, value: $0) }
+            }
+            TimeSeries(series: steps, tint: Palette.activity, unit: "steps", bars: true, emphasizes: day.date)
+        }
+        .staggered(3)
+
+        Contributors(values: day.activityScore.contributors, title: "Activity contributors", tint: Palette.activity)
+            .staggered(4)
+    }
+}
+
+// MARK: - Trends
 
 struct TrendsPage: View {
     let snapshot: HealthSnapshot?
@@ -163,45 +235,48 @@ struct TrendsPage: View {
 
     var body: some View {
         if let snapshot, !snapshot.days.isEmpty {
-            let b = snapshot.baselines
+            let baselines = snapshot.baselines
+            let days = Array(snapshot.days.suffix(range))
             Picker("Range", selection: $range) {
                 Text("2 weeks").tag(14)
                 Text("Month").tag(30)
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: 260)
-            trend("Readiness", color: Palette.good, key: \.readinessValue)
-            trend("Heart rate variability", color: Palette.stageREM, key: \.hrv, unit: "ms", baseline: b.hrv)
-            trend("Resting heart rate", color: Palette.heart, key: \.restingHR, unit: "bpm", baseline: b.restingHR)
-            trend("Sleep duration", color: Palette.stageLight, key: \.sleepHours, unit: "h", baseline: b.sleepHours, digits: 1)
-            trend("Temperature change", color: .purple, key: \.temperatureDelta, unit: "°C", baseline: 0, digits: 1)
-            trend("Respiratory rate", color: .mint, key: \.respiratoryRate, unit: "br/min", baseline: b.respiratoryRate, digits: 1)
-            trend("Oxygen", color: .teal, key: \.spo2, unit: "%")
-            if snapshot.days.suffix(range).contains(where: { $0.averageStress != nil }) {
-                trend("Daytime stress", color: Palette.attention, key: \.averageStress)
+            .labelsHidden()
+            .frame(maxWidth: 220)
+            trend("Readiness", days, color: Palette.readiness, key: \.readinessValue)
+            trend("Heart rate variability", days, color: Palette.readiness, key: \.hrv, unit: "ms", baseline: baselines.hrv)
+            trend("Resting heart rate", days, color: Palette.heart, key: \.restingHR, unit: "bpm", baseline: baselines.restingHR)
+            trend("Sleep", days, color: Palette.sleep, key: \.sleepHours, unit: "h", baseline: baselines.sleepHours, digits: 1)
+            trend("Temperature", days, color: Palette.temperature, key: \.temperatureDelta, unit: "°C", baseline: 0, digits: 1)
+            trend("Breathing", days, color: Palette.oxygen, key: \.respiratoryRate, unit: "br/min",
+                  baseline: baselines.respiratoryRate, digits: 1)
+            trend("Blood oxygen", days, color: Palette.oxygen, key: \.spo2, unit: "%")
+            if days.contains(where: { $0.averageStress != nil }) {
+                trend("Daytime stress", days, color: Palette.stress, key: \.averageStress)
             }
-            trend("Steps", color: Palette.caution, key: \.steps, bars: true)
+            trend("Steps", days, color: Palette.activity, key: \.steps, bars: true)
         } else {
-            ContentUnavailableView("No trends yet", systemImage: "chart.xyaxis.line")
+            ContentUnavailableView("No trends yet", systemImage: "chart.xyaxis.line",
+                                   description: Text("Trends appear after a few nights with your ring."))
                 .frame(minHeight: 335)
         }
     }
 
-    private func trend(_ title: String, color: Color, key: KeyPath<DayRecord, Double?>,
+    private func trend(_ title: String, _ days: [DayRecord], color: Color, key: KeyPath<DayRecord, Double?>,
                        unit: String? = nil, baseline: Double? = nil, digits: Int = 0, bars: Bool = false) -> some View
     {
-        let points = snapshot?.days.suffix(range).compactMap { day in
-            day[keyPath: key].map { TimedValue(date: day.date, value: $0) }
-        } ?? []
-        return DataCard(title) {
-            if let baseline, !points.isEmpty {
-                Text("Baseline \(Format.number(baseline, digits: digits))\(unit.map { " " + $0 } ?? "")")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+        let points = days.compactMap { day in day[keyPath: key].map { TimedValue(date: day.date, value: $0) } }
+        let detail = baseline.flatMap { value in
+            points.isEmpty ? nil : "Usual \(Format.number(value, digits: digits))\(unit.map { " " + $0 } ?? "")"
+        }
+        return DataCard(title, detail: detail) {
             TimeSeries(series: points, tint: color, unit: unit, baseline: baseline, bars: bars, digits: digits)
         }
     }
 }
+
+// MARK: - Live
 
 @MainActor
 struct LivePage: View {
@@ -209,77 +284,73 @@ struct LivePage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let reduceMotion = self.reduceMotion
         if model.archive != nil {
-            ContentUnavailableView("History file is open", systemImage: "doc")
+            ContentUnavailableView("Live is off while a history file is open", systemImage: "doc")
+                .frame(minHeight: 335)
         } else if model.needsSetup {
-            ContentUnavailableView("Set up a connection to go live", systemImage: "waveform.path")
+            ContentUnavailableView("Connect your ring to go live", systemImage: "waveform.path",
+                                   description: Text("Pair it on the Ring page, or connect your iPhone in Settings."))
+                .frame(minHeight: 335)
         } else {
+            let last = model.feed.last
+            let streaming = model.feed.state == .streaming
             DataCard("") {
-                VStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        Circle().strokeBorder(Palette.heart.opacity(0.14), lineWidth: 10)
-                        if let beat = model.feed.last {
-                            Circle()
-                                .trim(from: 0, to: ((beat.bpm - 30) / 150).clamped(to: 0.04 ... 1))
-                                .stroke(Palette.heart, style: StrokeStyle(lineWidth: 10, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: beat.bpm)
-                        }
-                        VStack(spacing: 3) {
-                            Text(Format.number(model.feed.last?.bpm))
-                                .font(.system(size: 48, weight: .semibold, design: .rounded).monospacedDigit())
+                HStack(alignment: .center, spacing: 32) {
+                    RingGauge(progress: last.map { ($0.bpm - 30) / 150 } ?? 0, tint: Palette.heart, lineWidth: 12) {
+                        VStack(spacing: 2) {
+                            Text(Format.number(last?.bpm))
+                                .font(NoraFont.hero(46)).heroTracking(46)
+                                .foregroundStyle(streaming ? Palette.textPrimary : Palette.textSecondary)
                                 .contentTransition(reduceMotion ? .identity : .numericText())
-                                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: model.feed.last?.bpm)
-                            Text("BPM").font(.caption).foregroundStyle(.secondary)
+                            Text("bpm").sectionLabel()
                         }
                     }
-                    .frame(width: 145, height: 145)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: last?.bpm)
+                    .frame(width: 168, height: 168)
                     .keyframeAnimator(initialValue: 1.0, trigger: model.feed.beatCount) { content, scale in
                         content.scaleEffect(reduceMotion ? 1 : scale)
                     } keyframes: { _ in
-                        CubicKeyframe(1.025, duration: 0.12)
+                        CubicKeyframe(1.02, duration: 0.12)
                         CubicKeyframe(1.0, duration: 0.24)
                     }
-                    Label(model.status, systemImage: "waveform.path")
-                        .font(.callout).foregroundStyle(Palette.heart)
-                    if model.feed.state == .streaming, let bpm = model.feed.last?.bpm {
-                        Text(heartRateLevel(bpm)).font(.caption).foregroundStyle(.secondary)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 7) {
+                            Circle().fill(streaming ? Palette.heart : Palette.textTertiary).frame(width: 7, height: 7)
+                            Text(model.status).font(NoraFont.callout.weight(.medium)).foregroundStyle(Palette.textPrimary)
+                        }
+                        if streaming, let bpm = last?.bpm {
+                            Text(heartRateLevel(bpm)).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                        } else if let date = last?.date {
+                            Text("Last reading \(Text(date, style: .relative)) ago")
+                                .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                        }
+                        if model.canToggleLive {
+                            Button(model.connection.liveEnabled ? "Pause live" : "Resume live", action: model.toggleLive)
+                                .padding(.top, 4)
+                        }
                     }
-                    if model.feed.state != .streaming, let date = model.feed.last?.date {
-                        Text("Last reading").font(.caption).foregroundStyle(.secondary)
-                        Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if model.canToggleLive {
-                        Button(model.connection.liveEnabled ? "Pause Live" : "Resume Live", action: model.toggleLive)
-                    }
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity)
             }
-            DataCard("Recent heart rate") {
+
+            DataCard("Recent heart rate", detail: "Last 90 seconds") {
                 if model.feed.samples.count > 1 {
                     LiveTrace(samples: model.feed.samples, color: Palette.heart).frame(height: 85)
                 } else {
-                    Text("Waiting for readings").foregroundStyle(.secondary)
+                    Text("Waiting for readings").font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                 }
             }
-            DataCard("Live metrics") {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        MetricNumber(value: Format.number(model.feed.last?.hrv), unit: "ms", title: "HRV")
-                        if let note = hrvContext { Text(note).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        MetricNumber(value: Format.number(model.feed.last?.stress), unit: nil, title: "Stress")
-                        if let score = model.feed.last?.stress {
-                            Text(stressLevel(score)).font(.caption).foregroundStyle(.secondary)
-                            ProgressView(value: score.clamped(to: 0 ... 100), total: 100).tint(Palette.attention)
-                        }
-                    }
-                }
+
+            LazyVGrid(columns: tileColumns, spacing: 12) {
+                MetricTile(symbol: "leaf", tint: Palette.readiness, label: "HRV",
+                           value: Format.number(last?.hrv), unit: "ms", footnote: hrvContext)
+                MetricTile(symbol: "waveform.path.ecg", tint: Palette.stress, label: "Stress",
+                           value: Format.number(last?.stress), footnote: last?.stress.map(stressLevel))
             }
+
             if model.feed.stressSamples.count > 2 {
-                DataCard("Recent stress") { TimeSeries(series: model.feed.stressSamples, tint: Palette.attention) }
+                DataCard("Recent stress") { TimeSeries(series: model.feed.stressSamples, tint: Palette.stress, height: 100) }
             }
         }
     }
@@ -288,10 +359,10 @@ struct LivePage: View {
         let resting = model.snapshot?.baselines.restingHR ?? Baselines.population.restingHR
         switch bpm - resting {
         case ..<12: return "Resting"
-        case ..<35: return "Light"
-        case ..<60: return "Moderate"
-        case ..<85: return "Hard"
-        default: return "Peak"
+        case ..<35: return "Light effort"
+        case ..<60: return "Moderate effort"
+        case ..<85: return "Hard effort"
+        default: return "Peak effort"
         }
     }
 
@@ -313,6 +384,8 @@ struct LivePage: View {
     }
 }
 
+// MARK: - Ring
+
 @MainActor
 struct RingPage: View {
     @Bindable var model: DesktopModel
@@ -322,12 +395,17 @@ struct RingPage: View {
     @State private var showForget = false
 
     var body: some View {
-        HStack(spacing: 16) {
-            DesktopRingPreview(tint: Palette.heart)
-                .frame(width: 126, height: 112)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(model.snapshot?.device.name ?? "Oura Ring").font(.largeTitle.weight(.semibold))
-                Text(model.status).foregroundStyle(.secondary)
+        HStack(spacing: 20) {
+            DesktopRingPreview(tint: Color(red: 0.62, green: 0.63, blue: 0.66))
+                .frame(width: 120, height: 108)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.snapshot?.device.name ?? "Oura Ring")
+                    .font(.system(size: 26, weight: .semibold)).foregroundStyle(Palette.textPrimary)
+                HStack(spacing: 7) {
+                    Circle().fill(model.isConnected ? Palette.good : Palette.textTertiary).frame(width: 7, height: 7)
+                    Text(model.status).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                }
             }
             Spacer()
         }
@@ -337,87 +415,127 @@ struct RingPage: View {
         }
 
         if model.archive != nil {
-            Button("Return to Connection") { Task { await model.openRingHistory() } }
-        } else if model.source == .relay {
-            DataCard("iPhone relay") {
-                if let date = model.relayHistoryDate { LabeledContent("History received", value: Format.relative(date)) }
-                if let problem = model.relayProblem { Text(problem).font(.callout).foregroundStyle(.secondary) }
-                SettingsLink { Text("Connection Settings…") }
+            DataCard("History file") {
+                Text("You're viewing a history file. Live readings and sync are paused.")
+                    .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                Button("Return to my ring") { Task { await model.openRingHistory() } }
             }
-        } else if model.archive == nil && model.paired {
-            DataCard("Connection") {
-                if let firmware = model.snapshot?.device.firmware {
-                    LabeledContent("Firmware", value: firmware)
+        } else if model.source == .relay {
+            DataCard("iPhone") {
+                row("History received", Format.relative(model.relayHistoryDate))
+                if let problem = model.relayProblem {
+                    Text(problem).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                 }
-                LabeledContent("Last sync", value: Format.relative(model.connection.lastSync))
-                LabeledContent("Last seen", value: Format.relative(model.locator.lastSeen))
-                LabeledContent("Bluetooth signal", value: model.signal.map { "\(Int($0)) dBm" } ?? "Unavailable")
-                Picker("When Nora is in the background", selection: Binding(
+                SettingsLink { Text("Connection settings…") }
+            }
+        } else if model.paired {
+            DataCard("Connection") {
+                if let firmware = model.snapshot?.device.firmware { row("Firmware", firmware) }
+                row("Last sync", Format.relative(model.connection.lastSync))
+                row("Last seen", Format.relative(model.locator.lastSeen))
+                row("Signal", signalQuality)
+                Divider().overlay(Palette.hairline)
+                Picker("In the background", selection: Binding(
                     get: { model.connection.backgroundMode }, set: { model.connection.backgroundMode = $0 }
                 )) {
-                    Text("Stay Live").tag(RingConnection.BackgroundMode.stayLive)
-                    Text("Save Battery").tag(RingConnection.BackgroundMode.saveBattery)
+                    Text("Stay live").tag(RingConnection.BackgroundMode.stayLive)
+                    Text("Save battery").tag(RingConnection.BackgroundMode.saveBattery)
                 }
                 .pickerStyle(.segmented)
-                Button("Forget Ring…", role: .destructive) { showForget = true }
+                .fixedSize()
+                Button("Forget ring…", role: .destructive) { showForget = true }
             }
             .task {
                 while !Task.isCancelled {
                     await model.sampleSignal()
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 }
             }
-        } else if model.archive == nil {
-            DataCard("Set up your ring") {
-                HStack {
-                    Text(model.discovery.status).foregroundStyle(.secondary)
-                    Spacer()
-                    if model.discovery.scanning { ProgressView().controlSize(.small) }
-                    Button("Search", action: model.discovery.start).disabled(model.busy)
-                }
-                SettingsLink { Text("Connection Settings…") }
-                if !model.discovery.candidates.isEmpty {
-                    Picker("Ring", selection: $selected) {
-                        Text("Select a ring").tag(UUID?.none)
-                        ForEach(model.discovery.candidates) { ring in
-                            Text(ring.name + (ring.signal == 0 ? "" : " · \(ring.signal) dBm")).tag(Optional(ring.id))
-                        }
-                    }
-                    Toggle("The ring has already been factory reset", isOn: $mint)
-                    if !mint {
-                        SecureField("32-character ring key", text: $key)
-                    }
-                    Button(model.busy ? "Connecting…" : "Connect") {
-                        guard let ring = model.discovery.candidates.first(where: { $0.id == selected }) else { return }
-                        let acceptedKey = mint ? nil : Keychain.normalized(key)
-                        Task {
-                            await model.pair(ring, key: acceptedKey)
-                            if model.paired { key = "" }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selected == nil || model.busy || (!mint && Keychain.normalized(key) == nil))
-                }
-            }
+        } else {
+            setup
         }
 
-        DataCard("Local history") {
-            HStack {
-                Button("Open History…", action: model.chooseArchive)
-                Button("Save Backup…", action: model.backup).disabled(!model.hasHistory)
+        DataCard("Your data") {
+            let hasHistory = model.hasHistory
+            HStack(spacing: 10) {
+                Button("Open history…", action: model.chooseArchive)
+                Button("Save backup…", action: model.backup).disabled(!hasHistory)
             }
-            HStack {
-                Button("Export Research Data…", action: model.exportResearch).disabled(!model.hasHistory)
-                Button("Check Integrity", action: model.checkHistory).disabled(!model.hasHistory)
+            HStack(spacing: 10) {
+                Button("Export research data…", action: model.exportResearch).disabled(!hasHistory)
+                Button("Check history", action: model.checkHistory).disabled(!hasHistory)
             }
+            Text("Everything Nora records stays on this Mac.")
+                .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
         }
         .confirmationDialog("Forget this ring on this Mac?", isPresented: $showForget) {
-            Button("Forget Ring", role: .destructive, action: model.forgetRing)
+            Button("Forget ring", role: .destructive, action: model.forgetRing)
         } message: {
-            Text("This removes the saved connection and key. Your local history stays on the Mac.")
+            Text("This removes the saved connection and key. Your history stays on this Mac.")
         }
     }
+
+    private var setup: some View {
+        DataCard("Set up your ring") {
+            HStack {
+                Text(model.discovery.status).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                Spacer()
+                if model.discovery.scanning { ProgressView().controlSize(.small) }
+                Button("Search", action: model.discovery.start).disabled(model.busy || model.discovery.scanning)
+            }
+            if !model.discovery.candidates.isEmpty {
+                Picker("Ring", selection: $selected) {
+                    Text("Select a ring").tag(UUID?.none)
+                    ForEach(model.discovery.candidates) { ring in
+                        Text(ring.name).tag(Optional(ring.id))
+                    }
+                }
+                Toggle("This ring has been factory reset", isOn: $mint)
+                if !mint {
+                    SecureField("Ring key", text: $key, prompt: Text("32-character key"))
+                }
+                Button(model.busy ? "Connecting…" : "Connect") {
+                    guard let ring = model.discovery.candidates.first(where: { $0.id == selected }) else { return }
+                    let acceptedKey = mint ? nil : Keychain.normalized(key)
+                    Task {
+                        await model.pair(ring, key: acceptedKey)
+                        if model.paired { key = "" }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selected == nil || model.busy || (!mint && Keychain.normalized(key) == nil))
+            }
+            Divider().overlay(Palette.hairline)
+            HStack {
+                Text("Already using Nora on your iPhone?").font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                SettingsLink { Text("Connect your iPhone…") }
+            }
+        }
+        .onChange(of: model.discovery.candidates) {
+            if selected == nil, model.discovery.candidates.count == 1 { selected = model.discovery.candidates.first?.id }
+        }
+    }
+
+    private var signalQuality: String {
+        guard let signal = model.signal else { return "–" }
+        switch signal {
+        case -60...: return "Strong"
+        case -75 ..< -60: return "Good"
+        default: return "Weak"
+        }
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+            Spacer()
+            Text(value).font(NoraFont.callout.monospacedDigit()).foregroundStyle(Palette.textPrimary)
+        }
+        .accessibilityElement(children: .combine)
+    }
 }
+
+// MARK: - Settings
 
 @MainActor
 struct DesktopSettings: View {
@@ -425,50 +543,101 @@ struct DesktopSettings: View {
     @State private var relayURL = ""
     @State private var relayToken = ""
     @State private var manualSetup = false
+    @State private var confirmForget = false
 
     var body: some View {
         Form {
-            DesktopMCPSettings()
-            Section("Developer") {
-                Toggle("Enable iPhone relay", isOn: Binding(
-                    get: { model.developerRelayEnabled }, set: { model.setDeveloperRelayEnabled($0) }
-                ))
-                .disabled(model.busy)
-                if model.developerRelayEnabled {
-                    Picker("Source", selection: Binding(get: { model.source }, set: { model.setSource($0) })) {
-                        ForEach(DesktopSource.allCases) { Text($0.rawValue).tag($0) }
+            Section {
+                HStack(spacing: 10) {
+                    Circle().fill(statusColor).frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(relayHeadline).foregroundStyle(Palette.textPrimary)
+                        if let detail = relayDetail {
+                            Text(detail).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                        }
                     }
-                    .disabled(model.busy)
+                    Spacer()
+                    if model.findingRelays { ProgressView().controlSize(.small) }
+                    relayButton
+                }
+                ForEach(model.discoveredRelays) { candidate in
                     HStack {
-                        Button("Find Relay") { Task { await model.findRelay() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.busy || model.findingRelays)
-                        if model.findingRelays { ProgressView().controlSize(.small) }
+                        Text(candidate.label)
+                        Spacer()
+                        Button("Connect") { model.connectRelay(candidate) }
                     }
-                    ForEach(model.discoveredRelays) { candidate in
-                        Button("Connect to \(candidate.label)") { model.connectRelay(candidate) }
-                    }
-                    if let message = model.relaySearchMessage { Text(message).foregroundStyle(.secondary) }
-                    DisclosureGroup("Manual Setup", isExpanded: $manualSetup) {
-                        Button("Import Relay Settings…", action: model.importRelaySettings).disabled(model.busy)
-                        TextField("Tailnet HTTPS URL", text: $relayURL, prompt: Text("https://device.tailnet.ts.net"))
-                        SecureField("Read token", text: $relayToken,
-                                    prompt: Text(model.relayURL.isEmpty ? "Read token" : "Saved token"))
-                        Button("Save and Connect") {
+                }
+                if let message = model.relaySetupError ?? model.relaySearchMessage {
+                    Text(message).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
+                DisclosureGroup("Enter details manually", isExpanded: $manualSetup) {
+                    TextField("Address", text: $relayURL, prompt: Text("https://iphone.example.ts.net"))
+                    SecureField("Read token", text: $relayToken,
+                                prompt: Text(model.hasSavedRelay ? "Saved" : "From your iPhone"))
+                    HStack {
+                        Button("Import settings file…", action: model.importRelaySettings)
+                        Spacer()
+                        Button("Save and connect") {
                             if model.configureRelay(url: relayURL, token: relayToken) { relayToken = "" }
                         }
-                        .disabled(model.busy)
+                        .disabled(relayURL.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    if let problem = model.relayProblem { Text(problem).foregroundStyle(.secondary) }
+                    if !model.relayURL.isEmpty {
+                        Button("Forget this iPhone…", role: .destructive) { confirmForget = true }
+                    }
                 }
+                .disabled(model.busy)
+            } header: {
+                Text("iPhone relay")
+            } footer: {
+                Text("Get readings from Nora on your iPhone over Tailscale, instead of connecting to the ring here.")
+                    .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
             }
+
+            DesktopMCPSettings()
         }
         .formStyle(.grouped)
-        .frame(width: 450)
+        .frame(width: 480)
         .onAppear { relayURL = model.relayURL }
         .onChange(of: model.relayURL) { relayURL = model.relayURL }
-        .alert("Nora", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            Button("OK") { model.error = nil }
-        } message: { Text(model.error ?? "") }
+        .confirmationDialog("Forget this iPhone?", isPresented: $confirmForget) {
+            Button("Forget iPhone", role: .destructive, action: model.forgetRelay)
+        } message: {
+            Text("Nora removes the relay's address and token from this Mac, along with readings it received.")
+        }
+    }
+
+    private var connected: Bool {
+        model.source == .relay
+    }
+
+    private var statusColor: Color {
+        guard connected else { return Palette.textTertiary }
+        return model.isConnected ? Palette.good : Palette.attention
+    }
+
+    private var relayHeadline: String {
+        if connected { return model.status }
+        return model.hasSavedRelay ? "Not connected" : "Not set up"
+    }
+
+    private var relayDetail: String? {
+        if connected {
+            if let problem = model.relayProblem { return problem }
+            return model.relayHistoryDate.map { "History updated \(Format.relative($0).lowercased())" }
+        }
+        return model.hasSavedRelay ? "Using this Mac's Bluetooth" : nil
+    }
+
+    @ViewBuilder
+    private var relayButton: some View {
+        if connected {
+            Button("Disconnect", action: model.disconnectRelay).disabled(model.busy)
+        } else if model.hasSavedRelay {
+            Button("Connect", action: model.connectSavedRelay).disabled(model.busy)
+        } else {
+            Button("Find iPhone") { Task { await model.findRelay() } }
+                .disabled(model.busy || model.findingRelays)
+        }
     }
 }

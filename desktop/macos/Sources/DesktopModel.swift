@@ -10,13 +10,15 @@ final class DesktopModel {
     let connection = RingConnection()
     let locator = RingLocator()
     let discovery = RingDiscovery()
-    private let directFeed = LiveFeed()
+    private let directFeed = LiveFeed(staleAfter: .seconds(8))
     private let relayFeed = LiveFeed(store: DesktopPaths.relayLive)
-    private(set) var developerRelayEnabled = UserDefaults.standard.bool(forKey: "desktop.developer.relay")
     private(set) var source: DesktopSource
     private(set) var relayURL = UserDefaults.standard.string(forKey: "desktop.relay.url") ?? ""
-    private(set) var relayStatus = "Set up the iPhone relay"
+    private(set) var relayStatus = "Not connected"
+    /// Plain-language reason the relay is unreachable, for Settings and the Ring page.
     private(set) var relayProblem: String?
+    /// Inline feedback for relay setup in Settings (bad URL, missing token…).
+    var relaySetupError: String?
     private(set) var relayConnected = false
     private(set) var relayHistoryDate: Date?
     private(set) var findingRelays = false
@@ -24,6 +26,8 @@ final class DesktopModel {
     private(set) var relaySearchMessage: String?
     private var relayReadToken: String?
     private var relayTask: Task<Void, Never>?
+    /// Set to cut the poll loop's current wait short (window shown, app activated).
+    private var relayWake = false
     private var relayRevision = 0
     private var relayLiveDate: Date?
     private var activeWindows = 0
@@ -39,10 +43,11 @@ final class DesktopModel {
     private(set) var busy = false
     private var started = false
     private var refreshRevision = 0
+    @ObservationIgnored private var activationObservers: [NSObjectProtocol] = []
 
     init() {
-        source = UserDefaults.standard.bool(forKey: "desktop.developer.relay") &&
-            UserDefaults.standard.string(forKey: "desktop.source") == DesktopSource.relay.rawValue ? .relay : .bluetooth
+        source = UserDefaults.standard.string(forKey: "desktop.source") == DesktopSource.relay.rawValue &&
+            UserDefaults.standard.string(forKey: "desktop.relay.url")?.isEmpty == false ? .relay : .bluetooth
         connection.locator = locator
         snapshot = DesktopPaths.cachedSnapshot(at: source == .relay ? DesktopPaths.relaySnapshot : DesktopPaths.snapshot)
     }
@@ -65,6 +70,15 @@ final class DesktopModel {
 
     var needsSetup: Bool {
         source == .relay ? relayURL.isEmpty : !paired
+    }
+
+    /// A relay URL and read token are saved, so Connect can reuse them.
+    var hasSavedRelay: Bool {
+        !relayURL.isEmpty && relayReadToken != nil
+    }
+
+    private var relayVisible: Bool {
+        (NSApp.isActive && activeWindows > 0) || activeMenus > 0
     }
 
     var record: DayRecord? {
@@ -99,6 +113,17 @@ final class DesktopModel {
         guard !started else { return }
         started = true
         foreground = NSApp.isActive
+        // Observed here rather than on a window, so activation is tracked once even
+        // while the main window is closed and Nora lives in the menu bar.
+        let center = NotificationCenter.default
+        activationObservers = [
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.appDidActivate() }
+            },
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.appDidDeactivate() }
+            },
+        ]
         let hasSavedRelay = !relayURL.isEmpty
         let hasStoredRing = RingService.peripheralID != nil
         let saved = await Task.detached(priority: .userInitiated) {
@@ -113,14 +138,15 @@ final class DesktopModel {
                 try FileManager.default.removeItem(at: DesktopRelaySetup.file)
             }
         } catch {
-            self.error = "Could not import relay setup. Use a valid private relay-setup.json file or enter the relay in Settings."
+            self.error = "Nora couldn't use the saved iPhone relay settings. Connect again from Settings."
         }
         paired = paired || saved.paired
+        foreground = NSApp.isActive
         await feed.restore()
         if source == .relay {
             relayHistoryDate = snapshot?.device.lastSync
             if relayReadToken == nil, !relayURL.isEmpty {
-                relayStatus = "Reconnect to the iPhone relay in Settings"
+                relayStatus = "Reconnect your iPhone in Settings"
             } else {
                 startRelayPolling()
             }
@@ -180,6 +206,8 @@ final class DesktopModel {
     func sync() async {
         guard canSync else { return }
         if source == .relay {
+            busy = true
+            defer { busy = false }
             await refreshRelayHistory(revision: relayRevision, showErrors: true)
             return
         }
@@ -335,7 +363,7 @@ final class DesktopModel {
     }
 
     func setSource(_ newSource: DesktopSource) {
-        guard source != newSource, !busy, newSource != .relay || developerRelayEnabled else { return }
+        guard source != newSource, !busy, newSource != .relay || hasSavedRelay else { return }
         discovery.stop()
         connection.stop()
         stopRelayPolling()
@@ -358,16 +386,16 @@ final class DesktopModel {
     }
 
     func findRelay() async {
-        guard developerRelayEnabled, !busy, !findingRelays else { return }
+        guard !busy, !findingRelays else { return }
         findingRelays = true
         relaySearchMessage = nil
+        relaySetupError = nil
         discoveredRelays = []
         defer { findingRelays = false }
         do {
             let candidates = try await DesktopRelayDiscovery.find()
-            guard developerRelayEnabled else { return }
             switch candidates.count {
-            case 0: relaySearchMessage = "No Nora relay responded on your tailnet."
+            case 0: relaySearchMessage = "No iPhone found. Open Nora on your iPhone and turn on Desktop relay."
             case 1: connectRelay(candidates[0])
             default: discoveredRelays = candidates
             }
@@ -377,11 +405,43 @@ final class DesktopModel {
     }
 
     func connectRelay(_ candidate: DiscoveredRelay) {
-        guard developerRelayEnabled, !busy else { return }
+        guard !busy else { return }
         if configureRelay(url: candidate.setup.url, token: candidate.setup.readToken) {
             discoveredRelays = []
-            relaySearchMessage = "Relay saved."
+            relaySearchMessage = nil
         }
+    }
+
+    /// Use the saved relay again after a disconnect.
+    func connectSavedRelay() {
+        relaySetupError = nil
+        setSource(.relay)
+    }
+
+    /// Stop using the iPhone and go back to this Mac's own Bluetooth connection.
+    /// The relay stays saved so Connect is one click.
+    func disconnectRelay() {
+        setSource(.bluetooth)
+    }
+
+    /// Remove the saved relay, its read token and everything received from it.
+    func forgetRelay() {
+        guard !busy else { return }
+        if source == .relay { setSource(.bluetooth) }
+        stopRelayPolling()
+        Keychain.deleteKey("relay-read-token")
+        relayReadToken = nil
+        relayURL = ""
+        UserDefaults.standard.removeObject(forKey: "desktop.relay.url")
+        relayFeed.reset()
+        DesktopPaths.relayLive.clear()
+        try? FileManager.default.removeItem(at: DesktopPaths.relaySnapshot)
+        relayHistoryDate = nil
+        relayLiveDate = nil
+        relayStatus = "Not connected"
+        relaySetupError = nil
+        relaySearchMessage = nil
+        discoveredRelays = []
     }
 
     func importRelaySettings() {
@@ -393,24 +453,14 @@ final class DesktopModel {
             guard let setup = try DesktopRelaySetup.read(at: url) else { throw DesktopRelayError.setupFile }
             _ = configureRelay(url: setup.url, token: setup.readToken)
         } catch {
-            self.error = "Could not read the private relay settings file."
-        }
-    }
-
-    func setDeveloperRelayEnabled(_ enabled: Bool) {
-        guard !busy else { return }
-        developerRelayEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "desktop.developer.relay")
-        if !enabled {
-            discoveredRelays = []
-            relaySearchMessage = nil
-            if source == .relay { setSource(.bluetooth) }
+            relaySetupError = "That file couldn't be used. It must be a private relay settings file from your iPhone."
         }
     }
 
     func configureRelay(url: String, token: String) -> Bool {
+        relaySetupError = nil
         guard let endpoint = DesktopRelayEndpoint(url) else {
-            error = "Enter the HTTPS URL for the relay on your tailnet."
+            relaySetupError = "Enter the relay's https:// address from your iPhone."
             return false
         }
         let readToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -418,13 +468,13 @@ final class DesktopModel {
         guard !readToken.isEmpty || (!changed && relayReadToken != nil),
               !readToken.contains(where: \.isWhitespace)
         else {
-            error = "Enter the relay’s read token."
+            relaySetupError = "Enter the relay's read token."
             return false
         }
         do {
             if !readToken.isEmpty { try Keychain.saveKey(readToken, account: "relay-read-token") }
         } catch {
-            self.error = error.localizedDescription
+            relaySetupError = "Nora couldn't save the token to your keychain."
             return false
         }
         stopRelayPolling()
@@ -439,7 +489,6 @@ final class DesktopModel {
         relayURL = endpoint.url.absoluteString
         if !readToken.isEmpty { relayReadToken = readToken }
         UserDefaults.standard.set(relayURL, forKey: "desktop.relay.url")
-        if !developerRelayEnabled { setDeveloperRelayEnabled(true) }
         if source != .relay { setSource(.relay) }
         else { startRelayPolling() }
         return true
@@ -453,24 +502,34 @@ final class DesktopModel {
         startRelayPolling()
     }
 
+    /// Starts the relay poll loop or, if it is already running, wakes it so the next
+    /// reading arrives now. Activating the app or opening a window therefore never
+    /// tears down a healthy loop or re-downloads history it fetched moments ago.
     private func startRelayPolling() {
         guard source == .relay, archive == nil, DesktopRelayEndpoint(relayURL) != nil, relayReadToken != nil else { return }
-        let wasConnected = relayConnected
+        if relayTask != nil {
+            relayWake = true
+            return
+        }
         stopRelayPolling()
-        relayConnected = wasConnected
-        if !wasConnected { relayStatus = "Connecting to the iPhone relay" }
+        relayStatus = "Connecting to your iPhone"
         let revision = relayRevision
         relayTask = Task { [weak self] in
-            var nextHistory = Date.distantPast
-            while let self, !Task.isCancelled, self.relayRevision == revision {
-                let now = Date.now
-                if now >= nextHistory {
-                    nextHistory = now.addingTimeInterval(30)
-                    Task { [weak self] in await self?.refreshRelayHistory(revision: revision, showErrors: false) }
+            var lastHistory = Date.distantPast
+            while !Task.isCancelled {
+                guard let self, self.relayRevision == revision else { return }
+                let visible = self.relayVisible
+                if Date.now.timeIntervalSince(lastHistory) >= (visible ? 30 : 120) {
+                    lastHistory = .now
+                    Task { await self.refreshRelayHistory(revision: revision, showErrors: false) }
                 }
                 await self.refreshRelayLive(revision: revision)
-                let visible = (self.foreground && self.activeWindows > 0) || self.activeMenus > 0
-                do { try await Task.sleep(for: .seconds(visible ? 1 : 15)) } catch { return }
+                self.relayWake = false
+                // A live reading every second while Nora is on screen, every 15 s otherwise.
+                for _ in 0 ..< (visible ? 1 : 15) {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    if self.relayWake || self.relayRevision != revision { break }
+                }
             }
         }
     }
@@ -512,8 +571,8 @@ final class DesktopModel {
         } catch {
             guard revision == relayRevision, !Task.isCancelled else { return }
             relayConnected = false
-            relayStatus = "iPhone relay unavailable"
-            relayProblem = error.localizedDescription
+            relayStatus = "iPhone not reachable"
+            relayProblem = Self.relayMessage(error)
             relayFeed.update(state: .waitingForSignal)
         }
     }
@@ -536,8 +595,26 @@ final class DesktopModel {
             relayHistoryDate = payload.date
             DesktopPaths.save(result, at: DesktopPaths.relaySnapshot)
         } catch {
-            if showErrors, revision == relayRevision { self.error = error.localizedDescription }
+            if showErrors, revision == relayRevision { self.error = Self.relayMessage(error) }
         }
+    }
+
+    /// Turns network and relay failures into one plain sentence: never a status code
+    /// or a raw URL error.
+    private static func relayMessage(_ error: Error) -> String {
+        if let relay = error as? DesktopRelayError { return relay.localizedDescription }
+        if let url = error as? URLError {
+            switch url.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                return "This Mac is offline."
+            case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+                 .serverCertificateHasUnknownRoot, .secureConnectionFailed:
+                return "Nora couldn't make a secure connection to your iPhone."
+            default:
+                break
+            }
+        }
+        return "Your iPhone isn't reachable. Check that Tailscale is on and Nora is open on your iPhone."
     }
 
     private func fileOperation(_ action: @escaping @Sendable () throws -> String) async {

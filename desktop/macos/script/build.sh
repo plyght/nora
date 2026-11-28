@@ -19,6 +19,15 @@ printf 'module nora_coreFFI { header "nora_coreFFI.h" export * }\n' > "$staging/
 for name in HealthModels SummaryAdapter Scoring SleepLivePolicy; do
     cp "$root/ios/Nora/Model/$name.swift" "$staging/Sources/$name.swift"
 done
+# The iPhone app's design language, shared verbatim so both apps draw rings, type,
+# motion and charts the same way. These files are pure SwiftUI (no UIKit); the Mac
+# supplies its own `Palette` and `NoraFont` (sized for macOS) with the same names.
+for name in ArcBand Motion; do
+    cp "$root/ios/Nora/Design/$name.swift" "$staging/Sources/$name.swift"
+done
+for name in Hypnogram Sparkline DayTimeline; do
+    cp "$root/ios/Nora/Charts/$name.swift" "$staging/Sources/$name.swift"
+done
 for name in RingLink RingService RingConnection SyncMeter LiveHeartRateStore; do
     sed -e '/^import NoraCore$/d' \
         -e 's/let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)\[0\]/let dir = DesktopPaths.directory/' \
