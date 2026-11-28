@@ -301,8 +301,10 @@ struct LivePage: View {
         } else {
             let last = model.feed.last
             let streaming = model.feed.state == .streaming
+            // One hero: the beating gauge with its status, and the last 90 seconds
+            // filling the rest of the row (no empty half-card).
             DataCard("") {
-                HStack(alignment: .center, spacing: 32) {
+                HStack(alignment: .center, spacing: 36) {
                     RingGauge(progress: last.map { ($0.bpm - 30) / 150 } ?? 0, tint: Palette.heart, lineWidth: 12) {
                         VStack(spacing: 2) {
                             Text(Format.number(last?.bpm))
@@ -313,7 +315,7 @@ struct LivePage: View {
                         }
                     }
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: last?.bpm)
-                    .frame(width: 168, height: 168)
+                    .frame(width: 176, height: 176)
                     .keyframeAnimator(initialValue: 1.0, trigger: model.feed.beatCount) { [reduceMotion] content, scale in
                         content.scaleEffect(reduceMotion ? 1 : scale)
                     } keyframes: { _ in
@@ -321,43 +323,51 @@ struct LivePage: View {
                         CubicKeyframe(1.0, duration: 0.24)
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 7) {
-                            Circle().fill(streaming ? Palette.heart : Palette.textTertiary).frame(width: 7, height: 7)
-                            Text(model.status).font(NoraFont.callout.weight(.medium)).foregroundStyle(Palette.textPrimary)
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Circle().fill(streaming ? Palette.heart : Palette.textSecondary).frame(width: 8, height: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.status).font(NoraFont.callout.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+                                if streaming, let bpm = last?.bpm {
+                                    Text(heartRateLevel(bpm)).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                                } else if let date = last?.date {
+                                    Text("Last reading \(Text(date, style: .relative)) ago")
+                                        .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if model.canToggleLive {
+                                Button(model.connection.liveEnabled ? "Pause" : "Resume", action: model.toggleLive)
+                                    .controlSize(.small)
+                            }
                         }
-                        if streaming, let bpm = last?.bpm {
-                            Text(heartRateLevel(bpm)).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
-                        } else if let date = last?.date {
-                            Text("Last reading \(Text(date, style: .relative)) ago")
-                                .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
-                        }
-                        if model.canToggleLive {
-                            Button(model.connection.liveEnabled ? "Pause live" : "Resume live", action: model.toggleLive)
-                                .padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Last 90 seconds").font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                            if model.feed.samples.count > 1 {
+                                LiveTrace(samples: model.feed.samples, color: Palette.heart).frame(height: 110)
+                            } else {
+                                Text("Waiting for readings")
+                                    .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                                    .frame(maxWidth: .infinity, minHeight: 110, alignment: .center)
+                            }
                         }
                     }
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity)
                 }
             }
 
-            DataCard("Recent heart rate", detail: "Last 90 seconds") {
-                if model.feed.samples.count > 1 {
-                    LiveTrace(samples: model.feed.samples, color: Palette.heart).frame(height: 85)
-                } else {
-                    Text("Waiting for readings").font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+            // Two equal columns, spanning the page like the card above.
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                GridRow {
+                    MetricTile(symbol: "leaf", tint: Palette.readiness, label: "HRV",
+                               value: Format.number(last?.hrv), unit: "ms", footnote: hrvContext)
+                    MetricTile(symbol: "waveform.path.ecg", tint: Palette.stress, label: "Stress",
+                               value: Format.number(last?.stress), footnote: last?.stress.map(stressLevel))
                 }
-            }
-
-            LazyVGrid(columns: tileColumns, spacing: 12) {
-                MetricTile(symbol: "leaf", tint: Palette.readiness, label: "HRV",
-                           value: Format.number(last?.hrv), unit: "ms", footnote: hrvContext)
-                MetricTile(symbol: "waveform.path.ecg", tint: Palette.stress, label: "Stress",
-                           value: Format.number(last?.stress), footnote: last?.stress.map(stressLevel))
             }
 
             if model.feed.stressSamples.count > 2 {
-                DataCard("Recent stress") { TimeSeries(series: model.feed.stressSamples, tint: Palette.stress, height: 100) }
+                DataCard("Recent stress") { TimeSeries(series: model.feed.stressSamples, tint: Palette.stress, height: 130) }
             }
         }
     }
