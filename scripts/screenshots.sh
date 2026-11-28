@@ -24,10 +24,10 @@ shoot() { # name, wait, args...
 for APPEARANCE in dark light; do
   xcrun simctl ui "$UDID" appearance "$APPEARANCE"
   shoot 1-onboarding 5 -NoraOnboarding YES -NoraFinish gold
-  shoot 2-today      6 -NoraDemo YES -NoraTab today
-  shoot 3-sleep      5 -NoraDemo YES -NoraTab sleep
-  shoot 4-activity   5 -NoraDemo YES -NoraTab activity
-  shoot 5-trends     5 -NoraDemo YES -NoraTab trends
-  shoot 6-live       9 -NoraDemo YES -NoraLive YES
+  shoot 2-today      6 -NoraDemo YES -NoraTab today -NoraFinish silver
+  shoot 3-sleep      5 -NoraDemo YES -NoraTab sleep -NoraFinish silver
+  shoot 4-activity   5 -NoraDemo YES -NoraTab activity -NoraFinish silver
+  shoot 5-trends     5 -NoraDemo YES -NoraTab trends -NoraFinish silver
+  shoot 6-live       9 -NoraDemo YES -NoraLive YES -NoraFinish silver
   shoot 7-ring       6 -NoraDemo YES -NoraRing YES -NoraFinish roseGold
 done

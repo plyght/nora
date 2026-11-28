@@ -23,6 +23,18 @@ struct Hypnogram: View {
                     ctx.stroke(line, with: .color(.primary.opacity(0.05)), lineWidth: 1)
                 }
 
+                // Thin connectors between consecutive stages make the night read as
+                // one continuous trace rather than floating blocks.
+                for (a, b) in zip(night.segments, night.segments.dropFirst()) {
+                    let x = size.width * b.start.timeIntervalSince(night.start) / total
+                    let y0 = (CGFloat(a.stage.lane) + 0.5) * laneH
+                    let y1 = (CGFloat(b.stage.lane) + 0.5) * laneH
+                    var link = Path()
+                    link.move(to: CGPoint(x: x, y: y0))
+                    link.addLine(to: CGPoint(x: x, y: y1))
+                    ctx.stroke(link, with: .color(b.stage.color.opacity(0.45)), lineWidth: 1)
+                }
+
                 for seg in night.segments {
                     let x0 = size.width * seg.start.timeIntervalSince(night.start) / total
                     let x1 = size.width * seg.end.timeIntervalSince(night.start) / total

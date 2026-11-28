@@ -22,7 +22,7 @@ struct LiveView: View {
                     stressCard(live)
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 120)
+                .padding(.bottom, 40)
             }
             .scrollIndicators(.hidden)
         }
@@ -156,19 +156,16 @@ struct LiveView: View {
     }
 
     private func controls(_ live: LiveFeed) -> some View {
-        HStack {
-            Button {
-                model.toggleLive()
-            } label: {
-                Label(live.isActive ? "Stop" : "Start live", systemImage: live.isActive ? "stop.fill" : "play.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
+        Button {
+            model.toggleLive()
+        } label: {
+            Label(live.isActive ? "Pause live" : "Resume live",
+                  systemImage: live.isActive ? "pause.fill" : "play.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.horizontal, 8)
         }
-        .padding(.horizontal, 20)
+        .buttonStyle(.glass)
+        .controlSize(.large)
         .padding(.bottom, 8)
     }
 

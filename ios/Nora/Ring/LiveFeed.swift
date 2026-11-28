@@ -130,8 +130,10 @@ final class LiveFeed {
                 phase += 0.9
                 drift += rng.double(-0.6...0.6)
                 drift = drift.clamped(to: -6...10)
-                let hr = baseline.restingHR + 12 + drift + 4 * sin(phase / 4.2) + rng.double(-1.2...1.2)
-                return UInt16(60_000 / hr)
+                let hr = baseline.restingHR + 12 + drift + 4 * sin(phase / 4.2)
+                // Beat-to-beat variability (vagal tone) — what RMSSD measures.
+                let jitter = rng.double(-1...1) * baseline.hrv * 0.9
+                return UInt16((60_000 / hr + jitter).clamped(to: 320...1900))
             }
             for _ in 0..<40 {
                 let ibi = nextIBI()

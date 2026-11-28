@@ -70,6 +70,8 @@ final class AppModel {
         switch mode {
         case .demo, .none:
             snapshot = DemoData.snapshot()
+            // Demo behaves like a connected ring: live from the moment it opens.
+            if mode == .demo && !live.isActive { live.startDemo(baseline: snapshot?.baselines ?? .population) }
         case .ring:
             await loadFromDatabase()
             // Also covers a background relaunch by CoreBluetooth state restoration,
