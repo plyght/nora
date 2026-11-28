@@ -186,6 +186,11 @@ impl LiveMetrics {
         })
     }
 
+    fn reset_signal(&mut self) {
+        self.window.clear();
+        self.smoothed = None;
+    }
+
     /// Reject an interval that jumps more than 25% from the window median — the
     /// standard successive-difference artifact filter (missed/extra beats).
     fn is_artifact(&self, ibi_ms: u16) -> bool {
@@ -245,6 +250,7 @@ fn now_ms() -> f64 {
 const REASSERT_EVERY: Duration = Duration::from_secs(90);
 /// No beat for this long → tell the UI the signal is gone (ring off / loose fit).
 const NO_SIGNAL_AFTER: Duration = Duration::from_secs(8);
+const FIRST_SIGNAL_AFTER: Duration = Duration::from_secs(25);
 
 #[uniffi::export(async_runtime = "tokio")]
 impl RingSession {
@@ -359,22 +365,24 @@ impl RingSession {
                     let _ = transport.write(&live_on).await;
                 }
                 _ = watchdog.tick() => {
-                    if (signal || waiting_for_first_beat) && last_beat.elapsed() > NO_SIGNAL_AFTER {
+                    let timeout = if waiting_for_first_beat { FIRST_SIGNAL_AFTER } else { NO_SIGNAL_AFTER };
+                    if (signal || waiting_for_first_beat) && last_beat.elapsed() >= timeout {
                         signal = false;
                         waiting_for_first_beat = false;
+                        metrics.reset_signal();
                         listener.on_state("no_signal".into());
                     }
                 }
                 frame = rx.recv() => match frame {
                     Ok(frame) => {
                         if let Some(s) = parse_live_hr_frame(&frame) {
-                            last_beat = tokio::time::Instant::now();
-                            waiting_for_first_beat = false;
-                            if !signal {
-                                signal = true;
-                                listener.on_state("streaming".into());
-                            }
                             if let Some(beat) = metrics.push(now_ms(), s.ibi_ms) {
+                                last_beat = tokio::time::Instant::now();
+                                waiting_for_first_beat = false;
+                                if !signal {
+                                    signal = true;
+                                    listener.on_state("streaming".into());
+                                }
                                 listener.on_beat(beat);
                             }
                         } else if with_motion {
@@ -445,6 +453,22 @@ mod tests {
         assert!(m.push(10.0, 450).is_none()); // doubled beat → artifact
         assert!(m.push(11.0, 920).is_some());
         assert_eq!(m.summary().rejected, 2);
+    }
+
+    #[test]
+    fn reacquires_after_signal_loss_without_reusing_the_old_baseline() {
+        let mut metrics = LiveMetrics::new(base());
+        for i in 0..12 {
+            metrics.push(i as f64 * 1000.0, 1000).unwrap();
+        }
+        assert!(metrics.push(12_000.0, 650).is_none());
+
+        metrics.reset_signal();
+        let beat = metrics.push(24_000.0, 650).unwrap();
+        assert_eq!(beat.bpm, 92);
+        assert_eq!(beat.smoothed_bpm, 92.0);
+        assert!(beat.rmssd_ms.is_none());
+        assert_eq!(metrics.summary().beats, 13);
     }
 
     #[test]

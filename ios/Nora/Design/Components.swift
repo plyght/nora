@@ -177,6 +177,8 @@ nonisolated extension Comparable {
 // MARK: - Glass icon button (toolbar-style chrome)
 
 struct GlassIconButton: View {
+    static let chromeSize: CGFloat = 38
+
     let systemName: String
     var label: String
     let action: () -> Void
@@ -184,11 +186,13 @@ struct GlassIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: Self.chromeSize, height: Self.chromeSize)
+                .glassEffect(.regular.interactive(), in: .circle)
                 .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 }

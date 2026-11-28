@@ -45,7 +45,8 @@ struct LiveView: View {
                     .contentTransition(.opacity)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.vertical, 8)
+            .frame(minHeight: GlassIconButton.chromeSize)
             .glassEffect(.regular, in: .capsule)
             Spacer()
             GlassIconButton(systemName: "xmark", label: "Close") { dismiss() }
