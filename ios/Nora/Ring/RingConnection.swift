@@ -40,9 +40,27 @@ final class RingConnection {
     var liveEnabled = UserDefaults.standard.object(forKey: "live.enabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(liveEnabled, forKey: "live.enabled")
-            if !liveEnabled, syncSession == nil { liveSession?.cancel(reason: "live off") }
+            idleWait?.cancel()
+            if !liveEnabled {
+                resumeLiveFromSleep()
+                if syncSession == nil { liveSession?.cancel(reason: "live off") }
+            }
         }
     }
+
+    var sleepAwareLiveEnabled = UserDefaults.standard.bool(forKey: "live.sleepAware") {
+        didSet {
+            UserDefaults.standard.set(sleepAwareLiveEnabled, forKey: "live.sleepAware")
+            if !sleepAwareLiveEnabled { resumeLiveFromSleep() }
+        }
+    }
+
+    private(set) var sleepThrottled = false
+    private var sleepLease: ContinuousClock.Instant?
+    private var sleepProbeDue: ContinuousClock.Instant?
+    private var sleepRetryAfter: ContinuousClock.Instant?
+    private var lastSleepEvidenceUnix: Double?
+    private var sleepPauseRequested = false
 
     var isRunning: Bool { loop != nil }
 
@@ -62,7 +80,10 @@ final class RingConnection {
     }
 
     var backgroundMode = BackgroundMode(rawValue: UserDefaults.standard.string(forKey: "background.mode") ?? "") ?? .stayLive {
-        didSet { UserDefaults.standard.set(backgroundMode.rawValue, forKey: "background.mode") }
+        didSet {
+            UserDefaults.standard.set(backgroundMode.rawValue, forKey: "background.mode")
+            if backgroundMode != .stayLive { resumeLiveFromSleep() }
+        }
     }
 
     /// How often the live stream pauses for an incremental history sync.
@@ -86,6 +107,7 @@ final class RingConnection {
     private var isForeground = false
     private var connectingLink: RingLink?
     private var loop: Task<Void, Never>?
+    private var idleWait: Task<Void, Never>?
     private var pendingStart: (() -> Void)?
     private var syncSession: RingSession?
     private var syncTask: Task<Void, Never>?
@@ -118,12 +140,15 @@ final class RingConnection {
 
     func setForeground(_ foreground: Bool) {
         isForeground = foreground
+        if foreground { resumeLiveFromSleep() }
         connectingLink?.setForegroundRecoveryEnabled(foreground)
     }
 
     func stop() {
+        resumeLiveFromSleep()
         pendingStart = nil
         loop?.cancel()
+        idleWait?.cancel()
         syncRequested = false
         syncTask?.cancel()
         if let syncSession, syncSession !== liveSession {
@@ -131,6 +156,60 @@ final class RingConnection {
         }
         liveSession?.cancel(reason: "app inactive")
         finishWaiters()
+    }
+
+    func resumeLiveFromSleep() {
+        if sleepThrottled {
+            idleWait?.cancel()
+            RingTrace.record("Sleep check-ins ended")
+        }
+        sleepThrottled = false
+        sleepLease = nil
+        sleepProbeDue = nil
+        sleepRetryAfter = ContinuousClock.now + .seconds(300)
+    }
+
+    func updateSleepThrottle(_ evidence: RingSleepEvidence?, feed: LiveFeed) {
+        guard sleepAwareLiveEnabled, liveEnabled, backgroundMode == .stayLive, !isForeground else { return }
+        let now = Date.now
+        let clock = ContinuousClock.now
+        guard let evidence, lastSleepEvidenceUnix != evidence.evaluatedUnix else { return }
+        lastSleepEvidenceUnix = evidence.evaluatedUnix
+        if sleepThrottled {
+            guard SleepLivePolicy.canStayAsleep(evidence, now: now),
+                  let probe = sleepProbeDue, clock < probe else {
+                resumeLiveFromSleep()
+                return
+            }
+            sleepLease = clock + .seconds(360)
+            return
+        }
+        guard sleepRetryAfter.map({ clock >= $0 }) ?? true,
+              SleepLivePolicy.shouldSlow(evidence, now: now, hour: Calendar.current.component(.hour, from: now),
+                                         recentPulse: feed.lastReadingAt, trace: feed.trace) else { return }
+        sleepThrottled = true
+        RingTrace.record("Sleep check-ins started motion=\(evidence.motion.rawValue) ringState=\(evidence.ringState.rawValue) sleepTemperature=\(evidence.nocturnalTemperature)")
+        sleepLease = clock + .seconds(360)
+        sleepProbeDue = clock + .seconds(1200)
+        if syncSession == nil { interruptLiveForSleep() }
+    }
+
+    private func interruptLiveForSleep() {
+        guard let liveSession else { return }
+        sleepPauseRequested = true
+        liveSession.cancel(reason: "sleep check-in")
+    }
+
+    private func wakeIdleWait() {
+        idleWait?.cancel()
+    }
+
+    private func expireSleepThrottle() {
+        guard sleepThrottled else { return }
+        let now = ContinuousClock.now
+        if sleepLease.map({ now >= $0 }) == true || sleepProbeDue.map({ now >= $0 }) == true {
+            resumeLiveFromSleep()
+        }
     }
 
     private var hasFreshHistory: Bool {
@@ -147,6 +226,7 @@ final class RingConnection {
     private func requestSync() -> Bool {
         guard syncSession == nil, !syncRequested else { return false }
         syncRequested = true
+        idleWait?.cancel()
         startLiveHistory?()
         return true
     }
@@ -179,14 +259,18 @@ final class RingConnection {
                 RingService.peripheralID = connected.id
                 activeLink = link
                 locator?.ringConnected()
-                let pump = Task.detached {
+                let pump = Task.detached { [weak self] in
                     for await frame in link.frames { slot.push(frame) }
-                    if !Task.isCancelled { slot.close() }
+                    if !Task.isCancelled {
+                        slot.close()
+                        await self?.wakeIdleWait()
+                    }
                 }
                 defer {
                     pump.cancel()
                     link.disconnect()
                     activeLink = nil
+                    if sleepThrottled { resumeLiveFromSleep() }
                     locator?.ringDisconnected()
                 }
                 backoff = 2
@@ -195,7 +279,8 @@ final class RingConnection {
                 var historyDue = !hasFreshHistory
 
                 while !Task.isCancelled, !slot.isClosed {
-                    if liveEnabled {
+                    expireSleepThrottle()
+                    if liveEnabled && !sleepThrottled {
                         if historyDue { syncRequested = true }
 
                         // 2. Live until the next resync (or until asked to sync / stop).
@@ -203,7 +288,9 @@ final class RingConnection {
                         slot.set(session)
                         try await runLive(session, key: key, feed: feed, baseline: baseline,
                                           onSynced: onSynced)
-                        if liveEnabled, !Task.isCancelled { throw RingLinkError.disconnected }
+                        if liveEnabled, !sleepThrottled, !sleepPauseRequested, !Task.isCancelled {
+                            throw RingLinkError.disconnected
+                        }
                         historyDue = !hasFreshHistory
                     } else {
                         // 1. Incremental history sync.
@@ -222,10 +309,17 @@ final class RingConnection {
                         // Idle on the open link until it's time to sync again.
                         let until = ContinuousClock.now + Self.resyncInterval
                         while !Task.isCancelled, !slot.isClosed, !syncRequested,
-                              !liveEnabled, ContinuousClock.now < until {
-                            try? await Task.sleep(for: .seconds(1))
+                              (!liveEnabled || sleepThrottled), ContinuousClock.now < until {
+                            let deadline = min(until, sleepLease ?? until, sleepProbeDue ?? until)
+                            let waiting = Task<Void, Never> {
+                                try? await Task.sleep(until: deadline, tolerance: .seconds(1), clock: .continuous)
+                            }
+                            idleWait = waiting
+                            await waiting.value
+                            idleWait = nil
+                            expireSleepThrottle()
                         }
-                        historyDue = !liveEnabled || !hasFreshHistory
+                        historyDue = !liveEnabled || sleepThrottled || !hasFreshHistory
                     }
                 }
                 if slot.isClosed, !Task.isCancelled { throw RingLinkError.disconnected }
@@ -254,6 +348,7 @@ final class RingConnection {
     private func runLive(_ session: RingSession, key: String, feed: LiveFeed,
                          baseline: () -> Baselines, onSynced: @escaping () async -> Void) async throws {
         liveSession = session
+        sleepPauseRequested = false
         phase = .live
         let feedSession = feed.attach(stop: { [weak self] in self?.liveEnabled = false })
         let timer = Task { [weak self] in
@@ -311,6 +406,7 @@ final class RingConnection {
                 if !Task.isCancelled {
                     phase = .live
                     if !liveEnabled { session.cancel(reason: "live off") }
+                    else if sleepThrottled { interruptLiveForSleep() }
                 }
             }
             do { try await syncHistory(session, key: key, feed: feed, onSynced: onSynced) }
@@ -357,6 +453,49 @@ final class RingConnection {
         let waiters = syncWaiters
         syncWaiters.removeAll()
         waiters.forEach { $0.resume() }
+    }
+}
+
+nonisolated enum SleepLivePolicy {
+    static func shouldSlow(_ evidence: RingSleepEvidence, now: Date, hour: Int,
+                           recentPulse: Date?, trace: [(Date, Double)]) -> Bool {
+        guard isFresh(evidence, now: now), evidence.motion != .active else { return false }
+        if evidence.ringState == .asleep { return true }
+        guard hour >= 21 || hour < 11, evidence.motion == .quiet else { return false }
+        if evidence.nocturnalTemperature { return true }
+        guard let recentPulse, (0...90).contains(now.timeIntervalSince(recentPulse)) else { return false }
+        return hasSustainedPulseDrop(trace, now: now)
+    }
+
+    static func canStayAsleep(_ evidence: RingSleepEvidence, now: Date) -> Bool {
+        isFresh(evidence, now: now) && evidence.motion != .active
+            && (evidence.ringState == .asleep || evidence.motion == .quiet)
+    }
+
+    private static func isFresh(_ evidence: RingSleepEvidence, now: Date) -> Bool {
+        (-5...120).contains(now.timeIntervalSince1970 - evidence.evaluatedUnix)
+    }
+
+    private static func hasSustainedPulseDrop(_ trace: [(Date, Double)], now: Date) -> Bool {
+        var minutes: [Int: (sum: Double, count: Int)] = [:]
+        for (date, bpm) in trace {
+            let age = now.timeIntervalSince(date)
+            guard (0..<720).contains(age), bpm.isFinite, bpm > 0 else { continue }
+            let minute = Int(age / 60)
+            let prior = minutes[minute] ?? (0, 0)
+            minutes[minute] = (prior.sum + bpm, prior.count + 1)
+        }
+        let current = (0..<6).compactMap { average(minutes[$0]) }.sorted()
+        let earlier = (6..<12).compactMap { average(minutes[$0]) }.sorted()
+        guard current.count >= 4, earlier.count >= 4, let low = current.first, let high = current.last else {
+            return false
+        }
+        return earlier[earlier.count / 2] - current[current.count / 2] >= 6 && high - low <= 8
+    }
+
+    private static func average(_ minute: (sum: Double, count: Int)?) -> Double? {
+        guard let minute, minute.count >= 10 else { return nil }
+        return minute.sum / Double(minute.count)
     }
 }
 

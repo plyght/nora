@@ -305,6 +305,11 @@ struct RingView: View {
                     .pickerStyle(.segmented)
                     Text(connection.backgroundMode.detail)
                         .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                    Divider().overlay(Palette.hairline)
+                    Toggle("Slow Live during likely sleep", isOn: $connection.sleepAwareLiveEnabled)
+                        .font(NoraFont.callout.weight(.semibold))
+                    Text("With Stay live, Nora checks in periodically during likely sleep when iOS allows background activity. Continuous readings resume when you open Nora or it detects you’re awake.")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
             }
         }

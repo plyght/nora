@@ -216,12 +216,13 @@ final class AppModel {
     // MARK: Live
 
     var isShowingLiveHeartRate: Bool {
-        live.state == .streaming && (mode != .ring || (connection.liveEnabled && connection.isConnected))
+        live.state == .streaming && (mode != .ring || (connection.liveEnabled && connection.isConnected && !connection.sleepThrottled))
     }
 
     var liveStatusLabel: String {
         if mode == .ring {
             guard connection.liveEnabled else { return "Live paused" }
+            if connection.sleepThrottled { return "Sleep check-ins" }
             switch connection.phase {
             case .retrying: return "Reconnecting"
             case .off, .connecting: return live.lastReadingAt == nil ? "Connecting to ring" : "Reconnecting"
@@ -237,6 +238,11 @@ final class AppModel {
 
     func toggleLive() {
         if mode == .ring {
+            if connection.sleepThrottled {
+                connection.resumeLiveFromSleep()
+                ensureRingConnection()
+                return
+            }
             connection.liveEnabled = !live.isActive
             if connection.liveEnabled { ensureRingConnection() }
         } else if live.isActive {
@@ -249,6 +255,7 @@ final class AppModel {
     /// Make sure live is on (used when the Live screen opens).
     func ensureLive() {
         if mode == .ring {
+            if connection.sleepThrottled { connection.resumeLiveFromSleep() }
             connection.liveEnabled = true
             ensureRingConnection()
         } else if !live.isActive {
@@ -317,13 +324,18 @@ final class AppModel {
 
     /// Opportunistic background refresh (BGAppRefreshTask): one quick sync.
     func backgroundSync() async {
-        guard mode == .ring, accessories.isRegistered, !connection.isRunning else { return }
+        guard mode == .ring, accessories.isRegistered else { return }
+        if connection.isRunning {
+            if connection.sleepThrottled && connection.isConnected { await connection.syncNow() }
+            return
+        }
         _ = try? await ring.sync()
         await loadFromDatabase()
     }
 
     private func reloadAfterSync() async {
         await loadFromDatabase()
+        connection.updateSleepThrottle(snapshot?.sleepLiveEvidence, feed: live)
         firstDataArrived()
     }
 

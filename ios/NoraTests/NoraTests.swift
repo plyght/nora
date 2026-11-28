@@ -72,6 +72,55 @@ struct SummaryAdapterTests {
     }
 }
 
+struct SleepLivePolicyTests {
+    let now = Date(timeIntervalSince1970: 1_790_000_000)
+
+    @Test func `low motion or pulse loss alone stays live`() {
+        let quiet = evidence(motion: .quiet)
+        #expect(!SleepLivePolicy.shouldSlow(quiet, now: now, hour: 23, recentPulse: nil, trace: []))
+        #expect(!SleepLivePolicy.shouldSlow(quiet, now: now, hour: 23, recentPulse: now,
+                                            trace: pulses(recent: 60, earlier: 60)))
+    }
+
+    @Test func `motion and a sustained overnight pulse drop can slow live`() {
+        let quiet = evidence(motion: .quiet)
+        let trace = pulses(recent: 60, earlier: 70)
+        #expect(SleepLivePolicy.shouldSlow(quiet, now: now, hour: 23, recentPulse: now, trace: trace))
+        #expect(!SleepLivePolicy.shouldSlow(quiet, now: now, hour: 14, recentPulse: now, trace: trace))
+        #expect(!SleepLivePolicy.shouldSlow(evidence(motion: .unknown), now: now, hour: 23,
+                                            recentPulse: now, trace: trace))
+    }
+
+    @Test func `ring sleep and nocturnal temperature can support slowing`() {
+        #expect(SleepLivePolicy.shouldSlow(evidence(motion: .unknown, ringState: .asleep),
+                                           now: now, hour: 14, recentPulse: nil, trace: []))
+        #expect(SleepLivePolicy.shouldSlow(evidence(motion: .quiet, nocturnalTemperature: true),
+                                           now: now, hour: 23, recentPulse: nil, trace: []))
+    }
+
+    @Test func `active movement and stale evidence resume live`() {
+        let moving = evidence(motion: .active, ringState: .asleep)
+        let stale = evidence(motion: .quiet, age: 121)
+        #expect(!SleepLivePolicy.shouldSlow(moving, now: now, hour: 23, recentPulse: nil, trace: []))
+        #expect(!SleepLivePolicy.canStayAsleep(moving, now: now))
+        #expect(!SleepLivePolicy.canStayAsleep(stale, now: now))
+        #expect(!SleepLivePolicy.canStayAsleep(evidence(motion: .unknown), now: now))
+        #expect(SleepLivePolicy.canStayAsleep(evidence(motion: .quiet), now: now))
+    }
+
+    private func evidence(motion: RingSleepEvidence.Motion, ringState: RingSleepEvidence.RingState = .unknown,
+                          nocturnalTemperature: Bool = false, age: TimeInterval = 0) -> RingSleepEvidence {
+        RingSleepEvidence(evaluatedUnix: now.timeIntervalSince1970 - age, motion: motion,
+                          ringState: ringState, nocturnalTemperature: nocturnalTemperature)
+    }
+
+    private func pulses(recent: Double, earlier: Double) -> [(Date, Double)] {
+        (0..<144).map { index in
+            (now.addingTimeInterval(Double(index) * -5), index < 72 ? recent : earlier)
+        }
+    }
+}
+
 struct TransportTests {
     @Test func `history bursts are recognised, control frames are not`() {
         #expect(RingLink.isHistoryPayload(Data([0x46, 0x02, 0x01, 0x02])))

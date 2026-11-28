@@ -87,7 +87,10 @@ nonisolated enum SummaryAdapter {
                 device.batteryHistory = readings.values.sorted { $0.date < $1.date }
             }
         }
-        return HealthSnapshot(days: days, baselines: baselines, device: device)
+        let sleepLiveEvidence = (root["sleep_live_evidence"] as? JSON)
+            .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            .flatMap { try? JSONDecoder().decode(RingSleepEvidence.self, from: $0) }
+        return HealthSnapshot(days: days, baselines: baselines, device: device, sleepLiveEvidence: sleepLiveEvidence)
     }
 
     // MARK: Pieces

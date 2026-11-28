@@ -15,6 +15,7 @@
 pub mod hourly_hr;
 pub mod research_export;
 pub mod ring_time;
+mod sleep_live;
 pub mod sleep_score;
 pub mod symptoms;
 
@@ -3146,6 +3147,7 @@ fn build_summary_from_store(
         "profile": demo.to_json(),
         "nights": nights_json,
         "sleep_debt": sleep_debt,
+        "sleep_live_evidence": sleep_live::evidence(&events, &clock, now as i64),
         // Model-free Symptom Radar: the same four biomarkers the torch illness model
         // eats, judged against the wearer's own baseline. Same JSON shape as
         // IllnessResult so one card renders either source.

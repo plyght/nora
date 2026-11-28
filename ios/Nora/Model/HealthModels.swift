@@ -225,12 +225,30 @@ nonisolated struct BatteryTrend: Sendable {
     }
 }
 
+nonisolated struct RingSleepEvidence: Codable, Hashable, Sendable {
+    let evaluatedUnix: Double
+    let motion: Motion
+    let ringState: RingState
+    let nocturnalTemperature: Bool
+
+    enum Motion: String, Codable, Hashable, Sendable { case quiet, active, unknown }
+    enum RingState: String, Codable, Hashable, Sendable { case asleep, unknown }
+
+    enum CodingKeys: String, CodingKey {
+        case evaluatedUnix = "evaluated_unix"
+        case motion
+        case ringState = "ring_state"
+        case nocturnalTemperature = "nocturnal_temperature"
+    }
+}
+
 /// Everything the app shows, in one value.
 nonisolated struct HealthSnapshot: Codable, Hashable, Sendable {
     /// Ascending by date; the last is today.
     var days: [DayRecord]
     var baselines: Baselines
     var device: DeviceStatus
+    var sleepLiveEvidence: RingSleepEvidence? = nil
 
     var today: DayRecord? { days.last }
 
