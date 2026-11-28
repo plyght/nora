@@ -20,7 +20,9 @@ struct NoraApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active: model.appBecameActive()
+            case .active:
+                model.appBecameActive()
+                InteractionHook.note(model)
             case .background:
                 model.appWentBackground()
                 Self.scheduleRefresh()
@@ -80,7 +82,15 @@ struct RootView: View {
                     .zIndex(1)
             }
         }
+        // Any tap counts as the user being here; doesn't interfere with controls.
+        .simultaneousGesture(TapGesture().onEnded { InteractionHook.note(model) })
     }
+}
+
+/// Where user interaction is reported (any tap, and the app becoming active).
+/// Merge point: forward to `model.noteInteraction()` once AppModel provides it.
+enum InteractionHook {
+    static func note(_ model: AppModel) {}
 }
 
 enum AppTab: Hashable { case today, sleep, activity, trends }

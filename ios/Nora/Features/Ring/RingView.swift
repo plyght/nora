@@ -101,7 +101,6 @@ struct RingView: View {
     private var connectionStatus: String {
         guard model.mode == .ring else { return "Demo" }
         let connection = model.connection
-        if connection.sleepThrottled { return "Resting while you sleep" }
         if model.isRefreshing { return "Syncing" }
         if case .syncing = connection.phase { return "Syncing" }
         if connection.isConnected { return "Connected" }
@@ -179,7 +178,7 @@ struct RingView: View {
     // MARK: Live
 
     private var liveSection: some View {
-        @Bindable var connection = model.connection
+        let connection = model.connection
         return Section("Live") {
             if model.mode == .ring && !model.accessories.isRegistered {
                 Button {
@@ -204,16 +203,11 @@ struct RingView: View {
             .onChange(of: liveActivityOn) { _, on in model.live.liveActivity.enabled = on }
 
             if model.mode == .ring {
-                Toggle(isOn: $connection.sleepAwareLiveEnabled) {
-                    SettingsRow(icon: "moon", title: "Rest during sleep",
-                                caption: "Checks in every few minutes while you sleep. Live resumes when you wake.")
-                }
-
                 NavigationLink {
                     BackgroundModeView()
                 } label: {
-                    SettingsRow(icon: "iphone.and.arrow.forward", title: "When Nora is closed",
-                                value: connection.backgroundMode.title)
+                    SettingsRow(icon: "iphone.and.arrow.forward", title: "In the background",
+                                value: connection.backgroundMode.settingsTitle)
                 }
             }
         }

@@ -143,7 +143,7 @@ struct AppearanceView: View {
     }
 }
 
-// MARK: - When Nora is closed
+// MARK: - In the background
 
 struct BackgroundModeView: View {
     @Environment(AppModel.self) private var model
@@ -152,19 +152,36 @@ struct BackgroundModeView: View {
         @Bindable var connection = model.connection
         List {
             Section {
-                Picker("When Nora is closed", selection: $connection.backgroundMode) {
-                    ForEach(RingConnection.BackgroundMode.allCases) { Text($0.title).tag($0) }
+                Picker("In the background", selection: $connection.backgroundMode) {
+                    ForEach(RingConnection.BackgroundMode.allCases) { Text($0.settingsTitle).tag($0) }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
             } footer: {
-                Text(connection.backgroundMode.detail)
+                Text(connection.backgroundMode.settingsDetail)
             }
             .listRowBackground(Palette.surface)
         }
         .settingsList()
-        .navigationTitle("When Nora is closed")
+        .navigationTitle("In the background")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension RingConnection.BackgroundMode {
+    /// Settings wording. Live itself only runs while Nora is on screen.
+    var settingsTitle: String {
+        switch self {
+        case .stayLive: "Stay connected"
+        case .saveBattery: "Save battery"
+        }
+    }
+
+    var settingsDetail: String {
+        switch self {
+        case .stayLive: "Your ring stays connected while Nora is closed, so new readings arrive on their own."
+        case .saveBattery: "Nora lets go of your ring when it's closed and syncs every so often."
+        }
     }
 }
 
