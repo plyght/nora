@@ -28,6 +28,8 @@
 	<string>With Always access, Nora can pin your ring's last-seen location even when the connection drops in the background.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Nora uses Bluetooth to sync sleep, activity, and live heart rate from your ring.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Nora uses the camera to scan your desktop's pairing code.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Nora uses your local network to find an optional private desktop relay.</string>
 	<key>NSBonjourServices</key>

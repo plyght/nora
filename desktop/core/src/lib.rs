@@ -1,7 +1,10 @@
 mod discovery;
 pub mod mcp;
+mod pairing;
 mod relay;
 mod storage;
+
+pub use pairing::{default_relay_data_directory, local_relay_pairing, relay_pairing, RelayPairing};
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;

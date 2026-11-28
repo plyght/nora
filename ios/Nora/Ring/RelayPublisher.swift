@@ -30,6 +30,9 @@ final class RelayPublisher {
                 (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
             }
         }
+
+        /// The relay's fingerprint ("1A2B-3C4D"), to compare with the desktop's.
+        var fingerprint: String { PairingCode.fingerprint(token: token) }
     }
 
     private struct LivePayload: Encodable {
@@ -107,25 +110,83 @@ final class RelayPublisher {
         }
     }
 
-    func discoverConfiguration(at endpoint: String, ipv4: String?) async throws -> Configuration {
+    /// Pairs with the relay using the code shown on the desktop. The relay must
+    /// prove it knows the code (an HMAC over both nonces, keyed by the code) before
+    /// this phone answers with its own proof, so a look-alike relay found over
+    /// Bonjour gets nothing: neither the code nor anything to test guesses against.
+    func discoverConfiguration(at endpoint: String, ipv4: String?, code: String) async throws -> Configuration {
         guard let url = Configuration(endpoint: endpoint, token: "").url, url.port == 8443,
+              let host = url.host?.lowercased(),
               ipv4.map(DirectRelayHTTPS.isTailnetIPv4) ?? true else {
             throw RelayError.invalidConfiguration
         }
-        var request = URLRequest(url: url.appendingPathComponent("v1").appendingPathComponent("setup"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data(#"{"role":"publish"}"#.utf8)
-        let (data, status) = try await perform(request, ipv4: ipv4)
-        guard status == 200, data.count < 8_192,
+        guard let code = PairingCode.normalize(code) else { throw RelayError.codeFormat }
+        let setup = url.appendingPathComponent("v1").appendingPathComponent("setup")
+        let clientNonce = PairingCode.nonce()
+
+        let (challengeData, challengeStatus) = try await perform(
+            Self.setupRequest(setup, SetupRequest(nonce: clientNonce)), ipv4: ipv4)
+        guard challengeStatus == 200 else { throw Self.setupError(challengeStatus, challengeData) }
+        guard challengeData.count < 1_024,
+              let challenge = try? JSONDecoder().decode(SetupChallenge.self, from: challengeData),
+              PairingCode.isNonce(challenge.nonce), PairingCode.isProof(challenge.proof) else {
+            // A relay from before pairing codes hands out its token without one.
+            // Nothing code-derived was sent; just don't use it.
+            let outdated = (try? JSONDecoder().decode(Configuration.self, from: challengeData)) != nil
+            throw outdated ? RelayError.relayOutdated : RelayError.setupRejected
+        }
+        let relayProof = PairingCode.proof(code: code, side: "relay", host: host,
+                                           clientNonce: clientNonce, serverNonce: challenge.nonce)
+        guard PairingCode.matches(relayProof, challenge.proof) else { throw RelayError.codeMismatch }
+
+        let answer = SetupRequest(nonce: clientNonce, serverNonce: challenge.nonce,
+                                  proof: PairingCode.proof(code: code, side: "phone", host: host,
+                                                           clientNonce: clientNonce, serverNonce: challenge.nonce))
+        let (data, status) = try await perform(Self.setupRequest(setup, answer), ipv4: ipv4)
+        guard status == 200 else { throw Self.setupError(status, data) }
+        guard data.count < 8_192,
               var configuration = try? JSONDecoder().decode(Configuration.self, from: data),
               configuration.valid,
-              configuration.url?.host?.lowercased() == url.host?.lowercased(),
+              configuration.url?.host?.lowercased() == host,
               configuration.url?.port == url.port else {
             throw RelayError.setupRejected
         }
         configuration.ipv4 = ipv4
         return configuration
+    }
+
+    nonisolated private struct SetupRequest: Encodable {
+        var role = "publish"
+        let nonce: String
+        var serverNonce: String? = nil
+        var proof: String? = nil
+    }
+
+    nonisolated private struct SetupChallenge: Decodable {
+        let nonce: String
+        let proof: String
+    }
+
+    nonisolated private struct SetupFailure: Decodable {
+        let error: String
+    }
+
+    private static func setupRequest(_ url: URL, _ body: SetupRequest) throws -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return request
+    }
+
+    private static func setupError(_ status: Int, _ data: Data) -> RelayError {
+        let reason = data.count < 1_024 ? (try? JSONDecoder().decode(SetupFailure.self, from: data))?.error : nil
+        switch (status, reason) {
+        case (403, "not-pairing"): return .notPairing
+        case (403, "mismatch"): return .codeMismatch
+        case (429, _): return .locked
+        default: return .setupRejected
+        }
     }
 
     func configure(_ value: Configuration) throws {
@@ -352,13 +413,18 @@ final class RelayPublisher {
     }
 
     private enum RelayError: LocalizedError {
-        case invalidConfiguration, setupRejected, storage
+        case invalidConfiguration, setupRejected, storage, codeFormat, codeMismatch, notPairing, locked, relayOutdated
 
         var errorDescription: String? {
             switch self {
             case .invalidConfiguration: "The relay didn't accept this iPhone. Set up sharing again."
             case .setupRejected: "The relay could not verify this Tailscale account. Check that Tailscale is connected."
             case .storage: "Couldn't save the sharing setup on this iPhone. Try setting up sharing again."
+            case .codeFormat: "Enter the 8-character code shown on your desktop."
+            case .codeMismatch: "That code didn't match. Check the code on your desktop."
+            case .notPairing: "Pairing isn't open on your desktop. Start pairing there and try again."
+            case .locked: "Too many tries. Start pairing again on your desktop to get a new code."
+            case .relayOutdated: "Your desktop's relay needs updating before it can pair."
             }
         }
     }
