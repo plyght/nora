@@ -32,9 +32,13 @@ struct ScoreRings: View {
                     Circle()
                         .inset(by: inset + band / 2)
                         .stroke(ring.metric.tint.opacity(0.14), lineWidth: band)
-                    ArcBand(start: 0, end: max(0.004, progress * shown), thickness: band)
-                        .fill(ring.metric.tint)
-                        .padding(inset)
+                    // No score, no arc: an empty track reads as "nothing yet",
+                    // a sliver would read as a very low score.
+                    if progress > 0 {
+                        ArcBand(start: 0, end: progress * shown, thickness: band)
+                            .fill(ring.metric.tint)
+                            .padding(inset)
+                    }
                 }
                 .contentShape(Circle().inset(by: inset))
                 .onTapGesture { onSelect(ring.metric) }

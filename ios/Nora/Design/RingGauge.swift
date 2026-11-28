@@ -32,11 +32,13 @@ struct RingGauge<Center: View>: View {
             ArcBand(start: 0, end: Self.sweep, thickness: lineWidth, origin: Self.start)
                 .fill(tint.opacity(0.16))
             // Value.
-            ArcBand(start: 0, end: Self.sweep * max(shown, 0.004), thickness: lineWidth, origin: Self.start)
-                .fill(tint)
+            if progress > 0 {
+                ArcBand(start: 0, end: Self.sweep * shown, thickness: lineWidth, origin: Self.start)
+                    .fill(tint)
+            }
             if !compact {
                 ticks
-                if showsKnob { knob }
+                if showsKnob && progress > 0 { knob }
             }
             center
         }
