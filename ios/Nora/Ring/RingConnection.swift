@@ -48,7 +48,10 @@ final class RingConnection {
         }
     }
 
-    var sleepAwareLiveEnabled = UserDefaults.standard.bool(forKey: "live.sleepAware") {
+    /// Slow live to brief check-ins while the wearer is likely asleep. On by default:
+    /// continuous overnight streaming may keep the ring from recording its own sleep
+    /// analysis. An explicit stored choice still wins.
+    var sleepAwareLiveEnabled = UserDefaults.standard.object(forKey: "live.sleepAware") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(sleepAwareLiveEnabled, forKey: "live.sleepAware")
             if !sleepAwareLiveEnabled { resumeLiveFromSleep() }
