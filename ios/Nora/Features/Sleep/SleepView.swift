@@ -11,7 +11,6 @@ struct SleepView: View {
     @State private var replayedFor: String?
 
     var body: some View {
-        @Bindable var model = model
         let day = model.selectedDay
 
         ZStack(alignment: .top) {
@@ -20,8 +19,6 @@ struct SleepView: View {
                 VStack(spacing: 24) {
                     ScreenHeader(title: "Sleep", date: day?.date ?? .now, showRing: $showRing)
                     if let snapshot = model.snapshot, let day {
-                        DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
-                            .padding(.horizontal, 16)
                         if let night = day.night {
                             hero(night, score: day.availableSleepScore).staggered(0)
                             sections(night, score: day.availableSleepScore, snapshot: snapshot)
@@ -70,7 +67,7 @@ struct SleepView: View {
 
     @ViewBuilder
     private func sections(_ night: SleepNight, score: Score, snapshot: HealthSnapshot) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Stages",
                           detail: "\(night.start.formatted(.dateTime.hour().minute())) – \(night.end.formatted(.dateTime.hour().minute()))")
             Card {
@@ -104,13 +101,13 @@ struct SleepView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(1)
 
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Overnight")
             Card {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: Layout.rowSpacing) {
                     NightSignal(title: night.heartRateIsInBedPulse ? "Heart rate in bed" : "Heart rate",
                                 unit: "bpm", values: night.heartRate, tint: Palette.heart,
                                 highlight: night.lowestHR.map { "Lowest \(Int($0)) bpm" })
@@ -120,12 +117,12 @@ struct SleepView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(2)
 
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Details")
-            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            Grid(horizontalSpacing: Layout.tileSpacing, verticalSpacing: Layout.tileSpacing) {
                 GridRow {
                     MetricTile(metric: .sleep, label: "Latency", value: Format.number(night.latency.map { ($0 / 60).rounded(.down) }), unit: "min",
                                footnote: "Time to fall asleep")
@@ -141,21 +138,21 @@ struct SleepView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(3)
 
         if !score.contributors.isEmpty {
-            VStack(spacing: 14) {
+            VStack(spacing: Layout.headerGap) {
                 SectionHeader(title: "Sleep contributors")
                 Card {
-                    VStack(spacing: 18) {
+                    VStack(spacing: Layout.rowSpacing) {
                         ForEach(score.contributors) { c in
                             ContributorRow(title: c.title, value: c.value, fraction: c.fraction, tint: Palette.sleep)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Layout.gutter)
             .staggered(4)
         }
     }
@@ -182,14 +179,14 @@ struct NightSignal: View {
                 Chart(values) { v in
                     LineMark(x: .value("t", v.date), y: .value(unit, v.value))
                         .foregroundStyle(tint)
-                        .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                        .lineStyle(ChartStyle.line)
                         .interpolationMethod(.monotone)
                 }
-                .chartYScale(domain: lo...hi)
+                .chartYScale(domain: domain)
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                        AxisGridLine().foregroundStyle(Palette.hairline)
-                        AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                        AxisGridLine().foregroundStyle(ChartStyle.gridLine)
+                        AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
                     }
                 }
                 .chartXAxis {
@@ -197,13 +194,20 @@ struct NightSignal: View {
                         AxisValueLabel(format: .dateTime.hour()).foregroundStyle(Palette.textSecondary)
                     }
                 }
-                .frame(height: 96)
+                .frame(height: Self.chartHeight)
             } else {
+                // Same height as the chart, so the card doesn't jump when data arrives.
                 Text("No readings").font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+                    .frame(maxWidth: .infinity, minHeight: Self.chartHeight, alignment: .center)
             }
         }
     }
 
-    private var lo: Double { (values.map(\.value).min() ?? 0) - 4 }
-    private var hi: Double { (values.map(\.value).max() ?? 1) + 4 }
+    static let chartHeight: CGFloat = 96
+
+    /// Padded to whole tens and never below zero, so the axis reads 50 / 60 / 70
+    /// rather than odd values like 47 or -1.
+    private var domain: ClosedRange<Double> {
+        ChartStyle.niceDomain(values.map(\.value), step: 10, bounds: 0...300)
+    }
 }

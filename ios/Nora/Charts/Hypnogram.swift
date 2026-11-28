@@ -69,7 +69,7 @@ struct Hypnogram: View, Animatable {
                     Text(night.end, format: .dateTime.hour().minute())
                 }
                 .font(NoraFont.caption.monospacedDigit())
-                .foregroundStyle(Palette.textTertiary)
+                .foregroundStyle(ChartStyle.axisLabel)
             }
         }
         .accessibilityLabel("Sleep stages from \(night.start.formatted(.dateTime.hour().minute())) to \(night.end.formatted(.dateTime.hour().minute()))")

@@ -164,34 +164,144 @@ private extension View {
     }
 }
 
-/// Shared header for the four tabs: a big weekday with an accent dot, the date on
-/// the right, and the ring button.
+/// Shared header for the four tabs: a big title with the date under it, and the
+/// ring button. Where the screen shows a day, the title and date are one button
+/// that opens a calendar of every day with data; while a past day is shown, a
+/// small Today button sits beside the ring button to jump back.
 struct ScreenHeader: View {
     let title: String
     var date: Date? = .now
     @Binding var showRing: Bool
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var choosingDay = false
+
+    private var canChooseDay: Bool { date != nil && (model.snapshot?.days.count ?? 0) > 1 }
+
+    private var viewingPastDay: Bool {
+        guard date != nil, let latest = model.snapshot?.today, let shown = model.selectedDay else { return false }
+        return shown.id != latest.id
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(Palette.textPrimary)
-                if let date {
-                    Text(date, format: .dateTime.month(.wide).day())
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Palette.textSecondary)
-                }
+            if canChooseDay {
+                Button { choosingDay = true } label: { titleBlock }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel(date.map { "\(title), \($0.formatted(date: .long, time: .omitted))" } ?? title)
+                    .accessibilityHint("Opens a calendar to choose another day")
+            } else {
+                titleBlock
             }
             Spacer()
+            if viewingPastDay {
+                Button {
+                    withAnimation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion)) {
+                        model.selectedDayID = model.snapshot?.today?.id
+                    }
+                } label: {
+                    Text("Today")
+                        .font(NoraFont.label)
+                        .foregroundStyle(Palette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(Palette.surfaceRaised, in: .capsule)
+                }
+                .buttonStyle(.pressable)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .accessibilityHint("Shows the latest day")
+            }
             Button { showRing = true } label: {
                 RingAvatar(finish: model.finish, model: model.shape, size: 40)
             }
             .buttonStyle(.pressable)
             .accessibilityLabel("Ring and settings")
         }
+        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: viewingPastDay)
         .padding(.horizontal, 20)
         .padding(.top, 4)
+        .sheet(isPresented: $choosingDay) {
+            DayCalendarSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Palette.surface)
+        }
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(Palette.textPrimary)
+            if let date {
+                Text(date, format: .dateTime.month(.wide).day())
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.textSecondary)
+                    .contentTransition(.numericText())
+            }
+        }
+        .contentShape(.rect)
+    }
+}
+
+/// A month calendar limited to the days Nora has data for. Picking a day selects
+/// it everywhere and closes the calendar; a day in a gap snaps to the nearest day
+/// that has data.
+struct DayCalendarSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let days = model.snapshot?.days ?? []
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let first = days.first?.date, let last = days.last?.date {
+                    DatePicker("Day", selection: selection(days), in: range(first, last),
+                               displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .labelsHidden()
+                        .tint(Palette.good)
+                        .padding(.horizontal, 16)
+                }
+                Spacer(minLength: 0)
+            }
+            .navigationTitle("Choose a day")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Today") { pick(days.last) }
+                        .disabled(days.last.map { $0.id == model.selectedDay?.id } ?? true)
+                }
+            }
+        }
+    }
+
+    private func selection(_ days: [DayRecord]) -> Binding<Date> {
+        Binding {
+            model.selectedDay?.date ?? .now
+        } set: { date in
+            let nearest = days.min {
+                abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date))
+            }
+            let sameDay = days.last { Calendar.current.isDate($0.date, inSameDayAs: date) }
+            pick(sameDay ?? nearest)
+        }
+    }
+
+    private func pick(_ day: DayRecord?) {
+        guard let day else { return }
+        withAnimation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion)) {
+            model.selectedDayID = day.id
+        }
+        dismiss()
+    }
+
+    /// Whole days from the first day with data through the last.
+    private func range(_ first: Date, _ last: Date) -> ClosedRange<Date> {
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: first)
+        let end = cal.date(byAdding: DateComponents(day: 1, second: -1), to: cal.startOfDay(for: max(first, last))) ?? last
+        return start...max(start, end)
     }
 }

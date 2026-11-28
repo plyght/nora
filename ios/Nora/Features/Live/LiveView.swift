@@ -117,7 +117,7 @@ struct LiveView: View {
     }
 
     private func stats(_ live: LiveFeed) -> some View {
-        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+        Grid(horizontalSpacing: Layout.tileSpacing, verticalSpacing: Layout.tileSpacing) {
             GridRow {
                 liveTile("HRV", value: live.rmssd.map { "\(Int($0.rounded()))" } ?? "–", unit: "ms",
                          note: hrvNote(live.rmssd), tint: Palette.readiness, symbol: "waveform.path",
@@ -130,16 +130,8 @@ struct LiveView: View {
 
     private func liveTile(_ title: String, value: String, unit: String?, note: String,
                           tint: Color, symbol: String, animatesValue: Bool = false) -> some View {
-        Card(padding: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint)
-                    Text(title).sectionLabel()
-                }
-                Figure(value: value, unit: unit, size: 30, animatesValue: animatesValue)
-                Text(note).font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
-            }
-        }
+        StatTile(label: title, symbol: symbol, tint: tint, value: value, unit: unit,
+                 note: note, animatesValue: animatesValue, showsTrend: false)
     }
 
     private func stressCard(_ live: LiveFeed) -> some View {
@@ -174,7 +166,9 @@ struct LiveView: View {
                     .chartYAxis(.hidden)
                     .frame(height: 64)
                 }
-                Text("Relative to your resting heart rate and usual HRV. Breathe slowly for a minute and watch it fall.")
+                Text(model.snapshot?.hasPersonalBaseline == true
+                     ? "Relative to your resting heart rate and usual HRV. Breathe slowly for a minute and watch it fall."
+                     : "Relative to typical resting heart rate and HRV until Nora learns yours. Breathe slowly for a minute and watch it fall.")
                     .font(NoraFont.caption)
                     .foregroundStyle(Palette.textTertiary)
             }
@@ -215,7 +209,10 @@ struct LiveView: View {
     }
 
     private func hrvNote(_ rmssd: Double?) -> String {
-        guard let rmssd, let base = model.snapshot?.baselines.hrv else { return "Collecting beats…" }
+        guard let rmssd else { return "Collecting beats…" }
+        // Compare only against a baseline that is really theirs (four nights in).
+        guard let snapshot = model.snapshot, snapshot.hasPersonalBaseline else { return "From live beats" }
+        let base = snapshot.baselines.hrv
         let pct = (rmssd / base - 1) * 100
         return pct >= 0 ? "\(Int(pct))% above usual" : "\(Int(-pct))% below usual"
     }

@@ -6,7 +6,6 @@ struct TodayView: View {
     @State private var focus: Metric = .readiness
 
     var body: some View {
-        @Bindable var model = model
         let day = model.selectedDay
 
         ZStack(alignment: .top) {
@@ -19,13 +18,11 @@ struct TodayView: View {
                                  date: day?.date ?? .now, showRing: $showRing)
                     if model.needsRingSetup {
                         RingSetupBanner { model.setUpRing() }
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, Layout.gutter)
                     }
                     if let snapshot = model.snapshot, let day {
-                        DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
-                            .padding(.horizontal, 16)
-                        Digest(day: day, baselines: snapshot.baselines)
-                            .padding(.horizontal, 20)
+                        Digest(day: day, baselines: snapshot.hasPersonalBaseline ? snapshot.baselines : nil)
+                            .padding(.horizontal, Layout.textInset)
                         hero(day)
                             .staggered(1)
                         content(day, snapshot: snapshot)
@@ -92,7 +89,7 @@ struct TodayView: View {
                     .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Layout.gutter)
             .sensoryFeedback(.selection, trigger: focus)
         }
         .padding(.top, 4)
@@ -110,33 +107,33 @@ struct TodayView: View {
 
     @ViewBuilder
     private func content(_ day: DayRecord, snapshot: HealthSnapshot) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Your day")
             Card { DayTimeline(day: day) }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(2)
 
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Vitals", detail: "Last night")
             VitalsGrid(day: day, snapshot: snapshot)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(3)
 
         let s = score(for: focus, day)
         if !s.contributors.isEmpty {
-            VStack(spacing: 14) {
+            VStack(spacing: Layout.headerGap) {
                 SectionHeader(title: "\(focus.title) contributors")
                 Card {
-                    VStack(spacing: 18) {
+                    VStack(spacing: Layout.rowSpacing) {
                         ForEach(s.contributors) { c in
                             ContributorRow(title: c.title, value: c.value, fraction: c.fraction, tint: focus.tint)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Layout.gutter)
             .staggered(4)
         }
     }
@@ -148,7 +145,9 @@ struct TodayView: View {
 /// words, primary-weight facts, small inline symbols — readable in one glance.
 struct Digest: View {
     let day: DayRecord
-    let baselines: Baselines
+    /// The wearer's own baselines, or nil until there are enough nights to call
+    /// them that; the sentence then states figures without comparing.
+    let baselines: Baselines?
     @State private var resolved: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.entranceScope) private var entranceScope
@@ -180,8 +179,12 @@ struct Digest: View {
             parts.append(Text(" \(Format.duration(slept))").foregroundStyle(hi))
             if let hrv = n.averageHRV {
                 parts.append(Text(", HRV ").foregroundStyle(grey))
-                parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
-                parts.append(Text(" your usual").foregroundStyle(grey))
+                if let baselines {
+                    parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
+                    parts.append(Text(" your usual").foregroundStyle(grey))
+                } else {
+                    parts.append(Text("\(Format.number(hrv)) ms").foregroundStyle(hi))
+                }
             }
             parts.append(Text(". ").foregroundStyle(grey))
         } else if let n = day.night, n.totalSleep == nil, n.timeInBed >= 30 * 60 {
@@ -219,7 +222,7 @@ struct VitalsGrid: View {
     let snapshot: HealthSnapshot
 
     var body: some View {
-        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+        Grid(horizontalSpacing: Layout.tileSpacing, verticalSpacing: Layout.tileSpacing) {
             GridRow {
                 MetricTile(metric: .heart, label: "Resting HR", value: Format.number(day.restingHR), unit: "bpm",
                            series: snapshot.trend(\.restingHR), footnote: footnote(day.restingHR, snapshot.baselines.restingHR, "bpm"))
@@ -228,7 +231,8 @@ struct VitalsGrid: View {
             }
             GridRow {
                 MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(day.temperatureDelta), unit: "°C",
-                           series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Ready after 4 nights" : "vs. your baseline")
+                           series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Ready after 4 nights"
+                               : snapshot.hasPersonalBaseline ? "vs. your baseline" : "vs. recent nights")
                 MetricTile(metric: .oxygen, label: "Blood oxygen", value: Format.number(day.spo2), unit: "%",
                            series: snapshot.trend(\.spo2), footnote: "Average overnight")
             }
@@ -237,6 +241,8 @@ struct VitalsGrid: View {
 
     private func footnote(_ value: Double?, _ base: Double, _ unit: String) -> String {
         guard let value else { return "No reading" }
+        // Until four nights are in, the baseline is a population default, not theirs.
+        guard snapshot.hasPersonalBaseline else { return "Baseline after 4 nights" }
         let d = value - base
         if abs(d) < 1 { return "At your baseline" }
         return "\(Format.signed(d, digits: 0)) \(unit) vs. baseline"
@@ -286,8 +292,8 @@ private struct RingSetupBanner: View {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                     .foregroundStyle(Palette.textTertiary)
             }
-            .padding(14)
-            .background(Palette.surface, in: .rect(cornerRadius: 22, style: .continuous))
+            .padding(Layout.cardPadding)
+            .background(Palette.surface, in: .rect(cornerRadius: Layout.cardRadius, style: .continuous))
         }
         .buttonStyle(.pressable)
     }

@@ -284,6 +284,11 @@ nonisolated struct HealthSnapshot: Codable, Hashable, Sendable {
 
     var today: DayRecord? { days.last }
 
+    /// Whether `baselines` can honestly be called the wearer's own: until there
+    /// are four nights with data they are mostly population defaults, so copy
+    /// should not say "your usual" yet.
+    var hasPersonalBaseline: Bool { days.count(where: { $0.night != nil }) >= 4 }
+
     func trend(_ keyPath: KeyPath<DayRecord, Double?>, last n: Int = 14) -> [Double] {
         days.suffix(n).compactMap { $0[keyPath: keyPath] }
     }

@@ -17,19 +17,20 @@ struct TrendsView: View {
                         Text("Month").tag(30)
                     }
                     .pickerStyle(.segmented)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, Layout.textInset)
 
                     if let snapshot = model.snapshot {
                         let days = Array(snapshot.days.suffix(range))
-                        let b = snapshot.baselines
+                        // Baselines are only drawn once they are the wearer's own (4+ nights).
+                        let b: Baselines? = snapshot.hasPersonalBaseline ? snapshot.baselines : nil
                         TrendCard(metric: .readiness, title: "Readiness", unit: nil, days: days,
                                   value: \.readinessValue, baseline: nil).staggered(0)
                         TrendCard(metric: .readiness, title: "HRV", unit: "ms", days: days,
-                                  value: \.hrv, baseline: b.hrv).staggered(1)
+                                  value: \.hrv, baseline: b?.hrv).staggered(1)
                         TrendCard(metric: .heart, title: "Resting heart rate", unit: "bpm", days: days,
-                                  value: \.restingHR, baseline: b.restingHR, higherIsBetter: false).staggered(2)
+                                  value: \.restingHR, baseline: b?.restingHR, higherIsBetter: false).staggered(2)
                         TrendCard(metric: .sleep, title: "Total sleep", unit: "h", days: days,
-                                  value: \.sleepHours, baseline: b.sleepHours, digits: 1).staggered(3)
+                                  value: \.sleepHours, baseline: b?.sleepHours, digits: 1).staggered(3)
                         TrendCard(metric: .temperature, title: "Temperature", unit: "°C", days: days,
                                   value: \.temperatureDelta, baseline: 0, digits: 1, signed: true).staggered(4)
                         TrendCard(metric: .stress, title: "Daytime stress", unit: nil, days: days,
@@ -95,12 +96,18 @@ struct TrendCard: View {
                     }
                 }
                 chart.frame(height: 120)
+                    .overlay {
+                        // Same footprint as the filled chart, so nothing jumps when data arrives.
+                        if points.isEmpty {
+                            Text("No data yet").font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+                        }
+                    }
                 if let footnote {
                     Text(footnote).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
     }
 
     private var chart: some View {
@@ -118,7 +125,7 @@ struct TrendCard: View {
                 } else {
                     LineMark(x: .value("day", p.date, unit: .day), y: .value(title, p.value))
                         .foregroundStyle(metric.tint)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .lineStyle(ChartStyle.line)
                         .interpolationMethod(.monotone)
                 }
             }
@@ -131,8 +138,8 @@ struct TrendCard: View {
         .chartYScale(domain: .automatic(includesZero: bars))
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                AxisGridLine().foregroundStyle(Palette.hairline)
-                AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                AxisGridLine().foregroundStyle(ChartStyle.gridLine)
+                AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
             }
         }
         .chartXAxis {

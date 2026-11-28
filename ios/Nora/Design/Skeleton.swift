@@ -40,9 +40,7 @@ struct SkeletonToday: View {
             if let day = snap.today {
                 // Same blocks, sizes and spacing as TodayView, so nothing shifts
                 // when the real content replaces it.
-                DayStrip(days: snap.days, selectedID: .constant(day.id))
-                    .padding(.horizontal, 16)
-                Digest(day: day, baselines: snap.baselines)
+                Digest(day: day, baselines: snap.hasPersonalBaseline ? snap.baselines : nil)
                     .padding(.horizontal, 20)
                 VStack(spacing: 22) {
                     ScoreRings(rings: [.init(metric: .readiness, value: nil),

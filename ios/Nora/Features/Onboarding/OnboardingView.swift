@@ -23,6 +23,7 @@ struct OnboardingView: View {
 
                 Ring3DView(finish: model.finish, shape: model.shape, usSize: model.ringSize,
                            interactive: true, modelRevision: model.modelRevision)
+                    .ringEdgeFade()
                     .frame(height: page == .welcome ? 340 : 230)
                     .padding(.top, page == .welcome ? 24 : 0)
 
