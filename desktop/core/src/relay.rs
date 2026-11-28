@@ -1,8 +1,20 @@
-use std::time::Duration;
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
 
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 use tokio::time::Instant;
+use ureq::{
+    config::Config,
+    http::Uri,
+    unversioned::{
+        resolver::{ResolvedSocketAddrs, Resolver},
+        transport::{DefaultConnector, NextTimeout},
+    },
+};
+use url::Url;
 
 use crate::DesktopError;
 
@@ -10,11 +22,12 @@ use crate::DesktopError;
 pub(crate) struct RelayClient {
     pub url: String,
     token: String,
+    pub ipv4: Option<Ipv4Addr>,
     agent: ureq::Agent,
 }
 
 impl RelayClient {
-    pub fn new(url: &str, token: &str) -> Result<Self, DesktopError> {
+    pub fn new(url: &str, token: &str, ipv4: Option<Ipv4Addr>) -> Result<Self, DesktopError> {
         let url = url::Url::parse(url.trim())
             .ok()
             .filter(|url| {
@@ -35,11 +48,18 @@ impl RelayClient {
         {
             return Err(DesktopError::State("Enter the relay read token".into()));
         }
+        let resolver = ipv4.and_then(|ip| RelayResolver::new(&url, ip));
+        let ipv4 = resolver.as_ref().map(|resolver| resolver.ipv4);
         Ok(Self {
             url: url.as_str().trim_end_matches('/').to_owned(),
             token: token.to_owned(),
-            agent: https_agent(Duration::from_secs(5)),
+            ipv4,
+            agent: https_agent(Duration::from_secs(5), resolver),
         })
+    }
+
+    pub fn with_ipv4(&self, ipv4: Ipv4Addr) -> Result<Self, DesktopError> {
+        Self::new(&self.url, &self.token, Some(ipv4))
     }
 
     pub fn live(&self) -> Result<Option<RelayLive>, String> {
@@ -73,15 +93,95 @@ impl RelayClient {
     }
 }
 
-pub(crate) fn https_agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+pub(crate) fn https_agent(timeout: Duration, resolver: Option<RelayResolver>) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(0)
         .http_status_as_error(false)
         .proxy(None)
         .timeout_global(Some(timeout))
-        .build()
-        .into()
+        .build();
+    match resolver {
+        Some(resolver) => ureq::Agent::with_parts(config, DefaultConnector::default(), resolver),
+        None => config.into(),
+    }
+}
+
+pub(crate) const RELAY_PORT: u16 = 8443;
+
+pub(crate) fn tailnet_ipv4(address: Ipv4Addr) -> bool {
+    let [a, b, ..] = address.octets();
+    a == 100 && (64..=127).contains(&b)
+}
+
+pub(crate) fn tailnet_host(name: &str) -> Option<String> {
+    let host = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    if host.len() > 253
+        || !host.ends_with(".ts.net")
+        || host.split('.').count() < 4
+        || !host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    {
+        return None;
+    }
+    Some(host)
+}
+
+pub(crate) fn tailnet_origin(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port() == Some(RELAY_PORT)
+        && url.path() == "/"
+        && url
+            .domain()
+            .is_some_and(|host| tailnet_host(host).as_deref() == Some(host))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+#[derive(Debug)]
+pub(crate) struct RelayResolver {
+    authority: String,
+    ipv4: Ipv4Addr,
+}
+
+impl RelayResolver {
+    pub fn new(origin: &Url, ipv4: Ipv4Addr) -> Option<Self> {
+        if !tailnet_origin(origin) || !tailnet_ipv4(ipv4) {
+            return None;
+        }
+        Some(Self {
+            authority: format!("{}:{RELAY_PORT}", origin.domain()?),
+            ipv4,
+        })
+    }
+
+    fn address(&self, uri: &Uri) -> Option<SocketAddr> {
+        (uri.scheme_str() == Some("https")
+            && uri.authority().map(|value| value.as_str()) == Some(self.authority.as_str()))
+        .then(|| SocketAddr::from((self.ipv4, RELAY_PORT)))
+    }
+}
+
+impl Resolver for RelayResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        _config: &Config,
+        _timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut addresses = self.empty();
+        addresses.push(self.address(uri).ok_or(ureq::Error::HostNotFound)?);
+        Ok(addresses)
+    }
 }
 
 #[derive(Deserialize)]
@@ -145,11 +245,34 @@ mod tests {
             "https://relay.example/?token=value",
             "https://relay.example/#token",
         ] {
-            assert!(RelayClient::new(url, "read-token").is_err());
+            assert!(RelayClient::new(url, "read-token", None).is_err());
         }
-        assert!(RelayClient::new("https://relay.example", "not\r\na-token").is_err());
-        let client = RelayClient::new("https://relay.example/", "read-token").unwrap();
+        assert!(RelayClient::new("https://relay.example", "not\r\na-token", None).is_err());
+        let client = RelayClient::new("https://relay.example/", "read-token", None).unwrap();
         assert_eq!(client.url, "https://relay.example");
+    }
+
+    #[test]
+    fn maps_only_the_exact_https_origin_to_a_tailnet_address() {
+        let url = Url::parse("https://nora.tailnet.ts.net:8443").unwrap();
+        let ip: Ipv4Addr = "100.64.10.20".parse().unwrap();
+        let resolver = RelayResolver::new(&url, ip).unwrap();
+        let requested = "https://nora.tailnet.ts.net:8443/v1/live".parse().unwrap();
+        assert_eq!(
+            resolver.address(&requested),
+            Some(SocketAddr::from((ip, 8443)))
+        );
+        for requested in [
+            "http://nora.tailnet.ts.net:8443/v1/live",
+            "https://nora.tailnet.ts.net/v1/live",
+            "https://other.tailnet.ts.net:8443/v1/live",
+        ] {
+            assert_eq!(resolver.address(&requested.parse().unwrap()), None);
+        }
+        for ip in ["100.63.10.20", "100.128.10.20", "192.168.0.2", "127.0.0.1"] {
+            assert!(RelayResolver::new(&url, ip.parse().unwrap()).is_none());
+        }
+        assert!(RelayResolver::new(&Url::parse("https://example.org:8443").unwrap(), ip).is_none());
     }
 
     #[test]

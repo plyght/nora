@@ -1,5 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -23,6 +24,7 @@ pub(crate) struct Preferences {
     pub last_sync: Option<u64>,
     pub live_enabled: Option<bool>,
     pub relay_url: Option<String>,
+    pub relay_ipv4: Option<Ipv4Addr>,
 }
 
 pub(crate) struct Storage {
@@ -61,6 +63,7 @@ impl Storage {
         self.save_relay_token(&client.url, token.trim())?;
         let mut updated = preferences.clone();
         let previous = updated.relay_url.replace(client.url.clone());
+        updated.relay_ipv4 = client.ipv4;
         self.save_preferences(&updated)?;
         *preferences = updated;
         if let Some(previous) = previous.filter(|old| old != &client.url) {
@@ -104,7 +107,7 @@ impl Storage {
         }
         let setup: RelaySetup = serde_json::from_slice(&bytes)
             .map_err(|_| DesktopError::State("The relay setup file is invalid".into()))?;
-        let client = RelayClient::new(&setup.url, &setup.read_token)?;
+        let client = RelayClient::new(&setup.url, &setup.read_token, None)?;
         self.configure_relay(preferences, &client, &setup.read_token)?;
         #[cfg(unix)]
         {
@@ -342,6 +345,30 @@ pub(crate) fn summaries(path: &Path) -> (Value, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_relay_pinning_survives_reload_and_clears_on_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().to_path_buf()).unwrap();
+        let mut preferences = store.preferences().unwrap();
+        let ip: Ipv4Addr = "100.75.4.3".parse().unwrap();
+        let client =
+            RelayClient::new("https://nora.tailnet.ts.net:8443", "sample-token", Some(ip)).unwrap();
+        store
+            .configure_relay(&mut preferences, &client, "sample-token")
+            .unwrap();
+        let persisted = store.preferences().unwrap();
+        let url = persisted.relay_url.unwrap();
+        let token = store.relay_token(&url).unwrap().unwrap();
+        let resumed = RelayClient::new(&url, &token, persisted.relay_ipv4).unwrap();
+        assert_eq!(resumed.ipv4, Some(ip));
+        let replacement =
+            RelayClient::new("https://elsewhere.example.org", "replacement", None).unwrap();
+        store
+            .configure_relay(&mut preferences, &replacement, "replacement")
+            .unwrap();
+        assert_eq!(store.preferences().unwrap().relay_ipv4, None);
+    }
 
     #[test]
     fn imports_a_private_setup_file_once() {

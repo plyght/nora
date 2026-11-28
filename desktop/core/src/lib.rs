@@ -2,6 +2,7 @@ mod discovery;
 mod relay;
 mod storage;
 
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,7 +19,8 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use relay::{RelayClient, RelayHistory, RelayLive, RelayPoller, RelaySetup};
+use discovery::DiscoveredRelay;
+use relay::{tailnet_origin, RelayClient, RelayHistory, RelayLive, RelayPoller};
 use storage::{Preferences, Storage};
 
 #[derive(Debug, thiserror::Error)]
@@ -211,7 +213,8 @@ enum Event {
     Events(u64, Value),
     RelayLive(u64, Result<Option<RelayLive>, String>),
     RelayHistory(u64, Result<Option<RelayHistory>, String>),
-    RelayDiscovered(u64, Result<Vec<RelaySetup>, String>),
+    RelayDiscovered(u64, Result<Vec<DiscoveredRelay>, String>),
+    RelayAddressFound(u64, Ipv4Addr),
 }
 
 struct ConnectedRing {
@@ -380,7 +383,7 @@ struct Worker {
     link: Option<Link>,
     relay: Option<RelayPoller>,
     discovery_id: u64,
-    discovered_relays: Vec<RelaySetup>,
+    discovered_relays: Vec<DiscoveredRelay>,
     scan_in_progress: bool,
     connect_in_progress: bool,
     pairing: bool,
@@ -456,7 +459,12 @@ impl Worker {
     async fn dispatch(&mut self, command: Command) -> Result<(), DesktopError> {
         let command = match command {
             Command::ConfigureRelay { url, token } => {
-                self.configure_relay(&url, &token).await?;
+                let ipv4 = self.preferences.relay_ipv4.filter(|_| {
+                    self.preferences.relay_url.as_ref().is_some_and(|saved| {
+                        url::Url::parse(saved).ok() == url::Url::parse(url.trim()).ok()
+                    })
+                });
+                self.configure_relay(&url, &token, ipv4).await?;
                 return Ok(());
             }
             Command::FindRelay => {
@@ -472,7 +480,9 @@ impl Worker {
                         DesktopError::State("Find your relay again before selecting it.".into())
                     })?;
                 let found = self.discovered_relays.remove(index);
-                let result = self.configure_relay(&found.url, &found.read_token).await;
+                let result = self
+                    .configure_relay(&found.url, &found.read_token, found.ipv4)
+                    .await;
                 if result.is_err() {
                     self.discovered_relays.insert(index, found);
                 }
@@ -482,6 +492,7 @@ impl Worker {
                 self.clear_discovery();
                 let mut preferences = self.preferences.clone();
                 let previous = preferences.relay_url.take();
+                preferences.relay_ipv4 = None;
                 self.store.save_preferences(&preferences)?;
                 self.preferences = preferences;
                 if let Some(previous) = previous {
@@ -580,8 +591,13 @@ impl Worker {
         Ok(())
     }
 
-    async fn configure_relay(&mut self, url: &str, token: &str) -> Result<(), DesktopError> {
-        let client = RelayClient::new(url, token)?;
+    async fn configure_relay(
+        &mut self,
+        url: &str,
+        token: &str,
+        ipv4: Option<Ipv4Addr>,
+    ) -> Result<(), DesktopError> {
+        let client = RelayClient::new(url, token, ipv4)?;
         self.store
             .configure_relay(&mut self.preferences, &client, token)?;
         self.clear_discovery();
@@ -613,7 +629,7 @@ impl Worker {
         });
     }
 
-    async fn receive_discovered_relays(&mut self, result: Result<Vec<RelaySetup>, String>) {
+    async fn receive_discovered_relays(&mut self, result: Result<Vec<DiscoveredRelay>, String>) {
         self.state.relay_discovering = false;
         let mut relays = match result {
             Ok(relays) => relays,
@@ -628,7 +644,10 @@ impl Worker {
             }
             1 => {
                 if let Some(relay) = relays.pop() {
-                    if let Err(error) = self.configure_relay(&relay.url, &relay.read_token).await {
+                    if let Err(error) = self
+                        .configure_relay(&relay.url, &relay.read_token, relay.ipv4)
+                        .await
+                    {
                         self.state.relay_discovery_status = error.to_string();
                     }
                 }
@@ -654,7 +673,7 @@ impl Worker {
                     DesktopError::State("Enter the relay read token in Settings".into())
                 })
             })
-            .and_then(|token| RelayClient::new(&url, &token));
+            .and_then(|token| RelayClient::new(&url, &token, self.preferences.relay_ipv4));
         match client {
             Ok(client) => self.enter_relay(client),
             Err(error) => {
@@ -662,6 +681,27 @@ impl Worker {
                 self.state.error = Some(error.to_string());
             }
         }
+    }
+
+    async fn set_relay_address(&mut self, ipv4: Ipv4Addr) -> Result<(), DesktopError> {
+        let Some(relay) = self
+            .relay
+            .as_ref()
+            .filter(|relay| relay.client.ipv4.is_none())
+        else {
+            return Ok(());
+        };
+        let client = relay.client.with_ipv4(ipv4)?;
+        if client.ipv4.is_none() {
+            return Ok(());
+        }
+        let mut preferences = self.preferences.clone();
+        preferences.relay_ipv4 = client.ipv4;
+        self.store.save_preferences(&preferences)?;
+        self.preferences = preferences;
+        self.detach().await;
+        self.enter_relay(client);
+        Ok(())
     }
 
     fn enter_relay(&mut self, client: RelayClient) {
@@ -687,6 +727,18 @@ impl Worker {
             self.state.bpm = self.state.history.last().map(|reading| reading.bpm);
             self.state.hrv = self.state.history.last().and_then(|reading| reading.hrv);
             self.state.stress = self.state.history.last().and_then(|reading| reading.stress);
+        }
+        if let Some(url) = url::Url::parse(&client.url)
+            .ok()
+            .filter(|url| client.ipv4.is_none() && tailnet_origin(url))
+        {
+            let epoch = self.epoch;
+            let events = self.event_tx.clone();
+            tokio::spawn(async move {
+                if let Some(ipv4) = discovery::address_for(&url).await {
+                    let _ = events.send(Event::RelayAddressFound(epoch, ipv4));
+                }
+            });
         }
         self.relay = Some(RelayPoller::new(client));
         self.poll_relay();
@@ -1481,6 +1533,11 @@ impl Worker {
             }
             Event::RelayDiscovered(id, result) if id == self.discovery_id => {
                 self.receive_discovered_relays(result).await
+            }
+            Event::RelayAddressFound(epoch, ipv4) if epoch == self.epoch => {
+                if let Err(error) = self.set_relay_address(ipv4).await {
+                    self.state.error = Some(error.to_string());
+                }
             }
             _ => {}
         }
