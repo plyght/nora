@@ -88,9 +88,9 @@ struct RootView: View {
 }
 
 /// Where user interaction is reported (any tap, and the app becoming active).
-/// Merge point: forward to `model.noteInteraction()` once AppModel provides it.
+/// Keeps live running while someone is actually using Nora (see `noteInteraction`).
 enum InteractionHook {
-    static func note(_ model: AppModel) {}
+    static func note(_ model: AppModel) { model.noteInteraction() }
 }
 
 enum AppTab: Hashable { case today, sleep, activity, trends }

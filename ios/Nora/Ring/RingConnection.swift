@@ -70,14 +70,6 @@ final class RingConnection {
         }
     }
 
-    /// Gone: live never runs off screen any more, so there's nothing to slow during
-    /// sleep. Kept only so the settings toggle still builds until it's removed.
-    @available(*, deprecated, message: "Remove the toggle: live never runs off screen now.")
-    var sleepAwareLiveEnabled: Bool {
-        get { false }
-        set {}
-    }
-
     /// Live streams only while both the user and the app state allow it.
     private var liveAllowed: Bool { liveEnabled && liveIntended }
     private var livePauseRequested = false
@@ -191,7 +183,7 @@ final class RingConnection {
             syncSession.cancel(reason: "app inactive")
         }
         liveSession?.cancel(reason: "app inactive")
-        passiveSession?.cancel(reason: "app inactive")
+        passiveSession?.stopPassive()       // graceful: teardown restores the subscription
         finishWaiters()
     }
 
@@ -205,7 +197,14 @@ final class RingConnection {
 
     private func wakeIdleWait() {
         idleWait?.cancel()
-        passiveSession?.cancel(reason: "link event")
+        guard let passive = passiveSession else { return }
+        passive.stopPassive()
+        // A stop sent while passive is still starting up can be missed: say it again.
+        Task { [weak self, weak passive] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, let passive, self.passiveSession === passive else { return }
+            passive.stopPassive()
+        }
     }
 
     private var hasFreshHistory: Bool {
@@ -335,9 +334,12 @@ final class RingConnection {
                             let deadline = Task { [weak session] in
                                 do { try await Task.sleep(until: until, tolerance: .seconds(5), clock: .continuous) }
                                 catch { return }
-                                session?.cancel(reason: "resync")
+                                session?.stopPassive()
                             }
-                            await runPassive(session, key: key, feed: feed)
+                            let passiveRan = await runPassive(session, key: key, feed: feed)
+                            if !passiveRan, !slot.isClosed, !Task.isCancelled {
+                                await ensureRested(session, key: key)
+                            }
                             deadline.cancel()
                             passiveSession = nil
                         }
@@ -483,7 +485,7 @@ final class RingConnection {
         RingTrace.record("History sync started")
         defer { meter.end() }
         phase = .syncing("Syncing")
-        _ = try await session.sync(
+        let report = try await session.sync(
             dbPath: RingService.databaseURL.path, keyHex: key,
             progress: ProgressBridge { [weak self, weak session] stage, _, events in
                 guard let self, let session, self.syncSession === session else { return }
@@ -491,6 +493,7 @@ final class RingConnection {
                 guard stage == "sync", events > 0 else { return }
                 self.phase = .syncing("Syncing \(events.formatted())")
             })
+        RingTrace.record("History sync features " + Self.describe(report.features))
         try Task.checkCancellation()
         meter.building()
         if let feed, let startingBeats {
@@ -505,6 +508,13 @@ final class RingConnection {
         UserDefaults.standard.set(syncedAt, forKey: "ring.lastSync")
         locator?.ringStillConnected()
         await onSynced()
+    }
+
+    /// "feature:mode/subscription" per measurement feature, for the trace.
+    static func describe(_ features: [RingFeatureStatus]) -> String {
+        features.map { f in
+            "\(f.feature):\(f.mode)/\(f.subscription)\(f.enabledByNora ? "+enabled" : "")\(f.restedByNora ? "+rested" : "")"
+        }.joined(separator: " ")
     }
 
     private func finishWaiters() {

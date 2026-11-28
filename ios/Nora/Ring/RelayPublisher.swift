@@ -3,8 +3,6 @@ import Foundation
 import Network
 import Observation
 import Security
-import SwiftUI
-import UniformTypeIdentifiers
 
 @Observable
 final class RelayPublisher {
@@ -197,7 +195,7 @@ final class RelayPublisher {
             guard !Task.isCancelled else { return }
             liveTask = nil
             switch outcome {
-            case .sent: sendPendingLiveIfPossible()
+            case .sent, .superseded: sendPendingLiveIfPossible()
             case .retry: liveRetryAt = .now.addingTimeInterval(15)
             case .rejected: liveRetryAt = .now.addingTimeInterval(300)
             }
@@ -280,11 +278,14 @@ final class RelayPublisher {
                 if pendingHistory == nil { pendingHistory = payload }
             case .rejected:
                 rejectedHistoryDigest = payload.digest
+            case .superseded:
+                // Dropped: a newer history is already there; the next change re-offers.
+                sendPendingHistoryIfPossible()
             }
         }
     }
 
-    private enum SendOutcome { case sent, retry, rejected }
+    private enum SendOutcome { case sent, retry, rejected, superseded }
 
     private func send(_ body: Data, kind: String, configuration: Configuration) async -> SendOutcome {
         guard let url = configuration.url else { return .rejected }
@@ -296,6 +297,11 @@ final class RelayPublisher {
         do {
             let (_, code) = try await perform(request, ipv4: configuration.ipv4)
             guard !Task.isCancelled else { return .retry }
+            if code == 409 {
+                // The relay already holds something newer: this payload is moot.
+                RingTrace.record("Desktop relay superseded kind=\(kind)")
+                return .superseded
+            }
             guard code == 204 else {
                 RingTrace.record("Desktop relay publish rejected kind=\(kind) status=\(code)")
                 status = code == 401 ? "Check the publishing token" : "Relay is unavailable"
@@ -350,9 +356,9 @@ final class RelayPublisher {
 
         var errorDescription: String? {
             switch self {
-            case .invalidConfiguration: "Enter a Tailscale HTTPS address and a valid publishing token."
+            case .invalidConfiguration: "The relay didn't accept this iPhone. Set up sharing again."
             case .setupRejected: "The relay could not verify this Tailscale account. Check that Tailscale is connected."
-            case .storage: "Could not save the publishing token to Keychain."
+            case .storage: "Couldn't save the sharing setup on this iPhone. Try setting up sharing again."
             }
         }
     }
@@ -374,152 +380,20 @@ nonisolated struct RelayCandidate: Hashable, Sendable {
     let endpoint: String
     let ipv4: String
 
+    /// Vets a Bonjour TXT record (`endpoint`, `ipv4`): nil unless it names a
+    /// Tailscale HTTPS host on port 8443 and carries a Tailnet IPv4.
+    init?(endpoint: String?, ipv4: String?) {
+        guard let endpoint, let ipv4, DirectRelayHTTPS.isTailnetIPv4(ipv4),
+              let url = RelayPublisher.Configuration(endpoint: endpoint, token: "").url,
+              url.port == 8443 else { return nil }
+        self.endpoint = url.absoluteString
+        self.ipv4 = ipv4
+    }
+
     /// The full host name (and Tailnet address) to show before the user confirms.
     var displayHost: String {
         let host = URL(string: endpoint)?.host ?? endpoint
         return "\(host) (\(ipv4))"
-    }
-}
-
-struct RelayPublisherView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(AppModel.self) private var model
-    @State private var browser: NWBrowser?
-    @State private var discovered: [RelayCandidate] = []
-    @State private var finding = true
-    @State private var connecting = false
-    @State private var importing = false
-    @State private var showAdvanced = false
-    @State private var endpoint = RelayPublisher.shared.configuration?.endpoint ?? ""
-    @State private var token = RelayPublisher.shared.configuration?.token ?? ""
-    @State private var ipv4 = RelayPublisher.shared.configuration?.ipv4 ?? ""
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    ForEach(discovered, id: \.self) { candidate in
-                        Button("Set up on " + candidate.displayHost) {
-                            connectUsingTailscale(candidate.endpoint, ipv4: candidate.ipv4)
-                        }
-                        .disabled(connecting)
-                    }
-                    if connecting {
-                        ProgressView("Connecting…")
-                    } else if finding && discovered.isEmpty {
-                        ProgressView("Looking for Nora relays…")
-                    } else if discovered.isEmpty {
-                        Button("Find nearby relays") { startDiscovery() }
-                    }
-                    Text(RelayPublisher.shared.status)
-                    if let error { Text(error).foregroundStyle(.red) }
-                } header: {
-                    Text("Tailnet relay")
-                } footer: {
-                    Text("Share live readings and synced history with your desktop apps over Tailscale.")
-                }
-                DisclosureGroup("Advanced setup", isExpanded: $showAdvanced) {
-                    TextField("HTTPS relay address", text: $endpoint)
-                        .textContentType(.URL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Tailscale IP (optional)", text: $ipv4)
-                        .keyboardType(.decimalPad)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Connect with Tailscale") {
-                        connectUsingTailscale(endpoint.trimmingCharacters(in: .whitespacesAndNewlines), ipv4: givenIPv4)
-                    }
-                    .disabled(connecting || endpoint.isEmpty)
-                    Button("Import setup file") { importing = true }
-                    SecureField("Publishing token", text: $token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Connect") {
-                        connect(.init(endpoint: endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
-                                      token: token.trimmingCharacters(in: .whitespacesAndNewlines), ipv4: givenIPv4))
-                    }
-                }
-                if RelayPublisher.shared.configuration != nil {
-                    Button("Disable relay", role: .destructive) { RelayPublisher.shared.disable(); dismiss() }
-                }
-            }
-            .navigationTitle("Desktop relay")
-            .onAppear { startDiscovery() }
-            .onDisappear { browser?.cancel() }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-                do {
-                    let file = try result.get()
-                    let access = file.startAccessingSecurityScopedResource()
-                    defer { if access { file.stopAccessingSecurityScopedResource() } }
-                    let data = try Data(contentsOf: file, options: .mappedIfSafe)
-                    guard data.count < 8_192 else { return }
-                    let configuration = try JSONDecoder().decode(RelayPublisher.Configuration.self, from: data)
-                    connect(configuration)
-                } catch {
-                    self.error = "Could not read the relay setup file."
-                }
-            }
-        }
-    }
-
-    private var givenIPv4: String? {
-        let value = ipv4.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value
-    }
-
-    private func startDiscovery() {
-        browser?.cancel()
-        finding = true
-        let service = NWBrowser(for: .bonjourWithTXTRecord(type: "_nora-relay._tcp", domain: nil), using: .tcp)
-        service.browseResultsChangedHandler = { results, _ in
-            let addresses = results.compactMap { result -> RelayCandidate? in
-                guard case .bonjour(let record) = result.metadata, let endpoint = record["endpoint"],
-                      let address = RelayPublisher.Configuration(endpoint: endpoint, token: "").url,
-                      address.port == 8443 else { return nil }
-                // No Tailnet IPv4, no candidate: never reach a discovered relay by name.
-                guard let ip = record["ipv4"], DirectRelayHTTPS.isTailnetIPv4(ip) else { return nil }
-                return RelayCandidate(endpoint: address.absoluteString, ipv4: ip)
-            }
-            Task { @MainActor in
-                discovered = Array(Set(addresses)).sorted { ($0.endpoint, $0.ipv4) < ($1.endpoint, $1.ipv4) }
-                if !discovered.isEmpty { finding = false }
-            }
-        }
-        service.start(queue: .main)
-        browser = service
-        Task {
-            try? await Task.sleep(for: .seconds(5))
-            if browser === service { finding = false }
-        }
-    }
-
-    private func connectUsingTailscale(_ address: String, ipv4: String?) {
-        error = nil
-        connecting = true
-        Task {
-            defer { connecting = false }
-            do {
-                connect(try await RelayPublisher.shared.discoverConfiguration(at: address, ipv4: ipv4))
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
-    private func connect(_ configuration: RelayPublisher.Configuration) {
-        do {
-            try RelayPublisher.shared.configure(configuration)
-            dismiss()
-            Task { await model.refresh() }
-        } catch {
-            self.error = error.localizedDescription
-        }
     }
 }
 

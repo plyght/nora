@@ -83,6 +83,7 @@ final class RingService {
                                            SyncMeter.shared.report(stage: stage, events: events)
                                        })
             }
+            RingTrace.record("Sync features " + RingConnection.describe(report.features))
             lastError = nil
             UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
             return report
@@ -151,7 +152,8 @@ nonisolated final class ProgressBridge: SyncProgressListener, @unchecked Sendabl
     init(_ handler: @escaping @MainActor (String, UInt64, UInt32) -> Void) { self.handler = handler }
 
     func onProgress(stage: String, bytesLeft: UInt64, eventsSynced: UInt32) {
-        if stage.hasPrefix("sleep_check_status:") {
+        // Diagnostics, not progress: trace them and keep them out of the sync stage.
+        if stage.hasPrefix("sleep_check_status:") || stage.hasPrefix("feature_") {
             RingTrace.record("Ring \(stage)")
             return
         }
