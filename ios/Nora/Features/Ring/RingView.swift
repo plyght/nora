@@ -1,4 +1,6 @@
 import Charts
+import NoraCore
+import UIKit
 import UniformTypeIdentifiers
 import SwiftUI
 
@@ -8,6 +10,9 @@ struct RingView: View {
     @State private var confirmForget = false
     @State private var showFind = false
     @State private var showRelay = false
+    @State private var share: RingDataShare?
+    @State private var dataBusy = false
+    @State private var dataResult: String?
     @State private var importing = false
     @State private var hasCustomModel = Ring3DScene.customModelURL != nil
     @AppStorage("ring.keepModelMaterials") private var keepModelMaterials = false
@@ -101,9 +106,14 @@ struct RingView: View {
                                 row("lock.shield", "Stored locally",
                                     detail: RelayPublisher.shared.configuration == nil
                                         ? "Desktop sharing is off." : "Shared with your private desktop relay.")
-                                Divider().overlay(Palette.hairline).padding(.leading, 52)
-                                row("square.and.arrow.up", "Export database", detail: "SQLite, readable by open_oura tools")
-                                    .opacity(model.mode == .ring ? 1 : 0.4)
+                                if model.mode == .ring {
+                                    Divider().overlay(Palette.hairline).padding(.leading, 52)
+                                    dataButton("square.and.arrow.up", "Export database", detail: "SQLite backup", action: .backup)
+                                    Divider().overlay(Palette.hairline).padding(.leading, 52)
+                                    dataButton("tablecells", "Export research data", detail: "Ring signals from the last 30 days", action: .research)
+                                    Divider().overlay(Palette.hairline).padding(.leading, 52)
+                                    dataButton("checkmark.shield", "Check database", detail: "Verify local history", action: .check)
+                                }
                             }
                         }
                     }
@@ -142,6 +152,41 @@ struct RingView: View {
             }
         }
         .ringFinish(model.finish)
+        .sheet(item: $share) { item in
+            RingDataShareSheet(document: item.url)
+                .onDisappear { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
+        }
+        .alert("Ring data", isPresented: Binding(
+            get: { dataResult != nil },
+            set: { if !$0 { dataResult = nil } }
+        )) {
+            Button("OK", role: .cancel) { dataResult = nil }
+        } message: {
+            Text(dataResult ?? "")
+        }
+    }
+
+    private func dataButton(_ icon: String, _ label: String, detail: String, action: RingDataAction) -> some View {
+        Button {
+            dataBusy = true
+            let path = RingService.databaseURL.path
+            Task {
+                defer { dataBusy = false }
+                do {
+                    if let document = try await action.run(database: path) {
+                        share = RingDataShare(url: document)
+                    } else {
+                        dataResult = "The history database passed its integrity check."
+                    }
+                } catch {
+                    dataResult = error.localizedDescription
+                }
+            }
+        } label: {
+            row(icon, label, detail: detail)
+        }
+        .buttonStyle(.pressable)
+        .disabled(dataBusy)
     }
 
     @ViewBuilder
@@ -510,5 +555,74 @@ private struct RingBatteryChart: View {
         )
         .foregroundStyle(color)
         .lineStyle(StrokeStyle(lineWidth: width, lineCap: .round))
+    }
+}
+
+private struct RingDataShare: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct RingDataShareSheet: UIViewControllerRepresentable {
+    let document: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [document], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+private nonisolated enum RingDataAction: Sendable {
+    case backup, research, check
+
+    @concurrent
+    nonisolated func run(database path: String) async throws -> URL? {
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw RingDataError.noHistory
+        }
+        if case .check = self {
+            guard try databaseIntegrity(dbPath: path) == "ok" else { throw RingDataError.integrity }
+            return nil
+        }
+        let folder = URL.temporaryDirectory.appending(path: "Nora-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            switch self {
+            case .backup:
+                let destination = folder.appending(path: "Nora-Ring.sqlite")
+                try exportDatabase(dbPath: path, outPath: destination.path)
+                return destination
+            case .research:
+                let end = Date.now
+                let start = end.addingTimeInterval(-30 * 86_400)
+                let streams = ["rr_intervals", "rr_quality", "sleep_movement_30s", "motion_30s", "spo2_raw", "skin_temperature"]
+                let file = try researchExport(
+                    dbPath: path,
+                    startUnix: start.timeIntervalSince1970,
+                    endUnix: end.timeIntervalSince1970,
+                    streams: streams,
+                    tzOffsetHours: Double(TimeZone.current.secondsFromGMT()) / 3_600,
+                    outDir: folder.path
+                )
+                return URL(fileURLWithPath: file)
+            case .check:
+                return nil
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+}
+
+private enum RingDataError: LocalizedError {
+    case noHistory, integrity
+
+    var errorDescription: String? {
+        switch self {
+        case .noHistory: "Sync your ring before using the history database."
+        case .integrity: "The history database could not be verified."
+        }
     }
 }

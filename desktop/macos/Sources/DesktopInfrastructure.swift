@@ -113,7 +113,17 @@ final class LiveFeed {
     private(set) var ringSessionID: UUID?
     private(set) var beatCount = 0
     private(set) var last: LiveHeartRateReading?
-    private(set) var samples: [(Date, Double)] = []
+    private var readings: [LiveHeartRateReading] = []
+
+    var samples: [(Date, Double)] {
+        readings.map { ($0.date, $0.bpm) }
+    }
+
+    var stressSamples: [TimedValue] {
+        readings.suffix(120).compactMap { reading in
+            reading.stress.map { TimedValue(date: reading.date, value: $0) }
+        }
+    }
 
     private let store: LiveHeartRateStore?
 
@@ -134,7 +144,7 @@ final class LiveFeed {
 
     func reset() {
         detach()
-        samples = []
+        readings = []
         last = nil
     }
 
@@ -145,8 +155,8 @@ final class LiveFeed {
 
     func restore() async {
         let history = await store?.recent() ?? []
-        guard samples.isEmpty else { return }
-        samples = history.map { ($0.date, $0.bpm) }
+        guard readings.isEmpty else { return }
+        readings = history
         last = history.last
     }
 
@@ -165,8 +175,8 @@ final class LiveFeed {
         guard last.map({ $0.date < reading.date }) ?? true else { return }
         store?.record(reading)
         last = reading
-        samples.append((reading.date, reading.bpm))
-        if samples.count > 900 { samples.removeFirst(samples.count - 900) }
+        readings.append(reading)
+        if readings.count > 900 { readings.removeFirst(readings.count - 900) }
         beatCount += 1
         state = .streaming
     }

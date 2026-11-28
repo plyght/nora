@@ -62,14 +62,16 @@ struct ScoreTile: View {
 
 struct Contributors: View {
     let values: [Contributor]
+    var title = "Contributors"
 
     var body: some View {
         if !values.isEmpty {
-            DataCard("Contributors") {
+            DataCard(title) {
                 ForEach(values) { value in
                     VStack(alignment: .leading, spacing: 5) {
                         LabeledContent(value.title, value: value.value)
                         ProgressView(value: value.fraction.clamped(to: 0 ... 1)).tint(value.status.1)
+                            .accessibilityLabel(value.status.0)
                     }
                 }
             }
@@ -80,23 +82,59 @@ struct Contributors: View {
 struct TimeSeries: View {
     let series: [TimedValue]
     let tint: Color
+    var unit: String?
+    var baseline: Double?
+    var bars = false
+    var emphasizes: Date?
+    var digits = 0
+    @State private var selection: Date?
 
     var body: some View {
         if series.isEmpty {
-            Text("No readings available").foregroundStyle(.secondary).frame(minHeight: 75)
+            Text("No readings available").foregroundStyle(.secondary).frame(minHeight: 48)
         } else {
-            Chart(series.sorted { $0.date < $1.date }) { point in
-                if series.count == 1 {
-                    PointMark(x: .value("Time", point.date), y: .value("Reading", point.value))
-                        .foregroundStyle(tint)
-                } else {
-                    LineMark(x: .value("Time", point.date), y: .value("Reading", point.value))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(tint)
+            let ordered = series.sorted { $0.date < $1.date }
+            let selected = selection.flatMap { time in
+                ordered.min { abs($0.date.timeIntervalSince(time)) < abs($1.date.timeIntervalSince(time)) }
+            }
+            Chart {
+                if let baseline {
+                    RuleMark(y: .value("Usual", baseline))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(ordered.enumerated()), id: \.offset) { _, point in
+                    if bars {
+                        BarMark(x: .value("Day", point.date, unit: .day), y: .value("Reading", point.value))
+                            .foregroundStyle(tint.opacity(emphasizes == nil || point.date == emphasizes ? 0.95 : 0.45))
+                    } else if ordered.count == 1 {
+                        PointMark(x: .value("Time", point.date), y: .value("Reading", point.value))
+                            .foregroundStyle(tint)
+                    } else {
+                        LineMark(x: .value("Time", point.date), y: .value("Reading", point.value))
+                            .interpolationMethod(.monotone)
+                            .foregroundStyle(tint)
+                    }
+                }
+                if let selected {
+                    RuleMark(x: .value("Selected", selected.date)).foregroundStyle(.secondary.opacity(0.5))
+                    PointMark(x: .value("Time", selected.date), y: .value("Reading", selected.value))
+                        .foregroundStyle(.primary)
                 }
             }
             .frame(height: 125)
-            .chartYScale(domain: .automatic(includesZero: false))
+            .chartXSelection(value: $selection)
+            .chartYScale(domain: .automatic(includesZero: bars))
+
+            if let shown = selected ?? ordered.last {
+                HStack {
+                    Text(Format.number(shown.value, digits: digits) + (unit.map { " " + $0 } ?? ""))
+                        .foregroundStyle(tint)
+                    Text(shown.date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -116,40 +154,51 @@ struct SleepChart: View {
         .chartYScale(domain: 0.0 ... 4.0)
         .chartYAxis(.hidden)
         .frame(height: 95)
-        HStack(spacing: 14) {
-            ForEach(SleepStage.allCases, id: \.self) { stage in
-                HStack(spacing: 4) {
-                    Circle().fill(stage.color).frame(width: 7, height: 7)
-                    Text(stage.title).font(.caption)
-                }
-            }
-        }
     }
 }
 
 struct TrendsPage: View {
-    let days: [DayRecord]
+    let snapshot: HealthSnapshot?
+    @State private var range = 14
 
     var body: some View {
-        if days.isEmpty {
+        if let snapshot, !snapshot.days.isEmpty {
+            let b = snapshot.baselines
+            Picker("Range", selection: $range) {
+                Text("2 weeks").tag(14)
+                Text("Month").tag(30)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 260)
+            trend("Readiness", color: Palette.good, key: \.readinessValue)
+            trend("Heart rate variability", color: Palette.stageREM, key: \.hrv, unit: "ms", baseline: b.hrv)
+            trend("Resting heart rate", color: Palette.heart, key: \.restingHR, unit: "bpm", baseline: b.restingHR)
+            trend("Sleep duration", color: Palette.stageLight, key: \.sleepHours, unit: "h", baseline: b.sleepHours, digits: 1)
+            trend("Temperature change", color: .purple, key: \.temperatureDelta, unit: "°C", baseline: 0, digits: 1)
+            trend("Respiratory rate", color: .mint, key: \.respiratoryRate, unit: "br/min", baseline: b.respiratoryRate, digits: 1)
+            trend("Oxygen", color: .teal, key: \.spo2, unit: "%")
+            if snapshot.days.suffix(range).contains(where: { $0.averageStress != nil }) {
+                trend("Daytime stress", color: Palette.attention, key: \.averageStress)
+            }
+            trend("Steps", color: Palette.caution, key: \.steps, bars: true)
+        } else {
             ContentUnavailableView("No trends yet", systemImage: "chart.xyaxis.line")
                 .frame(minHeight: 335)
-        } else {
-            trend("Readiness", color: Palette.good, key: \.readinessValue)
-            trend("Sleep duration", color: Palette.stageLight, key: \.sleepHours)
-            trend("Resting heart rate", color: Palette.heart, key: \.restingHR)
-            trend("Heart rate variability", color: Palette.stageREM, key: \.hrv)
-            trend("Steps", color: Palette.caution, key: \.steps)
-            trend("Oxygen", color: .teal, key: \.spo2)
-            trend("Temperature change", color: .purple, key: \.temperatureDelta)
         }
     }
 
-    private func trend(_ title: String, color: Color, key: KeyPath<DayRecord, Double?>) -> some View {
-        DataCard(title) {
-            TimeSeries(series: days.suffix(30).compactMap { day in
-                day[keyPath: key].map { TimedValue(date: day.date, value: $0) }
-            }, tint: color)
+    private func trend(_ title: String, color: Color, key: KeyPath<DayRecord, Double?>,
+                       unit: String? = nil, baseline: Double? = nil, digits: Int = 0, bars: Bool = false) -> some View
+    {
+        let points = snapshot?.days.suffix(range).compactMap { day in
+            day[keyPath: key].map { TimedValue(date: day.date, value: $0) }
+        } ?? []
+        return DataCard(title) {
+            if let baseline, !points.isEmpty {
+                Text("Baseline \(Format.number(baseline, digits: digits))\(unit.map { " " + $0 } ?? "")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            TimeSeries(series: points, tint: color, unit: unit, baseline: baseline, bars: bars, digits: digits)
         }
     }
 }
@@ -194,6 +243,9 @@ struct LivePage: View {
                     }
                     Label(model.status, systemImage: "waveform.path")
                         .font(.callout).foregroundStyle(Palette.heart)
+                    if model.feed.state == .streaming, let bpm = model.feed.last?.bpm {
+                        Text(heartRateLevel(bpm)).font(.caption).foregroundStyle(.secondary)
+                    }
                     if model.feed.state != .streaming, let date = model.feed.last?.date {
                         Text("Last reading").font(.caption).foregroundStyle(.secondary)
                         Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
@@ -211,10 +263,52 @@ struct LivePage: View {
                     Text("Waiting for readings").foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 12) {
-                MetricNumber(value: Format.number(model.feed.last?.hrv), unit: "ms", title: "HRV")
-                MetricNumber(value: Format.number(model.feed.last?.stress), unit: nil, title: "Stress")
+            DataCard("Live metrics") {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        MetricNumber(value: Format.number(model.feed.last?.hrv), unit: "ms", title: "HRV")
+                        if let note = hrvContext { Text(note).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        MetricNumber(value: Format.number(model.feed.last?.stress), unit: nil, title: "Stress")
+                        if let score = model.feed.last?.stress {
+                            Text(stressLevel(score)).font(.caption).foregroundStyle(.secondary)
+                            ProgressView(value: score.clamped(to: 0 ... 100), total: 100).tint(Palette.attention)
+                        }
+                    }
+                }
             }
+            if model.feed.stressSamples.count > 2 {
+                DataCard("Recent stress") { TimeSeries(series: model.feed.stressSamples, tint: Palette.attention) }
+            }
+        }
+    }
+
+    private func heartRateLevel(_ bpm: Double) -> String {
+        let resting = model.snapshot?.baselines.restingHR ?? Baselines.population.restingHR
+        switch bpm - resting {
+        case ..<12: return "Resting"
+        case ..<35: return "Light"
+        case ..<60: return "Moderate"
+        case ..<85: return "Hard"
+        default: return "Peak"
+        }
+    }
+
+    private var hrvContext: String? {
+        guard let hrv = model.feed.last?.hrv, let snapshot = model.snapshot, snapshot.baselines.hrv > 0,
+              snapshot.days.contains(where: { $0.hrv != nil }) else { return nil }
+        let difference = (hrv / snapshot.baselines.hrv - 1) * 100
+        if abs(difference) < 0.5 { return "Near your baseline" }
+        return "\(Format.number(abs(difference)))% \(difference > 0 ? "above" : "below") your baseline"
+    }
+
+    private func stressLevel(_ score: Double) -> String {
+        switch score {
+        case ..<25: "Restored"
+        case ..<50: "Relaxed"
+        case ..<75: "Engaged"
+        default: "Stressed"
         }
     }
 }

@@ -107,6 +107,7 @@ private enum Page: String, CaseIterable, Identifiable {
 private struct DesktopWindow: View {
     @Bindable var model: DesktopModel
     @State private var page: Page? = .today
+    @State private var scoreFocus = DesktopScore.readiness
 
     var body: some View {
         NavigationSplitView {
@@ -132,7 +133,7 @@ private struct DesktopWindow: View {
                     case .today: today
                     case .sleep: sleep
                     case .activity: activity
-                    case .trends: TrendsPage(days: model.snapshot?.days ?? [])
+                    case .trends: TrendsPage(snapshot: model.snapshot)
                     case .live: LivePage(model: model)
                     case .ring: RingPage(model: model)
                     }
@@ -176,19 +177,31 @@ private struct DesktopWindow: View {
             if let day = model.record {
                 Text(day.date, format: .dateTime.weekday(.wide).month().day()).font(.title2.weight(.semibold))
                 HStack(spacing: 12) {
-                    ScoreTile(title: "Readiness", score: day.readiness, tint: Palette.good)
-                    ScoreTile(title: "Sleep", score: day.sleepScore, tint: Palette.stageLight)
-                    ScoreTile(title: "Activity", score: day.activityScore, tint: Palette.caution)
+                    ForEach(DesktopScore.allCases) { metric in
+                        ScoreTile(title: metric.rawValue, score: metric.value(for: day), tint: metric.tint)
+                    }
                 }
-                DataCard("Heart rate") {
-                    TimeSeries(series: day.heartRate + (day.night?.heartRate ?? []), tint: Palette.heart)
+                DesktopDayTimeline(day: day)
+                DataCard("Overnight vitals") {
+                    HStack(spacing: 12) {
+                        MetricNumber(value: Format.number(day.restingHR), unit: "bpm", title: "Resting heart rate")
+                        MetricNumber(value: Format.number(day.hrv), unit: "ms", title: "HRV")
+                    }
+                    HStack(spacing: 12) {
+                        MetricNumber(value: Format.signed(day.temperatureDelta), unit: "°C", title: "Temperature change")
+                        MetricNumber(value: Format.number(day.spo2), unit: "%", title: "Blood oxygen")
+                    }
                 }
-                HStack(spacing: 12) {
-                    MetricNumber(value: Format.number(day.restingHR), unit: "bpm", title: "Resting heart rate")
-                    MetricNumber(value: Format.number(day.hrv), unit: "ms", title: "HRV")
-                    MetricNumber(value: Format.number(day.spo2), unit: "%", title: "Oxygen")
+                Picker("Score contributors", selection: $scoreFocus) {
+                    ForEach(DesktopScore.allCases) { Text($0.rawValue).tag($0) }
                 }
-                Contributors(values: day.readiness.contributors)
+                .pickerStyle(.segmented)
+                let contributors = scoreFocus.value(for: day).contributors
+                if contributors.isEmpty {
+                    Text("No contributors for this score yet").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Contributors(values: contributors, title: "\(scoreFocus.rawValue) contributors")
+                }
             } else {
                 empty("No history yet", symbol: "clock")
             }
@@ -200,18 +213,31 @@ private struct DesktopWindow: View {
             if let night = model.record?.night {
                 HStack(spacing: 12) {
                     MetricNumber(value: Format.duration(night.totalSleep), unit: nil, title: "Asleep")
-                    MetricNumber(value: "\(Int(night.efficiency * 100))", unit: "%", title: "Efficiency")
-                    MetricNumber(value: Format.number(night.lowestHR), unit: "bpm", title: "Lowest HR")
+                    MetricNumber(value: Format.duration(night.timeInBed), unit: nil, title: "In bed")
+                    MetricNumber(value: night.efficiency.formatted(.percent.precision(.fractionLength(0))), unit: nil, title: "Efficiency")
                 }
-                DataCard("Sleep stages") { SleepChart(night: night) }
-                DataCard("Heart rate overnight") { TimeSeries(series: night.heartRate, tint: Palette.heart) }
-                DataCard("Heart rate variability") { TimeSeries(series: night.hrv, tint: Palette.stageREM) }
-                HStack(spacing: 12) {
-                    MetricNumber(value: Format.number(night.respiratoryRate), unit: "br/min", title: "Breathing")
-                    MetricNumber(value: Format.number(night.spo2), unit: "%", title: "Oxygen")
-                    MetricNumber(value: Format.signed(night.temperatureDelta), unit: "°C", title: "Temperature change")
+                DataCard("Sleep stages") {
+                    LabeledContent("Bedtime", value: night.start.formatted(.dateTime.hour().minute()))
+                    LabeledContent("Wake time", value: night.end.formatted(.dateTime.hour().minute()))
+                    if night.segments.isEmpty {
+                        Text("Sleep stages will appear after the ring analyzes the night.").foregroundStyle(.secondary)
+                    } else {
+                        SleepChart(night: night)
+                        SleepBreakdown(night: night)
+                    }
                 }
-                Contributors(values: model.record?.sleepScore.contributors ?? [])
+                OvernightPanel(night: night)
+                DataCard("Sleep details") {
+                    HStack(spacing: 12) {
+                        MetricNumber(value: night.segments.isEmpty ? "–" : Format.number(night.latency / 60), unit: "min", title: "Time to fall asleep")
+                        MetricNumber(value: Format.number(night.respiratoryRate, digits: 1), unit: "br/min", title: "Breathing")
+                    }
+                    HStack(spacing: 12) {
+                        MetricNumber(value: Format.number(night.spo2), unit: "%", title: "Blood oxygen")
+                        MetricNumber(value: Format.signed(night.temperatureDelta), unit: "°C", title: "Temperature change")
+                    }
+                }
+                Contributors(values: model.record?.sleepScore.contributors ?? [], title: "Sleep contributors")
             } else {
                 empty("No sleep data for this day", symbol: "moon")
             }
@@ -224,17 +250,33 @@ private struct DesktopWindow: View {
                 HStack(spacing: 12) {
                     MetricNumber(value: activity.steps.formatted(), unit: nil, title: "Steps")
                     MetricNumber(value: Format.number(activity.activeKcal), unit: "kcal", title: "Active energy")
-                    MetricNumber(value: (activity.distanceMeters / 1000).formatted(.number.precision(.fractionLength(1))), unit: "km", title: "Distance")
+                    MetricNumber(value: Measurement(value: activity.distanceMeters, unit: UnitLength.meters)
+                        .formatted(.measurement(width: .abbreviated, usage: .road)), unit: nil, title: "Distance")
                 }
-                DataCard("Activity intensity") { TimeSeries(series: activity.intensity, tint: Palette.caution) }
-                if !activity.workouts.isEmpty {
-                    DataCard("Workouts") {
-                        ForEach(activity.workouts, id: \.id) { workout in
-                            LabeledContent(workout.kind, value: Format.duration(workout.duration))
+                if activity.goalKcal > 0 {
+                    DataCard("Activity goal") {
+                        LabeledContent("\(Format.number(activity.activeKcal)) of \(Format.number(activity.goalKcal)) kcal",
+                                       value: activity.goalProgress.formatted(.percent.precision(.fractionLength(0))))
+                        ProgressView(value: activity.goalProgress.clamped(to: 0 ... 1)).tint(Palette.caution)
+                    }
+                }
+                DataCard("Movement by hour") { MovementChart(samples: activity.intensity) }
+                DataCard("Workouts") {
+                    if activity.workouts.isEmpty {
+                        Text("No workouts detected").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(activity.workouts) { workout in
+                            DesktopWorkoutRow(workout: workout)
                         }
                     }
                 }
-                Contributors(values: day.activityScore.contributors)
+                DataCard("Steps over the last 14 days") {
+                    let steps = model.snapshot?.days.suffix(14).compactMap { day in
+                        day.steps.map { TimedValue(date: day.date, value: $0) }
+                    } ?? []
+                    TimeSeries(series: steps, tint: Palette.caution, unit: "steps", bars: true, emphasizes: day.date)
+                }
+                Contributors(values: day.activityScore.contributors, title: "Activity contributors")
             } else {
                 empty("No activity data for this day", symbol: "figure.walk")
             }

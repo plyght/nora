@@ -20,22 +20,35 @@ nonisolated enum SummaryAdapter {
         let dailies = root["activity_daily"] as? JSON ?? [:]
         let profiles = root["activity_profile"] as? JSON ?? [:]
         let hourly = hourlyHR.flatMap { try? JSONSerialization.jsonObject(with: $0) as? JSON }
-        let hrBins = (hourly?["bins"] as? [JSON] ?? []).compactMap { bin -> (String, TimedValue)? in
+        let hrBins = (hourly?["hours"] as? [JSON] ?? hourly?["bins"] as? [JSON] ?? []).compactMap { bin -> (String, TimedValue)? in
             guard let unix = num(bin["unix"]), let ymd = bin["ymd"] as? String,
                   let v = num(bin["median"]) ?? num(bin["mean"]) else { return nil }
             return (ymd, TimedValue(date: Date(timeIntervalSince1970: unix), value: v))
         }
 
+        let publishedScores = root["nora_scores"].flatMap { raw -> [String: [String: Score]]? in
+            guard let scores = raw as? JSON,
+                  let data = try? JSONSerialization.data(withJSONObject: scores) else { return nil }
+            return try? JSONDecoder().decode([String: [String: Score]].self, from: data)
+        } ?? [:]
         let fmt = DateFormatter.ymd
+        let workouts = Dictionary(grouping: (root["activity"] as? [JSON] ?? []).enumerated().compactMap(workout)) {
+            fmt.string(from: $0.start)
+        }
         let ringHeartRate = Dictionary(grouping: hrBins, by: \.0).mapValues { $0.map(\.1) }
         let recordedHeartRate = Dictionary(grouping: liveHeartRate) { fmt.string(from: $0.date) }
         // One record per wake day that has anything at all.
         var ymds = Set(nights.map(\.id)).union(dailies.keys).union(ringHeartRate.keys).union(recordedHeartRate.keys)
+        ymds.formUnion(workouts.keys)
+        ymds.formUnion(publishedScores.keys)
         ymds = ymds.filter { !$0.isEmpty }
         var days: [DayRecord] = ymds.sorted().compactMap { ymd in
             guard let date = fmt.date(from: ymd) else { return nil }
             let n = nights.filter { $0.id == ymd }.max { $0.timeInBed < $1.timeInBed }
-            let act = (dailies[ymd] as? JSON).map { activity($0, profile: profiles[ymd] as? [Any], day: date) }
+            let sessions = workouts[ymd] ?? []
+            let daily = dailies[ymd] as? JSON ?? [:]
+            let act = daily.isEmpty && sessions.isEmpty ? nil :
+                activity(daily, profile: profiles[ymd] as? [Any], day: date, workouts: sessions)
             let synced = ringHeartRate[ymd] ?? []
             let syncedDates = Set(synced.map(\.date))
             let recorded = (recordedHeartRate[ymd] ?? []).filter { !syncedDates.contains($0.date) }
@@ -51,7 +64,14 @@ nonisolated enum SummaryAdapter {
         let sleepHours = nights.suffix(14).map { $0.totalSleep / 3600 }.filter { $0 > 3 }
         if !sleepHours.isEmpty { baselines.sleepHours = sleepHours.reduce(0, +) / Double(sleepHours.count) }
 
-        days = Scoring.apply(to: days, baselines: baselines)
+        days = Scoring.apply(to: days, baselines: baselines).map { day in
+            guard let scores = publishedScores[day.id] else { return day }
+            var updated = day
+            updated.readiness = scores["readiness"] ?? day.readiness
+            updated.sleepScore = scores["sleep"] ?? day.sleepScore
+            updated.activityScore = scores["activity"] ?? day.activityScore
+            return updated
+        }
 
         var device = fallback
         if let d = root["device"] as? JSON {
@@ -118,7 +138,7 @@ nonisolated enum SummaryAdapter {
         )
     }
 
-    static func activity(_ j: JSON, profile: [Any]?, day: Date) -> ActivityDay {
+    static func activity(_ j: JSON, profile: [Any]?, day: Date, workouts: [Workout] = []) -> ActivityDay {
         let intensity = (profile ?? []).enumerated().compactMap { i, v -> TimedValue? in
             guard let met = num(v) else { return nil }
             return TimedValue(date: day.addingTimeInterval(Double(i) * 900), value: met + 1)
@@ -127,7 +147,17 @@ nonisolated enum SummaryAdapter {
         let active = num(j["active_kcal"]) ?? 0
         return ActivityDay(steps: steps, activeKcal: active, totalKcal: num(j["total_kcal"]) ?? active,
                            distanceMeters: num(j["distance_m"]) ?? 0, goalKcal: 500,
-                           intensity: intensity, workouts: [])
+                           intensity: intensity, workouts: workouts)
+    }
+
+    private static func workout(index: Int, item: JSON) -> Workout? {
+        guard let raw = item["start"] as? String,
+              let minutes = num(item["duration_min"]), minutes.isFinite, minutes > 0,
+              let start = DateFormatter.workoutStart.date(from: String(raw.prefix(16)).replacingOccurrences(of: "T", with: " ")) else { return nil }
+        let kind = item["name"] as? String ?? item["label"] as? String ?? "Workout"
+        return Workout(id: "\(raw)-\(index)", kind: kind, symbol: "figure.mixed.cardio",
+                       start: start, end: start.addingTimeInterval(minutes * 60),
+                       averageHR: num(item["avg_hr"]) ?? num(item["mean_hr"]), kcal: num(item["active_kcal"]))
     }
 
     private static func stage(code: Int) -> SleepStage? {
@@ -173,6 +203,14 @@ nonisolated enum SummaryAdapter {
 }
 
 nonisolated extension DateFormatter {
+    static let workoutStart: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
     static let ymd: DateFormatter = {
         let f = DateFormatter()
         f.calendar = Calendar(identifier: .gregorian)

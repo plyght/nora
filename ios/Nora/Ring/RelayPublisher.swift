@@ -167,7 +167,7 @@ final class RelayPublisher {
         }
     }
 
-    func offerHistory(summary: Data, hourlyHR: Data) {
+    func offerHistory(summary: Data, hourlyHR: Data, days: [DayRecord]) {
         guard configuration != nil,
               var summaryObject = (try? JSONSerialization.jsonObject(with: summary)) as? [String: Any],
               !(summaryObject["error"] is String),
@@ -175,6 +175,13 @@ final class RelayPublisher {
         if var device = summaryObject["device"] as? [String: Any] {
             device.removeValue(forKey: "serial")
             summaryObject["device"] = device
+        }
+        let scores = Dictionary(uniqueKeysWithValues: days.map { day in
+            (day.id, ["readiness": day.readiness, "sleep": day.sleepScore, "activity": day.activityScore])
+        })
+        if let encoded = try? JSONEncoder().encode(scores),
+           let scoreObject = try? JSONSerialization.jsonObject(with: encoded) {
+            summaryObject["nora_scores"] = scoreObject
         }
         pendingHistory = try? JSONSerialization.data(withJSONObject: [
             "summary": summaryObject, "hourlyHR": hourly, "updatedAtMs": Self.milliseconds(.now),

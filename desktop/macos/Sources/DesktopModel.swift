@@ -233,7 +233,7 @@ final class DesktopModel {
     func chooseArchive() {
         let picker = NSOpenPanel()
         picker.message = "Open a Nora history database or backup."
-        picker.allowedContentTypes = [UTType(filenameExtension: "sqlite"), UTType(filenameExtension: "db")].compactMap { $0 }
+        picker.allowedContentTypes = [.data]
         guard picker.runModal() == .OK, let url = picker.url else { return }
         Task { await openArchive(url) }
     }
