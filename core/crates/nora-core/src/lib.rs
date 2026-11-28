@@ -805,6 +805,9 @@ pub struct RingSession {
     passive_running: std::sync::atomic::AtomicBool,
     /// Bumped by [`RingSession::stop_passive`].
     passive_stop: watch::Sender<u64>,
+    /// The `passive_stop` generation the last `passive` call consumed; a newer
+    /// one means a stop was requested before the next call subscribed.
+    passive_stop_seen: std::sync::atomic::AtomicU64,
     stop: watch::Sender<Option<String>>,
     tx: broadcast::Sender<Vec<u8>>,
     writer: Arc<dyn BleWriter>,
@@ -947,6 +950,7 @@ impl RingSession {
             rest: Mutex::new(None),
             passive_running: std::sync::atomic::AtomicBool::new(false),
             passive_stop: watch::channel(0).0,
+            passive_stop_seen: std::sync::atomic::AtomicU64::new(0),
             stop,
             tx,
             writer: Arc::from(writer),

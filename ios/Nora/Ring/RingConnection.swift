@@ -10,6 +10,20 @@ import Observation
 ///
 /// One BLE link carries a sequence of short-lived Rust `RingSession`s — sync, live,
 /// sync, live… — and the link's frame pump forwards to whichever is current.
+///
+/// Handover between sessions on one link (live → passive, passive → live,
+/// live → fallback sync, …):
+/// 1. The old session's call returns only after its teardown is confirmed: the
+///    core awaits the ring's ack for every restore write (≤ 3 s each).
+/// 2. All sessions on a link share ONE `LinkWriter`, and `RingLink.write` is a FIFO,
+///    so writes never overlap; `LinkHandover.begin` awaits `writer.idle()` (every
+///    queued write acknowledged), then settles ~300 ms so late replies still reach
+///    the old session.
+/// 3. Only then does the slot route inbound frames to the new session.
+/// A live session that ends on its own while live is still wanted (setup error) is
+/// retried once on the same link; a second failure rests the ring on the open link
+/// and holds live for `liveRetryHold`. Only a real link loss rebuilds the link, and
+/// any session that worked resets the reconnect backoff.
 @Observable
 final class RingConnection {
     enum Phase: Equatable {
@@ -63,6 +77,8 @@ final class RingConnection {
         RelayPublisher.shared.setLiveSuspended(!intended)
         #endif
         if intended {
+            // Back on screen: a fresh attempt, even if live was being held.
+            liveHeldUntil = nil
             // Leave the passive wait right away: open → live in one round-trip.
             wakeIdleWait()
         } else {
@@ -73,6 +89,18 @@ final class RingConnection {
     /// Live streams only while both the user and the app state allow it.
     private var liveAllowed: Bool { liveEnabled && liveIntended }
     private var livePauseRequested = false
+    /// After live failed twice in a row on an open link, it waits until this
+    /// instant (the link stays passive meanwhile) instead of hammering the ring.
+    private var liveHeldUntil: ContinuousClock.Instant?
+    /// Whether the loop should run live now: allowed and not being held.
+    private var liveWanted: Bool {
+        guard liveAllowed else { return false }
+        guard let liveHeldUntil else { return true }
+        return ContinuousClock.now >= liveHeldUntil
+    }
+    /// Set once the current live session reported "ready".
+    private var liveWasReady = false
+    static let liveRetryHold: Duration = .seconds(30)
 
     var isRunning: Bool { loop != nil }
 
@@ -197,14 +225,8 @@ final class RingConnection {
 
     private func wakeIdleWait() {
         idleWait?.cancel()
-        guard let passive = passiveSession else { return }
-        passive.stopPassive()
-        // A stop sent while passive is still starting up can be missed: say it again.
-        Task { [weak self, weak passive] in
-            try? await Task.sleep(for: .seconds(1))
-            guard let self, let passive, self.passiveSession === passive else { return }
-            passive.stopPassive()
-        }
+        // The core keeps a stop sent before passive has started, so once is enough.
+        passiveSession?.stopPassive()
     }
 
     private var hasFreshHistory: Bool {
@@ -249,6 +271,7 @@ final class RingConnection {
         var connectedAt: ContinuousClock.Instant?
         while !Task.isCancelled {
             phase = .connecting
+            liveHeldUntil = nil
             let link = RingLink(preferredID: RingService.peripheralID, restorable: true)
             let slot = SessionSlot()
             connectingLink = link
@@ -262,6 +285,8 @@ final class RingConnection {
                 RingService.peripheralID = connected.id
                 activeLink = link
                 locator?.ringConnected()
+                // One writer for every session on this link (see the handover notes).
+                let sessions = LinkHandover(slot: slot, writer: LinkWriter(link))
                 let pump = Task.detached { [weak self] in
                     for await frame in link.frames { slot.push(frame) }
                     if !Task.isCancelled {
@@ -278,23 +303,31 @@ final class RingConnection {
                 // Reopening shortly after a sync? Go live immediately; history can wait
                 // for the next resync tick.
                 var historyDue = !hasFreshHistory
+                var liveFailures = 0
 
                 while !Task.isCancelled, !slot.isClosed {
-                    if liveAllowed {
+                    if liveWanted {
                         // Live first; a due history sync rides along once live is ready.
                         if historyDue { syncRequested = true }
 
                         // 2. Live until the next resync (or until asked to sync / stop).
-                        let session = RingSession(writer: LinkWriter(link))
-                        slot.set(session)
-                        try await runLive(session, key: key, feed: feed, baseline: baseline,
-                                          onSynced: onSynced)
-                        if liveFallbackToSync, !Task.isCancelled, !slot.isClosed {
+                        let session = RingSession(writer: sessions.writer)
+                        await sessions.begin(session)
+                        var liveError: Error?
+                        do {
+                            try await runLive(session, key: key, feed: feed, baseline: baseline,
+                                              onSynced: onSynced)
+                        } catch {
+                            liveError = error
+                        }
+                        if Task.isCancelled || slot.isClosed { break }
+                        if liveWasReady { liveFailures = 0 }
+                        if liveFallbackToSync {
                             // Live never came up, so the requested sync couldn't ride on
                             // it: run it the plain way so history (and syncNow) move on.
                             liveFallbackToSync = false
-                            let session = RingSession(writer: LinkWriter(link))
-                            slot.set(session)
+                            let session = RingSession(writer: sessions.writer)
+                            await sessions.begin(session)
                             syncSession = session
                             defer {
                                 syncSession = nil
@@ -305,15 +338,32 @@ final class RingConnection {
                             continue
                         }
                         liveFallbackToSync = false
-                        if liveAllowed, !livePauseRequested, !Task.isCancelled {
-                            throw RingLinkError.disconnected
+                        if liveAllowed, !livePauseRequested {
+                            // Live ended on its own while still wanted (setup failed, or the
+                            // ring stopped answering it), but the link is still open: don't
+                            // tear down a healthy link. Retry once; then rest the ring here
+                            // and hold live for a while.
+                            liveFailures += 1
+                            if let liveError { lastError = liveError.localizedDescription }
+                            RingTrace.record("Live ended while wanted error=\(RingTrace.error(liveError)) attempt=\(liveFailures)")
+                            if liveFailures >= 2 {
+                                liveFailures = 0
+                                liveHeldUntil = .now + Self.liveRetryHold
+                                RingTrace.record("Live held \(Self.liveRetryHold); resting the ring on the open link")
+                                // A due sync (next pass) runs the same rest check.
+                                if !historyDue, !syncRequested {
+                                    let rest = RingSession(writer: sessions.writer)
+                                    await sessions.begin(rest)
+                                    if await ensureRested(rest, key: key) { reconnectBackoff = 2 }
+                                }
+                            }
                         }
                         historyDue = !hasFreshHistory
                     } else {
                         // 1. Incremental history sync.
                         if historyDue || syncRequested {
-                            let session = RingSession(writer: LinkWriter(link))
-                            slot.set(session)
+                            let session = RingSession(writer: sessions.writer)
+                            await sessions.begin(session)
                             syncSession = session
                             defer {
                                 syncSession = nil
@@ -323,31 +373,38 @@ final class RingConnection {
                         }
                         if Task.isCancelled { break }
                         phase = .paused
-                        let until = ContinuousClock.now + Self.passiveResyncInterval
+                        var until = ContinuousClock.now + Self.passiveResyncInterval
+                        if liveAllowed, let liveHeldUntil { until = min(until, liveHeldUntil) }
                         #if os(iOS)
                         // Passive until it's time to sync again: the ring stays in its own
                         // automatic mode and its readings come to the phone.
-                        if !Task.isCancelled, !slot.isClosed, !syncRequested, !liveAllowed {
-                            let session = RingSession(writer: LinkWriter(link))
-                            slot.set(session)
-                            passiveSession = session
-                            let deadline = Task { [weak session] in
-                                do { try await Task.sleep(until: until, tolerance: .seconds(5), clock: .continuous) }
-                                catch { return }
-                                session?.stopPassive()
+                        if !Task.isCancelled, !slot.isClosed, !syncRequested, !liveWanted {
+                            let session = RingSession(writer: sessions.writer)
+                            await sessions.begin(session)
+                            // The handover waited: look again so a request that came in
+                            // meanwhile isn't missed. From here on a stop is kept by the
+                            // core even before passive subscribes.
+                            if !Task.isCancelled, !slot.isClosed, !syncRequested, !liveWanted {
+                                passiveSession = session
+                                let deadline = Task { [weak session] in
+                                    do { try await Task.sleep(until: until, tolerance: .seconds(5), clock: .continuous) }
+                                    catch { return }
+                                    session?.stopPassive()
+                                }
+                                let outcome = await runPassive(session, key: key, feed: feed)
+                                if outcome == .ran { reconnectBackoff = 2 }
+                                if outcome == .failed, !slot.isClosed, !Task.isCancelled {
+                                    if await ensureRested(session, key: key) { reconnectBackoff = 2 }
+                                }
+                                deadline.cancel()
+                                passiveSession = nil
                             }
-                            let passiveRan = await runPassive(session, key: key, feed: feed)
-                            if !passiveRan, !slot.isClosed, !Task.isCancelled {
-                                await ensureRested(session, key: key)
-                            }
-                            deadline.cancel()
-                            passiveSession = nil
                         }
                         #endif
                         // Idle on the open link until it's time to sync again (also covers
                         // a passive session that ended early or isn't available).
                         while !Task.isCancelled, !slot.isClosed, !syncRequested,
-                              !liveAllowed, ContinuousClock.now < until {
+                              !liveWanted, ContinuousClock.now < until {
                             let waiting = Task<Void, Never> {
                                 try? await Task.sleep(until: until, tolerance: .seconds(1), clock: .continuous)
                             }
@@ -389,6 +446,7 @@ final class RingConnection {
         liveSession = session
         livePauseRequested = false
         liveFallbackToSync = false
+        liveWasReady = false
         phase = .live
         let startingBeats = feed.beatCount
         let feedSession = feed.attach(stop: { [weak self] in self?.liveEnabled = false })
@@ -419,6 +477,9 @@ final class RingConnection {
         }
         let listener = LiveBridge(feed: feed, sessionID: feedSession, traceLink: activeLink) { [weak self, weak session] in
             guard let self, let session, self.liveSession === session else { return }
+            // Live works on this link: a later drop is a fresh failure, not a streak.
+            self.liveWasReady = true
+            self.reconnectBackoff = 2
             self.startLiveHistory = { [weak self, weak session] in
                 guard let self, let session else { return }
                 self.startHistoryWhileLive(session, key: key, feed: feed, onSynced: onSynced)
@@ -521,6 +582,34 @@ final class RingConnection {
         let waiters = syncWaiters.values
         syncWaiters.removeAll()
         waiters.forEach { $0.resume() }
+    }
+}
+
+/// The sessions of one link: the single writer they all share, and the handover
+/// that makes sure one session's traffic is over before the next one takes the slot.
+final class LinkHandover {
+    let slot: SessionSlot
+    let writer: LinkWriter
+    private var used = false
+    /// Quiet time after the last write was acknowledged, so replies still in
+    /// flight reach the old session rather than the new one.
+    static let settle: Duration = .milliseconds(300)
+
+    init(slot: SessionSlot, writer: LinkWriter) {
+        self.slot = slot
+        self.writer = writer
+    }
+
+    /// Routes the link to `session` once the previous session's writes are done.
+    func begin(_ session: RingSession) async {
+        if used {
+            let started = ContinuousClock.now
+            await writer.idle()
+            try? await Task.sleep(for: Self.settle)
+            RingTrace.record("Session handover after \(Int((ContinuousClock.now - started) / .milliseconds(1)))ms")
+        }
+        used = true
+        slot.set(session)
     }
 }
 
