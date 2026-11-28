@@ -104,11 +104,129 @@ nonisolated enum RingLinkError: LocalizedError {
     }
 }
 
+/// The one `CBCentralManager` that carries Nora's state-restoration identifier.
+///
+/// CoreBluetooth allows a single live manager per restore identifier: a second one
+/// created while an earlier one is still alive reports `.unsupported` and never
+/// recovers. A restorable `RingLink` therefore never makes its own manager; it
+/// borrows this long-lived one, which receives every central callback (including
+/// `willRestoreState`) and forwards it to the link that currently owns it (held
+/// weakly). Everything here is confined to `queue`, which restorable links share.
+nonisolated final class RingCentral: NSObject, CBCentralManagerDelegate, @unchecked Sendable {
+    static let shared = RingCentral()
+
+    let queue = DispatchQueue(label: "nora.ring.ble", qos: .userInitiated)
+    private var manager: CBCentralManager?
+    private weak var owner: RingLink?
+    /// A restoration that arrived while no link owned the central.
+    private var pendingRestore: [String: Any]?
+    /// Peripherals a released link cancelled whose disconnect callback has not
+    /// arrived yet: that late callback belongs to the old link, not the new owner.
+    private var releasedCancels: [UUID: DispatchWorkItem] = [:]
+
+    /// On `queue`: makes `link` the receiver of central callbacks and returns the
+    /// shared manager, creating it on first use. An existing manager's state is
+    /// reported to the new owner right away, as a fresh manager would.
+    func adopt(_ link: RingLink) -> CBCentralManager {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if let previous = owner, previous !== link {
+            RingTrace.record("BLE central handed to a new link while the previous one was still open")
+        }
+        owner = link
+        if let manager {
+            RingTrace.record("BLE central reused state=\(manager.state)")
+            if let restored = pendingRestore {
+                pendingRestore = nil
+                link.centralManager(manager, willRestoreState: restored)
+            }
+            if manager.state != .unknown {
+                queue.async { [weak self, weak link] in
+                    guard let self, let link, self.owner === link, let manager = self.manager else { return }
+                    link.centralManagerDidUpdateState(manager)
+                }
+            }
+            return manager
+        }
+        RingTrace.record("BLE central created (shared) restoration=true")
+        let created = CBCentralManager(delegate: self, queue: queue, options: [
+            CBCentralManagerOptionShowPowerAlertKey: true,
+            CBCentralManagerOptionRestoreIdentifierKey: RingLink.restoreID,
+        ])
+        manager = created
+        return created
+    }
+
+    /// On `queue`: `link` is done with the central. `cancelled` is the peripheral it
+    /// just cancelled, whose late disconnect callback must not reach the next owner.
+    func release(_ link: RingLink, cancelled: CBPeripheral?) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard owner === link else { return }
+        owner = nil
+        if let id = cancelled?.identifier {
+            releasedCancels[id]?.cancel()
+            let expiry = DispatchWorkItem { [weak self] in self?.releasedCancels[id] = nil }
+            releasedCancels[id] = expiry
+            queue.asyncAfter(deadline: .now() + 5, execute: expiry)
+        }
+    }
+
+    /// On `queue`: drops a manager that stayed unusable, so the next link starts
+    /// from a fresh one (the old one is released before the new one is created).
+    func discardManager() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let manager else { return }
+        RingTrace.record("BLE central discarded state=\(manager.state)")
+        manager.delegate = nil
+        self.manager = nil
+    }
+
+    /// True (and consumed) when this is the old link's late callback for `peripheral`.
+    private func isReleasedCancel(_ peripheral: CBPeripheral) -> Bool {
+        guard let expiry = releasedCancels.removeValue(forKey: peripheral.identifier) else { return false }
+        expiry.cancel()
+        RingTrace.record("BLE ignored a released link's disconnect callback")
+        return true
+    }
+
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        if let owner { owner.centralManager(central, willRestoreState: dict) } else { pendingRestore = dict }
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if owner == nil { RingTrace.record("BLE manager state=\(central.state) (no link)") }
+        owner?.centralManagerDidUpdateState(central)
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        owner?.centralManager(central, didDiscover: peripheral, advertisementData: advertisementData, rssi: RSSI)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        // A new connection supersedes any cancel still pending for this ring.
+        releasedCancels.removeValue(forKey: peripheral.identifier)?.cancel()
+        owner?.centralManager(central, didConnect: peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        // Never swallowed: a cancel does not report a failed connect, and a link
+        // waiting on a known ring must not miss a real failure.
+        owner?.centralManager(central, didFailToConnect: peripheral, error: error)
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        if isReleasedCancel(peripheral) { return }
+        owner?.centralManager(central, didDisconnectPeripheral: peripheral, error: error)
+    }
+}
+
 /// One BLE connection to a ring: write request frames, receive every notification
 /// as one merged stream. Pure byte transport — the protocol lives in Rust.
 ///
-/// All CoreBluetooth state is confined to `queue`; continuations are guarded by
-/// `lock`. Hence `@unchecked Sendable`.
+/// A restorable link borrows `RingCentral.shared` (and its queue); any other link
+/// owns a private manager without a restore identifier. All CoreBluetooth state,
+/// including the write queue, is confined to `queue`; the connect continuation is
+/// guarded by `lock`. Hence `@unchecked Sendable`.
 nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
     struct Connected: Sendable {
         let id: UUID
@@ -117,9 +235,10 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     private static let logger = Logger(subsystem: "com.plyght.nora", category: "RingBluetooth")
 
-    private let queue = DispatchQueue(label: "nora.ring.ble", qos: .userInitiated)
+    private let queue: DispatchQueue
     private let lock = NSLock()
-    private var central: CBCentralManager!
+    /// Set on connect; nil again once closed, so nothing keeps the manager alive.
+    private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
     private var pendingNotify: Set<CBUUID> = []
@@ -139,7 +258,15 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     static let restoreID = "com.plyght.nora.central"
 
     private var connectCont: CheckedContinuation<Connected, Error>?
-    private var writeCont: CheckedContinuation<Void, Error>?
+    /// FIFO of writes (on `queue`); the head is in flight. CoreBluetooth allows one
+    /// write-with-response at a time, so the next is sent from `didWriteValueFor`.
+    private var writeQueue: [PendingWrite] = []
+    private var writeSequence = 0
+    /// Fails the connection when the ring stops acknowledging writes.
+    private static let writeTimeout: TimeInterval = 5
+    /// Waits for a usable state after `.resetting` / `.unsupported` / `.unknown`.
+    private var unusableStateTimer: DispatchWorkItem?
+    private static let unusableStateTimeout: TimeInterval = 30
     private var rssiConts: [CheckedContinuation<Double?, Never>] = []
     private var frameCont: AsyncStream<Data>.Continuation?
     private var closed = false
@@ -161,10 +288,15 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         self.preferredID = preferredID
         self.preferFreshAdvertisement = preferFreshAdvertisement
         self.restorable = restorable
+        queue = restorable ? RingCentral.shared.queue : DispatchQueue(label: "nora.ring.ble.single", qos: .userInitiated)
         var cont: AsyncStream<Data>.Continuation!
         frames = AsyncStream(bufferingPolicy: .bufferingNewest(16_384)) { cont = $0 }
         super.init()
         frameCont = cont
+    }
+
+    deinit {
+        RingTrace.record("BLE link deinit restoration=\(restorable)")
     }
 
     // MARK: Connect
@@ -183,10 +315,15 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
                                 return
                             }
                             self.lock.withLock { self.connectCont = cont }
-                            var options: [String: Any] = [CBCentralManagerOptionShowPowerAlertKey: true]
-                            if self.restorable { options[CBCentralManagerOptionRestoreIdentifierKey] = Self.restoreID }
                             RingTrace.record("BLE central init preferredRing=\(self.preferredID != nil) restoration=\(self.restorable)")
-                            self.central = CBCentralManager(delegate: self, queue: self.queue, options: options)
+                            if self.restorable {
+                                // One shared manager per restore identifier (see RingCentral).
+                                self.central = RingCentral.shared.adopt(self)
+                            } else {
+                                self.central = CBCentralManager(
+                                    delegate: self, queue: self.queue,
+                                    options: [CBCentralManagerOptionShowPowerAlertKey: true])
+                            }
                         }
                     }
                 }
@@ -229,16 +366,47 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     // MARK: Write
 
+    private struct PendingWrite {
+        let data: Data
+        let cont: CheckedContinuation<Void, Error>
+    }
+
+    /// Queues `data` and returns once the ring acknowledged it (write with
+    /// response). Writes go out strictly one at a time, in call order; every
+    /// pending write fails when the link closes.
     func write(_ data: Data) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             queue.async {
-                guard !self.closed, let p = self.peripheral, let c = self.writeChar else {
+                guard !self.closed, self.peripheral != nil, self.writeChar != nil else {
                     cont.resume(throwing: RingLinkError.disconnected)
                     return
                 }
-                self.lock.withLock { self.writeCont = cont }
-                p.writeValue(data, for: c, type: .withResponse)
+                self.writeQueue.append(PendingWrite(data: data, cont: cont))
+                if self.writeQueue.count > 1 {
+                    // Callers chain through one LinkWriter, so this means two writers
+                    // overlapped (previously the cause of a lost write continuation).
+                    RingTrace.record("BLE write overlap: queued behind an in-flight write depth=\(self.writeQueue.count)")
+                } else {
+                    self.sendHeadWrite()
+                }
             }
+        }
+    }
+
+    /// On `queue`: sends the head of the write queue, if any.
+    private func sendHeadWrite() {
+        guard !closed, let head = writeQueue.first else { return }
+        guard let p = peripheral, let c = writeChar else {
+            close(RingLinkError.disconnected)
+            return
+        }
+        writeSequence &+= 1
+        let sequence = writeSequence
+        p.writeValue(head.data, for: c, type: .withResponse)
+        queue.asyncAfter(deadline: .now() + Self.writeTimeout) { [weak self] in
+            guard let self, !self.closed, self.writeSequence == sequence, !self.writeQueue.isEmpty else { return }
+            RingTrace.record("BLE write not acknowledged in \(Int(Self.writeTimeout))s")
+            self.close(RingLinkError.timedOut("writing to the ring"))
         }
     }
 
@@ -281,6 +449,10 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         guard !closed else { return }
         RingTrace.record("BLE manager state=\(central.state) authorization=\(CBCentralManager.authorization.rawValue)")
         Self.logger.notice("Bluetooth state: \(central.state.rawValue, privacy: .public)")
+        if central.state != .resetting, central.state != .unsupported, central.state != .unknown {
+            unusableStateTimer?.cancel()
+            unusableStateTimer = nil
+        }
         switch central.state {
         case .poweredOn:
             if let restored = peripheral {
@@ -295,7 +467,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
                 RingTrace.record("BLE scanning for a fresh advertisement from the approved ring")
                 central.scanForPeripherals(withServices: nil)
                 let fallback = DispatchWorkItem { [weak self] in
-                    guard let self, !self.closed, self.peripheral == nil, self.central.state == .poweredOn else { return }
+                    guard let self, !self.closed, self.peripheral == nil, self.central?.state == .poweredOn else { return }
                     self.cachedRingFallback = nil
                     _ = self.connectToKnownRing()
                 }
@@ -313,12 +485,30 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
             cachedRingFallback?.cancel()
             cachedRingFallback = nil
             queue.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self, !self.closed, self.central.state == .poweredOff else { return }
+                guard let self, !self.closed, self.central?.state == .poweredOff else { return }
                 self.failConnect(.bluetoothUnavailable("off"))
             }
         case .unauthorized: failConnect(.bluetoothUnavailable("not allowed for Nora"))
-        case .unsupported: failConnect(.bluetoothUnavailable("not supported on this device"))
-        default: break
+        case .resetting, .unsupported, .unknown:
+            // Often transient (a Bluetooth reset, or a manager that is still settling):
+            // wait for the next update instead of failing at once. Only a state that
+            // stays unusable fails, and a restorable link then drops the shared
+            // manager so the retry starts from a fresh one.
+            guard unusableStateTimer == nil else { return }
+            RingTrace.record("BLE manager unusable state=\(central.state); waiting up to \(Int(Self.unusableStateTimeout))s for the next update")
+            let state = central.state
+            let timer = DispatchWorkItem { [weak self] in
+                guard let self, !self.closed else { return }
+                self.unusableStateTimer = nil
+                guard let current = self.central?.state,
+                      current == .resetting || current == .unsupported || current == .unknown else { return }
+                RingTrace.record("BLE manager still unusable state=\(current)")
+                if self.restorable { RingCentral.shared.discardManager() }
+                self.failConnect(.bluetoothUnavailable(state == .unsupported ? "not supported on this device" : "unavailable"))
+            }
+            unusableStateTimer = timer
+            queue.asyncAfter(deadline: .now() + Self.unusableStateTimeout, execute: timer)
+        @unknown default: break
         }
     }
 
@@ -357,6 +547,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     }
 
     private func connectToKnownRing() -> Bool {
+        guard let central else { return false }
         if let id = preferredID, let known = central.retrievePeripherals(withIdentifiers: [id]).first {
             RingTrace.record("BLE matched approved ring in cache state=\(known.state)")
             Self.logger.notice("Retrieved the selected ring from the Bluetooth cache")
@@ -376,6 +567,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private func attach(_ p: CBPeripheral, allowSystemAutoReconnect: Bool = true) {
         cachedRingFallback?.cancel()
         cachedRingFallback = nil
+        guard let central else { return }
         if central.isScanning { central.stopScan() }
         lock.withLock { connectStage = "opening the Bluetooth connection" }
         peripheral = p
@@ -393,7 +585,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
                 guard let self, !self.closed, let peripheral = self.peripheral,
                       peripheral.identifier == peripheralID,
                       self.lock.withLock({ self.connectCont != nil }) else { return }
-                RingTrace.record("BLE after \(delay)s peripheralState=\(peripheral.state) managerState=\(self.central.state) services=\(peripheral.services?.count ?? 0)")
+                RingTrace.record("BLE after \(delay)s peripheralState=\(peripheral.state) managerState=\(self.central.map { "\($0.state)" } ?? "none") services=\(peripheral.services?.count ?? 0)")
             }
         }
         #endif
@@ -406,12 +598,12 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         let start = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.foregroundRecoveryTimer = nil
-            guard !self.closed, self.foregroundRecoveryEnabled, self.central.state == .poweredOn,
+            guard !self.closed, self.foregroundRecoveryEnabled, self.central?.state == .poweredOn,
                   self.peripheral?.state == .connecting else { return }
             self.foregroundScanStarted = true
             self.foregroundScanActive = true
             RingTrace.record("BLE checking a stalled foreground connection for a fresh ring advertisement")
-            self.central.scanForPeripherals(withServices: nil, options: nil)
+            self.central?.scanForPeripherals(withServices: nil, options: nil)
             let stop = DispatchWorkItem { [weak self] in self?.stopForegroundScan() }
             self.foregroundRecoveryTimer = stop
             self.queue.asyncAfter(deadline: .now() + 6, execute: stop)
@@ -526,10 +718,13 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        lock.withLock {
-            if let error { writeCont?.resume(throwing: error) } else { writeCont?.resume() }
-            writeCont = nil
-        }
+        guard !closed, self.peripheral === peripheral, characteristic.uuid == RingGATT.write,
+              !writeQueue.isEmpty else { return }
+        let done = writeQueue.removeFirst()
+        // Invalidate the head's timeout before anything else is sent.
+        writeSequence &+= 1
+        if let error { done.cont.resume(throwing: error) } else { done.cont.resume() }
+        sendHeadWrite()
     }
 
     #if NORA_RING_TRACE
@@ -586,25 +781,46 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         freshRecoveryTarget = nil
         cachedRingFallback?.cancel()
         cachedRingFallback = nil
+        unusableStateTimer?.cancel()
+        unusableStateTimer = nil
         flushHistory()
         central?.stopScan()
+        // Only a connected / connecting ring answers the cancel with a disconnect.
+        let cancelled = peripheral.flatMap { $0.state == .disconnected ? nil : $0 }
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
+        // Let go of the manager: a private one is released with its delegate; the
+        // shared one stops forwarding to this link (and ignores the late disconnect
+        // callback for the cancel above).
+        if restorable {
+            RingCentral.shared.release(self, cancelled: cancelled)
+        } else {
+            central?.delegate = nil
+        }
+        central = nil
+        if peripheral?.delegate === self { peripheral?.delegate = nil }
+        let pendingWrites = writeQueue
+        writeQueue.removeAll()
+        writeSequence &+= 1
+        pendingWrites.forEach { $0.cont.resume(throwing: error) }
         let rssiWaiting = lock.withLock { () -> [CheckedContinuation<Double?, Never>] in
             connectCont?.resume(throwing: error); connectCont = nil
-            writeCont?.resume(throwing: error); writeCont = nil
             defer { rssiConts.removeAll() }
             return rssiConts
         }
         rssiWaiting.forEach { $0.resume(returning: nil) }
         frameCont?.finish()
+        RingTrace.record("BLE link closed error=\(RingTrace.error(error)) pendingWrites=\(pendingWrites.count)")
     }
 }
 
 /// Bridges Rust's synchronous `BleWriter.write` onto the link's async write,
 /// chaining writes FIFO: CoreBluetooth rejects a write-with-response while another
-/// is in flight.
+/// is in flight. Create ONE per link and share it with every session on that link,
+/// so their writes can never overlap. Holds the link weakly: a write still queued
+/// after the link is gone is dropped instead of keeping the link (and its manager)
+/// alive.
 nonisolated final class LinkWriter: BleWriter, @unchecked Sendable {
-    private let link: RingLink
+    private weak var link: RingLink?
     private let lock = NSLock()
     private var tail: Task<Void, Never> = Task {}
 
@@ -614,10 +830,17 @@ nonisolated final class LinkWriter: BleWriter, @unchecked Sendable {
         lock.withLock {
             let previous = tail
             let link = link
-            tail = Task {
+            tail = Task { [weak link] in
                 await previous.value
+                guard let link else { return }
                 do { try await link.write(data) } catch { link.disconnect() }
             }
         }
+    }
+
+    /// Returns once every write queued so far has been acknowledged (or failed).
+    func idle() async {
+        let last = lock.withLock { tail }
+        await last.value
     }
 }
