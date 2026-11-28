@@ -209,3 +209,50 @@ struct UpdateTests {
         #expect(UpdateChecker.isNewer(a, than: b) == newer)
     }
 }
+
+struct RelayPairingTests {
+    @Test func `pairing codes are normalised and formatted`() {
+        #expect(PairingCode.normalize("abcd-2345") == "ABCD2345")
+        #expect(PairingCode.normalize(" ABCD 2345 ") == "ABCD2345")
+        #expect(PairingCode.normalize("ABCD-234O") == nil)   // O is not in the alphabet
+        #expect(PairingCode.normalize("ABCD234") == nil)
+        #expect(PairingCode.formatted("abcd2") == "ABCD-2")
+        #expect(PairingCode.formatted("abcd23456789") == "ABCD-2345")
+        #expect(PairingCode.formatted("ab") == "AB")
+    }
+
+    @Test func `proofs match the relay`() {
+        // Vectors from desktop/relay/nora_relay.py `pair_proof` and `fingerprint`.
+        let client = "0123456789abcdef0123456789abcdef", server = "fedcba9876543210fedcba9876543210"
+        #expect(PairingCode.proof(code: "ABCD2345", side: "relay", host: "nora.tailnet-1234.ts.net",
+                                  clientNonce: client, serverNonce: server)
+            == "81f786cd7a6b9089e7728f720aa1c61791938e8cdbf990b030521d11cc521440")
+        #expect(PairingCode.proof(code: "ABCD2345", side: "phone", host: "NORA.tailnet-1234.ts.net",
+                                  clientNonce: client, serverNonce: server)
+            == "07875d812d9be2842d432f41037b66419807a060778c566110a559be80e07274")
+        #expect(PairingCode.fingerprint(token: String(repeating: "a", count: 43)) == "F00A-EC97")
+        #expect(PairingCode.isNonce(PairingCode.nonce()))
+        #expect(PairingCode.matches("ab", "ab"))
+        #expect(!PairingCode.matches("ab", "ac"))
+        #expect(!PairingCode.matches("ab", "abc"))
+    }
+
+    @Test func `pairing links are vetted like discovered relays`() {
+        let endpoint = "endpoint=https%3A%2F%2Fnora.tailnet.ts.net%3A8443"
+        let link = RelayPairingLink("nora-relay://pair?\(endpoint)&ipv4=100.90.1.2&code=ABCD2345")
+        #expect(link?.endpoint == "https://nora.tailnet.ts.net:8443")
+        #expect(link?.ipv4 == "100.90.1.2")
+        #expect(link?.code == "ABCD2345")
+        #expect(RelayPairingLink("nora-relay://pair?\(endpoint)&code=abcd-2345")?.ipv4 == nil)
+        for bad in [
+            "nora-relay://pair?endpoint=https%3A%2F%2Fevil.example.com%3A8443&code=ABCD2345",
+            "nora-relay://pair?\(endpoint)&ipv4=192.168.1.2&code=ABCD2345",
+            "nora-relay://pair?endpoint=https%3A%2F%2Fnora.tailnet.ts.net&code=ABCD2345",
+            "nora-relay://pair?\(endpoint)&code=ABC",
+            "nora-relay://pair?\(endpoint)&code=ABCD2345&code=ABCD2346",
+            "https://pair?\(endpoint)&code=ABCD2345",
+        ] {
+            #expect(RelayPairingLink(bad) == nil)
+        }
+    }
+}
