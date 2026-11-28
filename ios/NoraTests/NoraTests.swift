@@ -86,3 +86,11 @@ struct TransportTests {
         #expect(Keychain.normalize("abc") == nil)
     }
 }
+
+struct UpdateTests {
+    @Test(arguments: [("0.2.0", "0.1.9", true), ("0.10.0", "0.9.3", true), ("1.0", "1.0.0", false),
+                      ("0.1.0", "0.1.0", false), ("0.1.0", "0.2.0", false)])
+    func `version comparison`(a: String, b: String, newer: Bool) {
+        #expect(UpdateChecker.isNewer(a, than: b) == newer)
+    }
+}

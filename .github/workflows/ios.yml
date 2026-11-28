@@ -109,7 +109,11 @@ jobs:
       - name: Build Release for device (unsigned)
         run: |
           set -o pipefail
-          xcodebuild build \
+          VERSION_ARGS=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION_ARGS=(MARKETING_VERSION="${GITHUB_REF_NAME#v}" CURRENT_PROJECT_VERSION="${{ github.run_number }}")
+          fi
+          xcodebuild build "${VERSION_ARGS[@]}" \
             -project ios/Nora.xcodeproj -scheme Nora -configuration Release \
             -sdk iphoneos -destination "generic/platform=iOS" \
             -derivedDataPath build/DerivedData \
@@ -125,3 +129,29 @@ jobs:
         with:
           name: Nora-unsigned-ipa
           path: Nora-unsigned.ipa
+
+  release:
+    name: Publish release (tags only)
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs: ipa
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Nora-unsigned-ipa
+      - name: Build AltStore/SideStore source
+        run: |
+          mv Nora-unsigned.ipa Nora.ipa
+          python3 scripts/make-source.py \
+            --version "${GITHUB_REF_NAME#v}" --build "${{ github.run_number }}" \
+            --ipa Nora.ipa --repo "${{ github.repository }}" --tag "$GITHUB_REF_NAME" > source.json
+          cat source.json
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Nora.ipa
+            source.json
+          generate_release_notes: true

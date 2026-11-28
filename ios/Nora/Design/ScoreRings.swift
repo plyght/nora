@@ -140,7 +140,6 @@ struct SegmentedGauge<Center: View>: View {
         )
         .animation(Motion.quick, value: selected)
         .sensoryFeedback(.selection, trigger: selected)
-        .coordinateSpace(.local)
         .onAppear {
             withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
         }

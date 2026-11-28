@@ -61,6 +61,13 @@ struct RingView: View {
                     .padding(.horizontal, 16)
 
                     VStack(alignment: .leading, spacing: 14) {
+                        SectionHeader(title: "Software")
+                        FirmwareCard(firmware: model.snapshot?.device.firmware)
+                        AppUpdateCard(checker: model.updates)
+                    }
+                    .padding(.horizontal, 16)
+
+                    VStack(alignment: .leading, spacing: 14) {
                         SectionHeader(title: "Data")
                         Card(padding: 4) {
                             VStack(spacing: 0) {

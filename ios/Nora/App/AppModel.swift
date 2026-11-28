@@ -18,6 +18,7 @@ final class AppModel {
     let ring = RingService()
     let accessories = AccessoryManager()
     let locator = RingLocator()
+    let updates = UpdateChecker()
     let connection = RingConnection()
     let live = LiveFeed()
 
@@ -69,6 +70,7 @@ final class AppModel {
     // MARK: Loading
 
     func load() async {
+        Task { await updates.checkIfDue() }
         switch mode {
         case .demo, .none:
             snapshot = DemoData.snapshot()
