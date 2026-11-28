@@ -388,6 +388,18 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
                     .opacity(holding ? 0 : 1)
                     .accessibilityHidden(true)
 
+                // While sliding: a clearer, larger lens, still behind the labels so
+                // the text stays sharp. It grows by its real size, never a scale
+                // transform, which would resample the glass and soften it.
+                Color.clear
+                    .frame(width: lensWidth * (holding && !reduceMotion ? 1.1 : 0.94),
+                           height: lensHeight * (holding && !reduceMotion ? 1.14 : 0.94))
+                    .glassEffect(.clear, in: .capsule)
+                    .opacity(holding ? 1 : 0)
+                    .position(x: lensX, y: geo.size.height / 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
                 HStack(spacing: 0) {
                     ForEach(options, id: \.self) { option in
                         let selected = option == selection
@@ -400,17 +412,6 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
                             .accessibilityAction { choose(option) }
                     }
                 }
-
-                // While sliding: a clear glass lens over the options, refracting
-                // and magnifying what's under it, as the tab bar does.
-                Color.clear
-                    .frame(width: lensWidth, height: lensHeight)
-                    .glassEffect(.clear, in: .capsule)
-                    .scaleEffect(holding && !reduceMotion ? 1.12 : 0.92)
-                    .opacity(holding ? 1 : 0)
-                    .position(x: lensX, y: geo.size.height / 2)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
             }
             // Slides as soon as the finger moves sideways; vertical swipes scroll.
             .simultaneousGesture(
