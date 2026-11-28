@@ -360,17 +360,20 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
             let restX = slot * (CGFloat(index) + 0.5)
             let lensX = min(max(dragX ?? restX, slot / 2), geo.size.width - slot / 2)
 
+            let lensWidth = slot - (track ? 6 : 0)
+            let lensHeight = geo.size.height - (track ? 6 : 0)
+
             ZStack(alignment: .topLeading) {
                 if track {
                     Capsule().fill(Palette.surface)
                 }
+                // At rest: a glass pill behind the chosen option.
                 Color.clear
-                    .frame(width: slot - (track ? 6 : 0), height: geo.size.height - (track ? 6 : 0))
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .scaleEffect(holding && !reduceMotion ? 1.06 : 1)
+                    .frame(width: lensWidth, height: lensHeight)
+                    .glassEffect(.regular, in: .capsule)
                     .position(x: lensX, y: geo.size.height / 2)
+                    .opacity(holding ? 0 : 1)
                     .animation(dragX == nil ? Motion.momentum : nil, value: lensX)
-                    .animation(Motion.quick, value: holding)
                     .accessibilityHidden(true)
 
                 HStack(spacing: 0) {
@@ -385,6 +388,19 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
                             .accessibilityAction { choose(option) }
                     }
                 }
+
+                // While held: a clear glass lens over the options, refracting and
+                // magnifying what's under it as it slides, as the tab bar does.
+                Color.clear
+                    .frame(width: lensWidth, height: lensHeight)
+                    .glassEffect(.clear.interactive(), in: .capsule)
+                    .scaleEffect(holding && !reduceMotion ? 1.14 : 0.9)
+                    .opacity(holding ? 1 : 0)
+                    .position(x: lensX, y: geo.size.height / 2)
+                    .animation(dragX == nil ? Motion.momentum : nil, value: lensX)
+                    .animation(Motion.quick, value: holding)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             // Hold, then slide: a brief hold first so vertical scrolling is never caught.
             .gesture(

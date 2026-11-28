@@ -6,19 +6,22 @@ struct TrendsView: View {
     @Environment(AppModel.self) private var model
     @State private var range = 14
 
+    static let ranges = [14, 30, 90]
+    static func rangeName(_ days: Int) -> String {
+        switch days {
+        case 14: "Last 2 weeks"
+        case 30: "Last month"
+        default: "Last 3 months"
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             Atmosphere(mood: Palette.temperature, intensity: 0.4, height: 0.5)
             ScrollView {
                 VStack(spacing: 20) {
                     ScreenHeader(title: "Trends", date: nil, showRing: $showRing,
-                                 subtitle: range == 14 ? "Last 2 weeks" : "Last month")
-                    GlassSelector(options: [14, 30], selection: $range, height: 44, track: true) { days, selected in
-                        Text(days == 14 ? "2 weeks" : "Month")
-                            .font(NoraFont.label)
-                            .foregroundStyle(selected ? Palette.textPrimary : Palette.textSecondary)
-                    }
-                    .padding(.horizontal, Layout.gutter)
+                                 subtitle: Self.rangeName(range), range: $range)
 
                     if let snapshot = model.snapshot {
                         let days = Array(snapshot.days.suffix(range))

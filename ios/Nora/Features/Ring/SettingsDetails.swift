@@ -248,7 +248,7 @@ struct BatterySummary {
     /// What's happening with the battery, without the percentage.
     var status: String? {
         if charging {
-            if let remaining, estimate?.charging == true { return "Charging · about \(remaining) until full" }
+            if let remaining, estimate?.charging == true { return "Charging, about \(remaining) until full" }
             return "Charging"
         }
         if let remaining { return "About \(remaining) left" }
@@ -260,7 +260,24 @@ struct BatterySummary {
     var headline: String {
         if charging, let status { return status }
         guard let percent else { return "–" }
-        return status.map { "\(percent)% · \($0)" } ?? "\(percent)%"
+        return status.map { "\(percent)%, \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? "\(percent)%"
+    }
+
+    /// For a settings row: one short value ("72%" or "Charging").
+    var short: String {
+        if charging { return "Charging" }
+        return percent.map { "\($0)%" } ?? "–"
+    }
+
+    /// A battery glyph for a percentage.
+    static func symbol(for percent: Int) -> String {
+        switch percent {
+        case ..<13: "battery.0percent"
+        case ..<38: "battery.25percent"
+        case ..<63: "battery.50percent"
+        case ..<88: "battery.75percent"
+        default: "battery.100percent"
+        }
     }
 
     var lastReading: Date? { recent.last?.date }

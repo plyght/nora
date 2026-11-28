@@ -85,19 +85,12 @@ struct RingView: View {
         Section {
             RingCard(device: model.snapshot?.device, finish: model.finish, shape: model.shape,
                      usSize: model.ringSize, mode: model.mode, modelRevision: model.modelRevision,
-                     status: heroStatus)
+                     battery: model.snapshot?.device.battery, connection: connectionStatus,
+                     connected: model.mode != .ring || model.connection.isConnected)
                 .onTapGesture { countHeroTap() }
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
         }
-    }
-
-    /// Battery and connection in one line: "62% · Connected".
-    private var heroStatus: String {
-        var parts: [String] = []
-        if let battery = model.snapshot?.device.battery { parts.append("\(battery)%") }
-        parts.append(connectionStatus)
-        return parts.joined(separator: " · ")
     }
 
     private var connectionStatus: String {
@@ -133,7 +126,7 @@ struct RingView: View {
                 NavigationLink {
                     BatteryDetailView(device: model.snapshot?.device)
                 } label: {
-                    SettingsRow(icon: battery.symbol, title: "Battery", value: battery.headline)
+                    SettingsRow(icon: battery.symbol, title: "Battery", value: battery.short)
                 }
                 .accessibilityLabel(battery.accessibilityLabel)
 
@@ -154,8 +147,7 @@ struct RingView: View {
             NavigationLink {
                 AppearanceView()
             } label: {
-                SettingsRow(icon: "paintbrush", title: "Appearance",
-                            value: "\(model.shape.name) · \(model.finish.name) · \(model.ringSize)")
+                SettingsRow(icon: "paintbrush", title: "Appearance", value: model.finish.name)
             }
 
             Button { showFind = true } label: {
@@ -344,7 +336,9 @@ struct RingCard: View {
     var usSize = 9
     let mode: AppModel.Mode?
     var modelRevision = 0
-    var status: String?
+    var battery: Int? = nil
+    var connection: String? = nil
+    var connected = true
 
     /// Matches the inset-grouped list's row content inset, so the card's text lines
     /// up with the rows and section headers below it.
@@ -367,18 +361,30 @@ struct RingCard: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text("\(shape.name) · \(finish.name) · Size \(usSize)")
-                    .font(NoraFont.callout)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-                if let status {
-                    Text(status)
-                        .font(NoraFont.callout.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.9))
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(finish.name)
+                    Text("\(shape.name), size \(usSize)")
                 }
+                .font(NoraFont.callout)
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                HStack(spacing: 14) {
+                    if let battery {
+                        Label("\(battery)%", systemImage: BatterySummary.symbol(for: battery))
+                            .labelStyle(.titleAndIcon)
+                    }
+                    if let connection {
+                        HStack(spacing: 6) {
+                            Circle().fill(connected ? Palette.readiness : .white.opacity(0.4)).frame(width: 7, height: 7)
+                            Text(connection)
+                        }
+                        .contentTransition(.opacity)
+                    }
+                }
+                .font(NoraFont.callout.weight(.medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(1)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.vertical, Self.inset)

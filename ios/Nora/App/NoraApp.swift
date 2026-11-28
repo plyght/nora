@@ -177,20 +177,19 @@ private extension View {
     func tabPage(_ scope: String, clearance: CGFloat) -> some View {
         contentMargins(.bottom, clearance, for: .scrollContent)
             // Content melts away as it scrolls under the status bar and the tab
-            // bar: progressive blurs, strongest at the very edge.
-            .overlay(alignment: .top) {
-                GlurView(radius: 10, offset: 0, interpolation: 1, direction: .up)
-                    .frame(height: 64)
-                    .ignoresSafeArea(edges: .top)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .overlay(alignment: .bottom) {
-                GlurView(radius: 10, offset: 0, interpolation: 1, direction: .down)
-                    .frame(height: 96)
-                    .ignoresSafeArea(edges: .bottom)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            // bar. Anchored to the screen's own edges (ignoring the safe area) so
+            // the bottom blur runs under the tab bar and fades out above it.
+            .overlay {
+                VStack(spacing: 0) {
+                    GlurView(radius: 10, offset: 0, interpolation: 1, direction: .up)
+                        .frame(height: 84)
+                    Spacer(minLength: 0)
+                    GlurView(radius: 12, offset: 0, interpolation: 1, direction: .down)
+                        .frame(height: 150)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .environment(\.entranceScope, scope)
             .onDisappear { Entrance.settle(scope) }
@@ -209,6 +208,8 @@ struct ScreenHeader: View {
     /// line is always there, so every tab's header has the same height and
     /// switching tabs never moves the title, heart rate or ring.
     var subtitle: String? = nil
+    /// Trends: the date line becomes a range picker (tap it, like the calendar).
+    var range: Binding<Int>? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var choosingDay = false
@@ -222,7 +223,16 @@ struct ScreenHeader: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            if canChooseDay {
+            if let range {
+                Menu {
+                    Picker("Range", selection: range) {
+                        ForEach(TrendsView.ranges, id: \.self) { Text(TrendsView.rangeName($0)).tag($0) }
+                    }
+                } label: { titleBlock }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("\(title), \(subtitle ?? "")")
+                .accessibilityHint("Choose the range")
+            } else if canChooseDay {
                 Button { choosingDay = true } label: { titleBlock }
                     .buttonStyle(.pressable)
                     .accessibilityLabel(date.map { "\(title), \($0.formatted(date: .long, time: .omitted))" } ?? title)
