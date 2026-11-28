@@ -137,7 +137,9 @@ impl RelayClient {
             .map_err(|_| phone_unreachable().to_owned())?;
         match response.status().as_u16() {
             200 | 404 => Ok(()),
-            401 | 403 => Err("Nora rejected the pairing link. Copy it again from your iPhone.".into()),
+            401 | 403 => {
+                Err("Nora rejected the pairing link. Copy it again from your iPhone.".into())
+            }
             _ => Err(phone_unreachable().to_owned()),
         }
     }
@@ -240,7 +242,7 @@ const PHONE_PORT: u16 = 8743;
 pub(crate) const RELAY_PORT: u16 = 8443;
 
 fn phone_unreachable() -> &'static str {
-    "Could not reach Nora on your iPhone. Keep the app open and check Tailscale on both devices."
+    "Could not reach Nora on your iPhone right now. It answers while Nora is open or the ring wakes it; check Tailscale on both devices."
 }
 
 fn phone_token(value: &str) -> bool {

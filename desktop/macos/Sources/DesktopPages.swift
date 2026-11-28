@@ -195,8 +195,7 @@ struct ActivityPage: View {
                         HeroStat(title: "Goal",
                                  value: activity.goalProgress.formatted(.percent.precision(.fractionLength(0))))
                     }
-                    HeroStat(title: "Distance", value: Measurement(value: activity.distanceMeters, unit: UnitLength.meters)
-                        .formatted(.measurement(width: .abbreviated, usage: .road)))
+                    HeroStat(title: "Distance", value: Format.distance(activity.distanceMeters))
                 }
                 ContributorHint(segments: day.activityScore.contributors)
             }
@@ -547,12 +546,40 @@ struct DesktopSettings: View {
     @State private var phoneLink = ""
     @State private var relayURL = ""
     @State private var relayToken = ""
-    @State private var manualSetup = false
     @State private var confirmForget = false
     /// Pairing window of a relay running on this Mac, if one is open.
     @State private var relayPairing: DesktopRelayPairing?
 
     var body: some View {
+        TabView {
+            DesktopGeneralSettings(model: model)
+                .tabItem { Label("General", systemImage: "gearshape") }
+            iPhoneTab
+                .tabItem { Label("iPhone", systemImage: "iphone") }
+            advancedTab
+                .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+        }
+        .frame(width: 520)
+        .onAppear { relayURL = model.relayURL }
+        .onChange(of: model.relayURL) { relayURL = model.relayURL }
+        .task {
+            // The relay rewrites pairing.json when pairing opens, is used or closes.
+            while !Task.isCancelled {
+                let current = DesktopRelayPairing.read()
+                if current != relayPairing { relayPairing = current }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .confirmationDialog("Forget this connection?", isPresented: $confirmForget) {
+            Button("Forget connection", role: .destructive, action: model.forgetRelay)
+        } message: {
+            Text("Nora removes the connection from this Mac, along with readings it received.")
+        }
+    }
+
+    // MARK: iPhone
+
+    private var iPhoneTab: some View {
         Form {
             Section {
                 HStack(spacing: 10) {
@@ -586,28 +613,6 @@ struct DesktopSettings: View {
                 if let message = model.relaySetupError ?? model.relaySearchMessage {
                     Text(message).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
-                DisclosureGroup("Use a separate relay", isExpanded: $manualSetup) {
-                    Button("Find relay") { Task { await model.findRelay() } }
-                    ForEach(model.discoveredRelays) { candidate in
-                        HStack {
-                            Text(candidate.label)
-                            Spacer()
-                            Button("Connect") { model.connectRelay(candidate) }
-                        }
-                    }
-                    TextField("Address", text: $relayURL, prompt: Text("https://relay.example.ts.net"))
-                    SecureField("Read token", text: $relayToken,
-                                prompt: Text(model.hasSavedRelay ? "Saved" : "From your relay"))
-                    HStack {
-                        Button("Import settings file…", action: model.importRelaySettings)
-                        Spacer()
-                        Button("Save and connect") {
-                            if model.configureRelay(url: relayURL, token: relayToken) { relayToken = "" }
-                        }
-                        .disabled(relayURL.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-                .disabled(relaySetupBusy)
                 if !model.relayURL.isEmpty {
                     Button("Forget this connection…", role: .destructive) { confirmForget = true }
                         .disabled(relaySetupBusy)
@@ -615,9 +620,47 @@ struct DesktopSettings: View {
             } header: {
                 Text("iPhone sharing")
             } footer: {
-                Text("Your iPhone stays connected to the ring. This Mac gets its readings over Tailscale.")
+                Text("Your iPhone stays connected to the ring and shares its readings with this Mac over Tailscale while Nora is open on the phone.")
                     .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
             }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: Advanced
+
+    private var advancedTab: some View {
+        Form {
+            Section {
+                HStack {
+                    Button("Find relay") { Task { await model.findRelay() } }
+                    Spacer()
+                    Button("Import settings file…", action: model.importRelaySettings)
+                }
+                ForEach(model.discoveredRelays) { candidate in
+                    HStack {
+                        Text(candidate.label)
+                        Spacer()
+                        Button("Connect") { model.connectRelay(candidate) }
+                    }
+                }
+                TextField("Address", text: $relayURL, prompt: Text("https://relay.example.ts.net"))
+                SecureField("Read token", text: $relayToken,
+                            prompt: Text(model.hasSavedRelay ? "Saved" : "From your relay"))
+                HStack {
+                    Spacer()
+                    Button("Save and connect") {
+                        if model.configureRelay(url: relayURL, token: relayToken) { relayToken = "" }
+                    }
+                    .disabled(relayURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            } header: {
+                Text("Separate relay")
+            } footer: {
+                Text("For a relay on another machine in your tailnet, so readings keep flowing while the iPhone app is closed.")
+                    .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+            }
+            .disabled(relaySetupBusy)
 
             if let relayPairing {
                 DesktopRelayPairingSection(pairing: relayPairing)
@@ -626,22 +669,6 @@ struct DesktopSettings: View {
             DesktopMCPSettings()
         }
         .formStyle(.grouped)
-        .frame(width: 480)
-        .onAppear { relayURL = model.relayURL }
-        .onChange(of: model.relayURL) { relayURL = model.relayURL }
-        .task {
-            // The relay rewrites pairing.json when pairing opens, is used or closes.
-            while !Task.isCancelled {
-                let current = DesktopRelayPairing.read()
-                if current != relayPairing { relayPairing = current }
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
-        .confirmationDialog("Forget this connection?", isPresented: $confirmForget) {
-            Button("Forget connection", role: .destructive, action: model.forgetRelay)
-        } message: {
-            Text("Nora removes the relay's address and token from this Mac, along with readings it received.")
-        }
     }
 
     private var connected: Bool {
@@ -685,5 +712,65 @@ struct DesktopSettings: View {
             Button("Find iPhone") { Task { await model.findPhone() } }
                 .disabled(relaySetupBusy)
         }
+    }
+}
+
+// MARK: - General settings
+
+/// Goals and units, the same keys as the iPhone app's (Preferences.swift).
+@MainActor
+struct DesktopGeneralSettings: View {
+    @Bindable var model: DesktopModel
+    @AppStorage(Preferences.calorieGoalKey) private var calorieGoal = Preferences.defaultCalorieGoal
+    @AppStorage(Preferences.stepGoalKey) private var stepGoal = Preferences.defaultStepGoal
+    @AppStorage(Preferences.energyKey) private var energy = EnergyUnit.localDefault
+    @AppStorage(Preferences.temperatureKey) private var temperature = TemperatureUnit.localDefault
+    @AppStorage(Preferences.distanceKey) private var distance = DistanceUnit.localDefault
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Active \(energy.phrase)") {
+                    Stepper(value: energyGoal, in: energy.value(fromKcal: 100)...energy.value(fromKcal: 2000),
+                            step: energy == .kilojoules ? 200 : 50) {
+                        Text(Format.energy(calorieGoal, unit: energy)).monospacedDigit()
+                    }
+                }
+                LabeledContent("Steps") {
+                    Stepper(value: $stepGoal, in: 1000...30000, step: 500) {
+                        Text(stepGoal.formatted()).monospacedDigit()
+                    }
+                }
+            } header: {
+                Text("Daily goals")
+            } footer: {
+                Text("Your activity score measures progress toward the active goal.")
+                    .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+            }
+
+            Section("Units") {
+                Picker("Energy", selection: $energy) {
+                    ForEach(EnergyUnit.allCases) { Text("\($0.name) (\($0.symbol))").tag($0) }
+                }
+                Picker("Temperature", selection: $temperature) {
+                    ForEach(TemperatureUnit.allCases) { Text($0.name).tag($0) }
+                }
+                Picker("Distance", selection: $distance) {
+                    ForEach(DistanceUnit.allCases) { Text($0.name).tag($0) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: calorieGoal) { model.preferencesChanged() }
+        .onChange(of: stepGoal) { model.preferencesChanged() }
+        .onChange(of: energy) { model.preferencesChanged() }
+        .onChange(of: temperature) { model.preferencesChanged() }
+        .onChange(of: distance) { model.preferencesChanged() }
+    }
+
+    /// The calorie goal in the chosen unit, stored as kcal.
+    private var energyGoal: Binding<Double> {
+        Binding(get: { energy.value(fromKcal: calorieGoal).rounded() },
+                set: { calorieGoal = energy.kcal(from: $0) })
     }
 }

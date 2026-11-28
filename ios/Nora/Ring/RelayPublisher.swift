@@ -230,6 +230,7 @@ final class RelayPublisher {
 
     func offerLive(bpm: Double?, hrv: Double?, stress: Double?, at date: Date?, state: String) {
         let host = PhoneRelayHost.shared
+        host.keepAlive()
         guard configuration != nil || host.isEnabled else { return }
         // While live is slowed for sleep, only state changes (e.g. "idle") go out.
         if liveSuspended && state == "streaming" { return }
@@ -271,6 +272,7 @@ final class RelayPublisher {
     /// at least one day; only uploads when the content actually changed.
     func offerHistory(summary: Data, hourlyHR: Data, days: [DayRecord]) async {
         let host = PhoneRelayHost.shared
+        host.keepAlive()
         guard configuration != nil || host.isEnabled,
               let payload = await Self.historyPayload(summary: summary, hourlyHR: hourlyHR, days: days)
         else { return }

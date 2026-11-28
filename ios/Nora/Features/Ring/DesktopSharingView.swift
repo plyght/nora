@@ -112,8 +112,8 @@ struct DesktopSharingView: View {
             Text("Share from this iPhone")
         } footer: {
             Text(phoneRelay.pairingLink == nil
-                 ? "Your ring stays paired to this iPhone. Turn on Tailscale on both devices and keep Nora open here while sharing."
-                 : "Paste the pairing link into Nora on your Mac or Linux device. Keep Nora open on this iPhone. Share the link only with devices you trust.")
+                 ? "Your ring stays paired to this iPhone. Turn on Tailscale on both devices. Desktops read from Nora whenever it is open or the ring wakes it in the background."
+                 : "Paste the pairing link into Nora on your Mac or Linux device. Share the link only with devices you trust.")
         }
         .listRowBackground(Palette.surface)
         .onChange(of: phoneRelay.pairingLink) { _, _ in copiedPhoneLink = false }

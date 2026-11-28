@@ -3,6 +3,7 @@ import Foundation
 import Network
 import Observation
 import Security
+import UIKit
 
 @Observable
 final class PhoneRelayHost {
@@ -39,12 +40,36 @@ final class PhoneRelayHost {
     }
 
     func resume() {
+        endGrace()
         if isEnabled { start() }
     }
 
-    func suspend() {
-        closeListener()
+    /// Called whenever Nora runs, including background wakes for the ring (each live
+    /// sample or sync): if iOS reclaimed the listener while Nora was suspended, open
+    /// it again, so desktops can read whenever the app is awake.
+    func keepAlive() {
+        guard isEnabled, listener == nil else { return }
+        start()
     }
+
+    /// Leaving the foreground no longer closes the listener: iOS keeps Nora running
+    /// while the ring wakes it, and for a short grace period after backgrounding, and
+    /// the listener serves desktops whenever that is the case. A reclaimed socket
+    /// fails and is reopened by `keepAlive()` on the next wake.
+    func suspend() {
+        guard isEnabled, listener != nil, backgroundGrace == .invalid else { return }
+        backgroundGrace = UIApplication.shared.beginBackgroundTask(withName: "Desktop sharing") { [weak self] in
+            self?.endGrace()
+        }
+    }
+
+    func endGrace() {
+        guard backgroundGrace != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundGrace)
+        backgroundGrace = .invalid
+    }
+
+    private var backgroundGrace: UIBackgroundTaskIdentifier = .invalid
 
     func stop() {
         isEnabled = false
@@ -78,7 +103,11 @@ final class PhoneRelayHost {
                         self.pairingLink = "nora-phone://pair?ipv4=\(address)&token=\(token)"
                     case .waiting, .failed:
                         self.closeListener()
-                        self.problem = "Couldn’t listen on the Tailscale address. Check Tailscale and retry."
+                        // In the background this is iOS reclaiming the socket, not a
+                        // fault: keepAlive() reopens it on the next wake.
+                        if UIApplication.shared.applicationState == .active {
+                            self.problem = "Couldn’t listen on the Tailscale address. Check Tailscale and retry."
+                        }
                     default: break
                     }
                 }

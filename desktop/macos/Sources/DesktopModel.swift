@@ -232,6 +232,19 @@ final class DesktopModel {
         signal = await connection.rssi()
     }
 
+    /// Goals or units changed in Settings: rebuild the snapshot so scores and every
+    /// figure pick them up.
+    func preferencesChanged() {
+        Task {
+            if source == .relay {
+                relayHistoryDate = nil
+                await refreshRelayHistory(revision: relayRevision, showErrors: false)
+            } else {
+                await loadHistory()
+            }
+        }
+    }
+
     func loadHistory() async {
         guard source == .bluetooth || archive != nil else { return }
         refreshRevision += 1
