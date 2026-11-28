@@ -58,7 +58,7 @@ struct LiveView: View {
         let resting = model.snapshot?.baselines.restingHR ?? 60
         // Fill tracks effort: resting → 0.15, ~180 → full.
         let progress = bpm.map { 0.15 + 0.85 * (($0 - resting) / (180 - resting)).clamped(to: 0...1) } ?? 0
-        return RingGauge(progress: progress, tint: Palette.heart, lineWidth: 20, beat: live.beatCount) {
+        return RingGauge(progress: progress, tint: Palette.heart, lineWidth: 20, beat: live.beatCount, showsKnob: false) {
             VStack(spacing: 0) {
                 Text(bpm.map { "\(Int($0.rounded()))" } ?? "––")
                     .font(NoraFont.hero(88))

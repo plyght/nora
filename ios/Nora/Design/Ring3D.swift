@@ -63,6 +63,8 @@ struct Ring3DView: UIViewRepresentable {
     var interactive = true
     /// Bump to reload after the user imports or removes a custom model.
     var modelRevision = 0
+    /// Idle spin rate multiplier (1 = one turn every 14 s). Eases between values.
+    var spin: Double = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeUIView(context: Context) -> SCNView {
@@ -102,6 +104,7 @@ struct Ring3DView: UIViewRepresentable {
             coordinator.finish = finish
         }
         coordinator.setIdle(!reduceMotion, on: pivot)
+        coordinator.setSpin(spin, on: pivot)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -114,6 +117,31 @@ struct Ring3DView: UIViewRepresentable {
         private var idling = false
         private weak var pivot: SCNNode?
         private var startAngles = SCNVector3Zero
+        private var spin: CGFloat = 1
+        private var spinRamp: Task<Void, Never>?
+
+        /// Ramp the idle spin's speed over ~0.7 s rather than jumping.
+        func setSpin(_ value: Double, on pivot: SCNNode) {
+            let target = CGFloat(value)
+            guard abs(target - spin) > 0.01 else { return }
+            let from = spin
+            spin = target
+            spinRamp?.cancel()
+            spinRamp = Task { [weak self, weak pivot] in
+                let steps = 14
+                for i in 1...steps {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if Task.isCancelled { return }
+                    let f = CGFloat(i) / CGFloat(steps)
+                    let eased = f * f * (3 - 2 * f)
+                    // Re-run the relative spin at the new rate: the angle carries on
+                    // from where it is, only the rate changes.
+                    guard let self, self.idling, let pivot, pivot.action(forKey: "idle") != nil else { return }
+                    let rate = max(0.05, from + (target - from) * eased)
+                    self.applyIdleSpin(rate: rate, to: pivot)
+                }
+            }
+        }
 
         func install(on view: SCNView) {
             pivot = view.scene?.rootNode.childNode(withName: "pivot", recursively: false)
@@ -124,10 +152,15 @@ struct Ring3DView: UIViewRepresentable {
             guard on != idling else { return }
             idling = on
             if on {
-                pivot.runAction(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 14)), forKey: "idle")
+                applyIdleSpin(rate: 1, to: pivot)
             } else {
                 pivot.removeAction(forKey: "idle")
             }
+        }
+
+        private func applyIdleSpin(rate: CGFloat, to pivot: SCNNode) {
+            pivot.runAction(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 14 / rate)),
+                            forKey: "idle")
         }
 
         @objc private func pan(_ g: UIPanGestureRecognizer) {

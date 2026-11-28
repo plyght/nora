@@ -179,18 +179,25 @@ final class RingConnection {
                     // 1. Incremental history sync.
                     if !skipSync || syncRequested {
                         let sync = RingSession(writer: LinkWriter(link))
+                        let meter = SyncMeter.shared
                         syncSession = sync
-                        defer { syncSession = nil }
+                        meter.begin()
+                        defer {
+                            syncSession = nil
+                            meter.end()
+                        }
                         slot.set(sync)
                         phase = .syncing("Syncing")
                         _ = try await sync.sync(
                             dbPath: RingService.databaseURL.path, keyHex: key,
                             progress: ProgressBridge { [weak self, weak sync] stage, _, events in
-                                guard let self, let sync, self.syncSession === sync,
-                                      stage == "sync", events > 0 else { return }
+                                guard let self, let sync, self.syncSession === sync else { return }
+                                meter.report(stage: stage, events: events)
+                                guard stage == "sync", events > 0 else { return }
                                 self.phase = .syncing("Syncing \(events.formatted())")
                             })
                         if Task.isCancelled { break }
+                        meter.building()
                         lastSync = .now
                         lastError = nil
                         UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
@@ -242,6 +249,7 @@ final class RingConnection {
                 if Task.isCancelled { break }
                 lastError = error.localizedDescription
                 phase = .retrying(error.localizedDescription)
+                SyncMeter.shared.end()
                 finishWaiters()
                 // A link that was up just dropped: retry immediately (iOS may already
                 // be auto-reconnecting). Only back off when connecting itself fails.
@@ -255,6 +263,7 @@ final class RingConnection {
             }
         }
         phase = .off
+        SyncMeter.shared.end()
         finishWaiters()
     }
 

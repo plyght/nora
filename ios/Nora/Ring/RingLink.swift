@@ -315,11 +315,13 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         requestedSystemAutoReconnect = restorable
         central.connect(p, options: requestedSystemAutoReconnect ? [CBConnectPeripheralOptionEnableAutoReconnect: true] : nil)
         #if NORA_RING_TRACE
+        let peripheralID = p.identifier
         for delay in [3, 12, 24] {
             queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
-                guard let self, !self.closed, self.peripheral === p,
+                guard let self, !self.closed, let peripheral = self.peripheral,
+                      peripheral.identifier == peripheralID,
                       self.lock.withLock({ self.connectCont != nil }) else { return }
-                RingTrace.record("BLE after \(delay)s peripheralState=\(p.state) managerState=\(self.central.state) services=\(p.services?.count ?? 0)")
+                RingTrace.record("BLE after \(delay)s peripheralState=\(peripheral.state) managerState=\(self.central.state) services=\(peripheral.services?.count ?? 0)")
             }
         }
         #endif

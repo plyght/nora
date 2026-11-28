@@ -35,21 +35,31 @@ final class RingService {
     func pair(existingKey: String?, peripheralID: UUID) async throws -> String {
         activity = .pairing
         defer { activity = .idle }
-        return try await withSession(peripheralID: peripheralID, preferFreshAdvertisement: true) { session in
-            if let key = existingKey {
-                // A key from the official app: prove it authenticates by syncing.
-                _ = try await session.sync(dbPath: Self.databaseURL.path, keyHex: key,
-                                           progress: ProgressBridge { [weak self] stage, _, events in
-                                               guard let self, self.activity != .idle else { return }
-                                               self.activity = .syncing(Self.describe(stage: stage, events: events))
-                                           })
-                try Keychain.saveKey(key)
-                UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
-                return "Ring"
+        let meter = SyncMeter.shared
+        if existingKey != nil { meter.begin() }
+        do {
+            return try await withSession(peripheralID: peripheralID, preferFreshAdvertisement: true) { session in
+                if let key = existingKey {
+                    // A key from the official app: prove it authenticates by syncing —
+                    // which also pulls the ring's whole history in one go.
+                    _ = try await session.sync(dbPath: Self.databaseURL.path, keyHex: key,
+                                               progress: ProgressBridge { [weak self] stage, _, events in
+                                                   guard let self, self.activity != .idle else { return }
+                                                   meter.report(stage: stage, events: events)
+                                                   self.activity = .syncing(Self.describe(stage: stage, events: events))
+                                               })
+                    try Keychain.saveKey(key)
+                    UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
+                    meter.building()
+                    return "Ring"
+                }
+                let report = try await session.pair(existingKeyHex: nil)
+                try Keychain.saveKey(report.keyHex)
+                return report.serial
             }
-            let report = try await session.pair(existingKeyHex: nil)
-            try Keychain.saveKey(report.keyHex)
-            return report.serial
+        } catch {
+            meter.end()
+            throw error
         }
     }
 
@@ -60,12 +70,17 @@ final class RingService {
         guard let key = Keychain.loadKey() else { throw ServiceError.notPaired }
         guard activity == .idle else { throw ServiceError.busy }
         activity = .syncing("Connecting")
-        defer { activity = .idle }
+        SyncMeter.shared.begin()
+        defer {
+            activity = .idle
+            SyncMeter.shared.end()
+        }
         do {
             let report = try await withSession(peripheralID: Self.peripheralID) { session in
                 try await session.sync(dbPath: Self.databaseURL.path, keyHex: key,
                                        progress: ProgressBridge { [weak self] stage, _, events in
                                            self?.activity = .syncing(Self.describe(stage: stage, events: events))
+                                           SyncMeter.shared.report(stage: stage, events: events)
                                        })
             }
             lastError = nil

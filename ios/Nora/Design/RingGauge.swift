@@ -15,6 +15,7 @@ struct RingGauge<Center: View>: View {
     var beat: Int?
     /// Small chips drop the ticks and knob.
     var compact = false
+    var showsKnob = true
     @ViewBuilder var center: Center
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -35,7 +36,7 @@ struct RingGauge<Center: View>: View {
                 .fill(tint)
             if !compact {
                 ticks
-                knob
+                if showsKnob { knob }
             }
             center
         }

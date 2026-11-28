@@ -166,7 +166,6 @@ struct OnboardingView: View {
 
     // MARK: Actions
 
-
     private func runPair(key: String?) async {
         working = true
         error = nil
@@ -174,16 +173,23 @@ struct OnboardingView: View {
         RingTrace.record("Onboarding Connect tapped")
         do {
             // AccessorySetupKit first: it lets iOS bring the link back after a swipe-away.
-            let peripheralID = try await model.accessories.register(knownPeripheral: nil,
-                                                                    name: "Oura \(model.shape.name)")
+            let peripheralID = try await model.accessories.register(
+                knownPeripheral: nil, name: "Oura \(model.shape.name)"
+            )
+            // From here the curtain takes over: onboarding dissolves around the ring
+            // and the first sync plays out on it.
+            withAnimation(Motion.resolve) { model.beginPairing() }
             _ = try await model.ring.pair(existingKey: key, peripheralID: peripheralID)
             RingTrace.record("Onboarding ring connected and authenticated")
             success.toggle()
+            // The always-on link takes it from here (connect, sync, live).
             model.completeOnboarding(mode: .ring)
         } catch is CancellationError {
             RingTrace.record("Onboarding attempt canceled")
+            withAnimation(Motion.standard) { model.pairingFailed() }
         } catch {
             RingTrace.record("Onboarding attempt failed error=\(RingTrace.error(error))")
+            withAnimation(Motion.standard) { model.pairingFailed() }
             self.error = error.localizedDescription
         }
     }
