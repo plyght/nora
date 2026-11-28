@@ -66,11 +66,13 @@ struct ChatView: View {
                         onRetry: { chat.retry(context: context()) })
                 }
             }
-            .padding(.horizontal, 20)
             .padding(.top, 12)
             .padding(.bottom, 8)
             .scrollTargetLayout()
         }
+        // Pin the column to the screen and inset it there, so nothing in a reply
+        // can widen it and push the text off the leading edge.
+        .contentMargins(.horizontal, Layout.textInset, for: .scrollContent)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
