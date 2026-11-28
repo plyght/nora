@@ -48,8 +48,20 @@ nonisolated enum Preferences {
     static func apply(shared summary: [String: Any]) -> Bool {
         guard let shared = summary["nora_preferences"] as? [String: Any] else { return false }
         var changed = false
-        func set(_ value: Any?, _ key: String) {
-            guard let value, !(defaults.object(forKey: key).map { "\($0)" == "\(value)" } ?? false) else { return }
+        // Compared by type (a stored 650 reads back as an NSNumber, so comparing
+        // text would call it changed on Apple platforms).
+        func set(_ value: String?, _ key: String) {
+            guard let value, defaults.string(forKey: key) != value else { return }
+            defaults.set(value, forKey: key)
+            changed = true
+        }
+        func set(_ value: Double?, _ key: String) {
+            guard let value, defaults.object(forKey: key) == nil || defaults.double(forKey: key) != value else { return }
+            defaults.set(value, forKey: key)
+            changed = true
+        }
+        func set(_ value: Int?, _ key: String) {
+            guard let value, defaults.object(forKey: key) == nil || defaults.integer(forKey: key) != value else { return }
             defaults.set(value, forKey: key)
             changed = true
         }
