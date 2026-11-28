@@ -38,7 +38,7 @@ How it behaves:
 - **Tap.** Tapping the summary opens Ask Nora for that day.
 - **Styling.** It uses the same 26 pt serif, tracking and line spacing as `Digest`. It also uses tabular digits and keeps the last word from sitting alone on a line.
 
-## 2. "Ask about …" on each screen
+## 2. Asking from each screen (superseded: see IntelligenceViews — tab summaries + long-press on cards)
 
 ```swift
 AskNoraButton(topic: .sleep)      // SleepView: e.g. under the hypnogram / stages card

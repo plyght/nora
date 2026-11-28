@@ -32,5 +32,8 @@ for APPEARANCE in dark light; do
   shoot 7-ring       6 -NoraDemo YES -NoraRing YES -NoraFinish roseGold
   shoot 8-summary    10 -NoraDemo YES -NoraIntelligenceDemo YES -NoraTab today -NoraFinish silver
   shoot 9-chat       9 -NoraDemo YES -NoraIntelligenceDemo YES -NoraChat YES -NoraFinish silver
-  shoot 10-intelligence 6 -NoraDemo YES -NoraIntelligenceDemo YES -NoraIntelligenceSettings YES -NoraFinish silver
+  shoot 10-intelligence 8 -NoraDemo YES -NoraIntelligenceDemo YES -NoraIntelligenceSettings YES -NoraFinish silver
+  shoot 11-chat-empty 9 -NoraDemo YES -NoraIntelligenceDemo YES -NoraChatEmpty YES -NoraChat YES -NoraFinish silver
+  shoot 12-signin    9 -NoraDemo YES -NoraIntelligenceDemo YES -NoraSignInPrompt YES -NoraChat YES -NoraFinish silver
+  shoot 13-sleep-summary 8 -NoraDemo YES -NoraIntelligenceDemo YES -NoraTab sleep -NoraFinish silver
 done

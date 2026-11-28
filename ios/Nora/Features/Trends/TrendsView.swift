@@ -43,6 +43,7 @@ struct TrendsView: View {
                 .padding(.bottom, 32)
             }
             .scrollIndicators(.hidden)
+            .askNora(about: .general)
         }
         .animation(Motion.standard, value: range)
     }

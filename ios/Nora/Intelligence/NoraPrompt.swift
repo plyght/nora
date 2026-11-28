@@ -31,8 +31,22 @@ nonisolated enum NoraPrompt {
 
     // MARK: Daily summary
 
-    static func summaryInstructions() -> String {
-        voice + """
+    static func summaryInstructions(topic: AskTopic = .general) -> String {
+        switch topic {
+        case .sleep, .activity, .readiness, .heart:
+            return voice + """
+
+
+            Task: write the one-line summary shown at the top of the \(topic.screenName) screen.
+            - ONE sentence, at most about 25 words. No greeting.
+            - \(topic.summaryFocus)
+            - Name one or two real numbers; past tense for a finished night or day.
+            - Plain text only: no markdown, no lists, no quotes, no preamble.
+            """
+        case .general:
+            break
+        }
+        return voice + """
 
 
         Task: write the day summary shown at the top of the Today screen.

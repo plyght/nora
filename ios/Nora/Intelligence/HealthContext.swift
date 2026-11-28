@@ -11,6 +11,28 @@ nonisolated enum AskTopic: String, CaseIterable, Codable, Identifiable, Sendable
 
     var id: String { rawValue }
 
+    /// The screen a tab summary sits on.
+    var screenName: String {
+        switch self {
+        case .general: "Today"
+        case .sleep: "Sleep"
+        case .readiness: "Readiness"
+        case .activity: "Activity"
+        case .heart: "Heart"
+        }
+    }
+
+    /// What a tab summary is about.
+    var summaryFocus: String {
+        switch self {
+        case .sleep: "About the night only: how long and how well they slept, timing, stages, and overnight heart rate or HRV if notable."
+        case .activity: "About movement only: steps, active calories, workouts and how the day's activity compares with their usual."
+        case .readiness: "About recovery only: resting heart rate, HRV, temperature and what they mean for today."
+        case .heart: "About heart only: resting and recent heart rate, HRV and stress."
+        case .general: "About the day overall."
+        }
+    }
+
     /// "Ask about sleep".
     var buttonTitle: String {
         switch self {

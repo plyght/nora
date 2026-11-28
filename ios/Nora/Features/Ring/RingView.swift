@@ -37,6 +37,7 @@ struct RingView: View {
                     if developerTools { developerSection }
                 }
                 Section("Intelligence") { IntelligenceSettingsRow() }
+                    .listRowBackground(Palette.surface)
                 aboutSection
                 forgetSection
             }

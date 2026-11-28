@@ -15,6 +15,10 @@ struct ActivityView: View {
                     ScreenHeader(title: "Activity", date: day?.date ?? .now, showRing: $showRing)
                     if let snapshot = model.snapshot, let day {
                         if let a = day.activity {
+                            IntelligentSummary(day: day, snapshot: snapshot, topic: .activity) {
+                                ActivitySentence(activity: a)
+                            }
+                            .padding(.horizontal, Layout.textInset)
                             hero(a).staggered(0)
                             sections(a, day: day, snapshot: snapshot)
                         } else {
@@ -26,6 +30,7 @@ struct ActivityView: View {
             }
             .scrollIndicators(.hidden)
             .refreshable { await model.refresh() }
+            .askNora(about: .activity, day: day)
         }
     }
 
@@ -66,7 +71,6 @@ struct ActivityView: View {
     @ViewBuilder
     private func sections(_ a: ActivityDay, day: DayRecord, snapshot: HealthSnapshot) -> some View {
         VStack(spacing: Layout.headerGap) {
-            HStack { AskNoraButton(topic: .activity); Spacer(minLength: 0) }
             SectionHeader(title: "Movement", detail: "By hour")
             Card {
                 IntensityChart(values: a.intensity)

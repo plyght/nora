@@ -51,12 +51,15 @@ enum ChartStyle {
 struct Card<Content: View>: View {
     var padding: CGFloat = Layout.cardPadding
     @ViewBuilder var content: Content
+    @Environment(\.askNora) private var askNora
 
     var body: some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.surface, in: .rect(cornerRadius: Layout.cardRadius, style: .continuous))
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: Layout.cardRadius, style: .continuous))
+            .askNoraMenu(askNora)
     }
 }
 
@@ -280,5 +283,46 @@ struct GlassIconButton: View {
         .buttonBorderShape(.circle)
         .controlSize(.large)
         .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Headline and primary action
+
+/// The two-tone headline from onboarding: a dimmed lead-in, then the point.
+struct NoraHeadline: View {
+    let dim: String
+    let bright: String
+    var size: CGFloat = 38
+
+    var body: some View {
+        Text("\(Text(dim + " ").foregroundStyle(Palette.textTertiary))\(Text(bright).foregroundStyle(Palette.textPrimary))")
+            .font(.system(size: size, weight: .semibold))
+            .tracking(-size * 0.021)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Nora's primary call to action: full width, prominent glass, canvas-coloured label.
+struct NoraPrimaryButton: View {
+    let title: String
+    var busy = false
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if busy { ProgressView().tint(Palette.canvas) }
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Palette.canvas)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.glassProminent)
+        .controlSize(.extraLarge)
+        .disabled(disabled || busy)
     }
 }

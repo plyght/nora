@@ -37,13 +37,6 @@ struct ChatView: View {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Close")
                 }
-                if let name = intelligence.selectedModel?.displayName, intelligence.isReady {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Text(name)
-                            .font(NoraFont.caption)
-                            .foregroundStyle(Palette.textTertiary)
-                    }
-                }
             }
         }
         .presentationDragIndicator(.visible)
@@ -140,21 +133,24 @@ private struct ChatEmptyState: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "sparkle")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Palette.textPrimary)
-                .frame(width: 44, height: 44)
-                .background(Palette.surface, in: .rect(cornerRadius: 14, style: .continuous))
-            Text(topic == .general ? "Ask Nora" : topic.buttonTitle)
-                .font(NoraFont.title)
-                .foregroundStyle(Palette.textPrimary)
-            Text("Answers come from your own scores, sleep and vitals, using your ChatGPT plan. Nora never diagnoses.")
+            NoraHeadline(dim: "Ask about", bright: subject, size: 34)
+            Text("Answers come from your own data. Nora never diagnoses.")
                 .font(NoraFont.callout)
                 .foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 24)
+        .padding(.top, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var subject: String {
+        switch topic {
+        case .general: "your day."
+        case .sleep: "your sleep."
+        case .readiness: "your recovery."
+        case .activity: "your activity."
+        case .heart: "your heart."
+        }
     }
 }
 
@@ -366,13 +362,15 @@ struct ChatComposer: View {
                         ForEach(suggestions, id: \.self) { s in
                             Button { onSend(s) } label: {
                                 Text(s)
-                                    .font(NoraFont.callout)
+                                    .font(NoraFont.label)
                                     .foregroundStyle(Palette.textPrimary)
                                     .padding(.horizontal, 14)
+                                    .frame(height: 36)
+                                    .background(Palette.surfaceRaised, in: .capsule)
                                     .frame(minHeight: 44)
-                                    .glassEffect(.regular.interactive(), in: .capsule)
+                                    .contentShape(.rect)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -419,79 +417,75 @@ struct ChatComposer: View {
 
 // MARK: - Sign-in prompt
 
-/// What chat and other entry points show until Nora Intelligence can run.
+/// What chat shows until Nora Intelligence can run: the onboarding headline, one
+/// line of copy and Nora's primary button.
 struct IntelligenceSignInPrompt: View {
     @Environment(Intelligence.self) private var intelligence
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "sparkle")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Palette.textPrimary)
-                .frame(width: 44, height: 44)
-                .background(Palette.surface, in: .rect(cornerRadius: 14, style: .continuous))
-            Text(title)
-                .font(NoraFont.title)
-                .foregroundStyle(Palette.textPrimary)
+        VStack(alignment: .leading, spacing: 0) {
+            NoraHeadline(dim: headline.dim, bright: headline.bright)
             Text(detail)
-                .font(NoraFont.callout)
+                .font(NoraFont.body)
                 .foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if intelligence.status == .signedIn {
-                if intelligence.isLoadingModels {
-                    ProgressView()
+                .padding(.top, 16)
+
+            Spacer(minLength: 32)
+
+            VStack(spacing: 14) {
+                if intelligence.status == .signedIn {
+                    if intelligence.isLoadingModels {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 52)
+                    } else {
+                        NoraPrimaryButton(title: "Try again") {
+                            Task { await intelligence.refreshModels(force: true) }
+                        }
+                    }
                 } else {
-                    Button("Try again") { Task { await intelligence.refreshModels(force: true) } }
-                        .buttonStyle(.glass)
+                    ContinueWithChatGPTButton()
                 }
-            } else {
-                ContinueWithChatGPTButton()
+                Text(intelligence.signInError ?? "No API key needed. Usage counts toward your ChatGPT plan.")
+                    .font(NoraFont.caption)
+                    .foregroundStyle(intelligence.signInError == nil ? Palette.textSecondary : Palette.attention)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
             }
-            if let error = intelligence.signInError {
-                Text(error).font(NoraFont.caption).foregroundStyle(Palette.attention)
-            }
-            Spacer()
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Layout.textInset)
+        .padding(.top, 28)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { if intelligence.status == .signedIn { await intelligence.refreshModels() } }
     }
 
-    private var title: String {
+    private var headline: (dim: String, bright: String) {
         switch intelligence.status {
-        case .needsSignIn: "Sign in again"
-        case .planUnavailable: "ChatGPT plan not available"
-        case .signedIn: "Finding models"
-        default: "Nora Intelligence"
+        case .needsSignIn: ("Sign in", "again.")
+        case .planUnavailable: ("Your plan", "isn't supported.")
+        case .signedIn: ("Finding", "your models.")
+        default: ("Ask Nora", "anything.")
         }
     }
 
     private var detail: String {
         switch intelligence.status {
-        case .needsSignIn: "Your ChatGPT session ended. Sign in again to keep your daily summary and Ask Nora."
-        case .planUnavailable: intelligence.notice ?? "Nora can only use ChatGPT Plus or Pro plans. You can try again after allowing plan usage."
-        case .signedIn: "Nora is checking which models your plan offers."
-        default: "Use your ChatGPT plan to write your daily summary and answer questions about your sleep, readiness, activity and heart. No API key needed."
+        case .needsSignIn: "Your ChatGPT session ended. Sign in to keep your daily summary and Ask Nora."
+        case .planUnavailable: intelligence.notice ?? "Nora works with ChatGPT Plus and Pro when plan usage is allowed."
+        case .signedIn: "Checking which models your ChatGPT plan offers."
+        default: "Nora writes your daily summary and answers questions about your sleep, recovery and heart, using your ChatGPT plan."
         }
     }
 }
 
-/// "Continue with ChatGPT", the label OpenAI's sign-in guidelines ask for.
+/// "Continue with ChatGPT" (the label OpenAI's sign-in guidelines ask for), in
+/// Nora's primary button style.
 struct ContinueWithChatGPTButton: View {
     @Environment(Intelligence.self) private var intelligence
 
     var body: some View {
-        Button {
+        NoraPrimaryButton(title: "Continue with ChatGPT", busy: intelligence.status == .signingIn) {
             Task { await intelligence.signIn() }
-        } label: {
-            HStack(spacing: 8) {
-                if intelligence.status == .signingIn { ProgressView().controlSize(.small) }
-                Text("Continue with ChatGPT").font(NoraFont.body.weight(.semibold))
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(.glass)
-        .foregroundStyle(Palette.textPrimary)
-        .disabled(intelligence.status == .signingIn)
     }
 }

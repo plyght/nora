@@ -13,6 +13,7 @@ import SwiftUI
 struct IntelligentSummary<Fallback: View>: View {
     let day: DayRecord
     let snapshot: HealthSnapshot
+    var topic: AskTopic = .general
     private let fallback: Fallback
 
     @Environment(Intelligence.self) private var intelligence
@@ -20,62 +21,46 @@ struct IntelligentSummary<Fallback: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showChat = false
 
-    init(day: DayRecord, snapshot: HealthSnapshot, @ViewBuilder fallback: () -> Fallback) {
+    init(day: DayRecord, snapshot: HealthSnapshot, topic: AskTopic = .general,
+         @ViewBuilder fallback: () -> Fallback) {
         self.day = day
         self.snapshot = snapshot
+        self.topic = topic
         self.fallback = fallback()
     }
 
     var body: some View {
-        let text = intelligence.summary(for: day)
+        let text = intelligence.summary(for: day, topic: topic)
+        // The sentence is the way in: tap it to ask about what it says. No extra
+        // chrome, so the page reads exactly as before.
         Button { showChat = true } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                ZStack(alignment: .topLeading) {
-                    if let text {
-                        Text(Typesetting.avoidingOrphan(text))
-                            .font(.system(size: 26, weight: .regular, design: .serif))
-                            .tracking(-0.25)
-                            .lineSpacing(3)
-                            .monospacedDigit()
-                            .foregroundStyle(Palette.textPrimary)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(text)
-                            .transition(.blurReplace)
-                    } else {
-                        fallback
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(.blurReplace)
-                    }
+            ZStack(alignment: .topLeading) {
+                if let text {
+                    SummarySentence(text: Text(Typesetting.avoidingOrphan(text)).foregroundStyle(Palette.textPrimary))
+                        .id(text)
+                        .transition(.blurReplace)
+                } else {
+                    fallback
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.blurReplace)
                 }
-                .animation(reduceMotion ? .easeOut(duration: 0.2) : Motion.resolve, value: text)
-
-                // Always present, so the sentence above never moves when it changes.
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkle")
-                        .symbolEffect(.pulse, options: .repeating,
-                                      isActive: intelligence.generating.contains(day.id) && !reduceMotion)
-                    Text(intelligence.generating.contains(day.id) ? "Updating" : "Ask Nora")
-                        .contentTransition(.opacity)
-                }
-                .font(NoraFont.caption.weight(.medium))
-                .foregroundStyle(Palette.textTertiary)
-                .frame(minHeight: 20)
             }
+            .animation(reduceMotion ? .easeOut(duration: 0.2) : Motion.resolve, value: text)
             .contentShape(.rect)
         }
         .buttonStyle(.pressable)
-        .accessibilityHint("Opens Ask Nora")
+        .accessibilityHint("Ask Nora about this")
         .task(id: taskKey) {
-            await intelligence.updateSummary(day: day, snapshot: snapshot, live: liveReading)
+            await intelligence.updateSummary(day: day, snapshot: snapshot, live: liveReading, topic: topic)
         }
         .sheet(isPresented: $showChat) {
-            ChatView(topic: .general, day: day)
+            ChatView(topic: topic, day: day)
         }
     }
 
     private var taskKey: String {
-        intelligence.summaryKey(for: day) + "|" + (intelligence.isReady ? intelligence.selectedModel?.slug ?? "" : "off")
+        intelligence.summaryKey(for: day) + "|" + topic.rawValue + "|"
+            + (intelligence.isReady ? intelligence.selectedModel?.slug ?? "" : "off")
     }
 
     private var liveReading: LiveReading? {
@@ -84,29 +69,116 @@ struct IntelligentSummary<Fallback: View>: View {
     }
 }
 
-/// "Ask about sleep" and friends: opens Ask Nora seeded with that topic.
-struct AskNoraButton: View {
-    let topic: AskTopic
-    @State private var showChat = false
+/// A summary sentence in the Today digest's type: the serif at 26 pt.
+struct SummarySentence: View {
+    let text: Text
 
     var body: some View {
-        Button { showChat = true } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 13, weight: .semibold))
-                Text(topic.buttonTitle)
-                    .font(NoraFont.callout.weight(.medium))
+        text
+            .font(.system(size: 26, weight: .regular, design: .serif))
+            .tracking(-0.25)
+            .lineSpacing(3)
+            .monospacedDigit()
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Sleep's sentence until the model writes one: what the night came to.
+struct SleepSentence: View {
+    let night: SleepNight
+
+    var body: some View {
+        let grey = Palette.textSecondary, hi = Palette.textPrimary
+        var parts: [Text] = []
+        if let slept = night.totalSleep {
+            parts.append(Text(night.isEstimated ? "You slept about " : "You slept ").foregroundStyle(grey))
+            parts.append(Text(Format.duration(slept)).foregroundStyle(hi))
+            let deep = night.duration(.deep)
+            if deep > 0 {
+                parts.append(Text(", ").foregroundStyle(grey))
+                parts.append(Text(Format.duration(deep)).foregroundStyle(hi))
+                parts.append(Text(" of it deep.").foregroundStyle(grey))
+            } else {
+                parts.append(Text(".").foregroundStyle(grey))
             }
-            .foregroundStyle(Palette.textPrimary)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 44)
-            .background(Palette.surface, in: .capsule)
-            .overlay(Capsule().strokeBorder(Palette.hairline))
-            .contentShape(.capsule)
+        } else {
+            parts.append(Text("You were in bed for ").foregroundStyle(grey))
+            parts.append(Text(Format.duration(night.timeInBed)).foregroundStyle(hi))
+            parts.append(Text(".").foregroundStyle(grey))
         }
-        .buttonStyle(.pressable)
-        .sheet(isPresented: $showChat) {
-            ChatView(topic: topic)
+        return SummarySentence(text: parts.reduce(Text(""), +))
+    }
+}
+
+/// Activity's sentence until the model writes one: the day's movement in brief.
+struct ActivitySentence: View {
+    let activity: ActivityDay
+
+    var body: some View {
+        let grey = Palette.textSecondary, hi = Palette.textPrimary
+        var parts: [Text] = [
+            Text(activity.steps.formatted()).foregroundStyle(hi),
+            Text(" steps and ").foregroundStyle(grey),
+            Text("\(Int(activity.activeKcal.rounded()))").foregroundStyle(hi),
+            Text(" active calories").foregroundStyle(grey),
+        ]
+        if let workout = activity.workouts.first {
+            parts.append(Text(", with a ").foregroundStyle(grey))
+            parts.append(Text(workout.kind.lowercased()).foregroundStyle(hi))
+        }
+        parts.append(Text(".").foregroundStyle(grey))
+        return SummarySentence(text: parts.reduce(Text(""), +))
+    }
+}
+
+// MARK: - Long-press to ask
+
+/// Set once per tab: every `Card` inside then offers "Ask Nora about this" on a
+/// long press, opening the chat for that tab's topic. Nothing shows until asked.
+struct AskNoraAction {
+    let topic: AskTopic
+    let open: () -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var askNora: AskNoraAction? = nil
+}
+
+extension View {
+    /// Makes this tab's cards ask about `topic` on a long press.
+    func askNora(about topic: AskTopic, day: DayRecord? = nil) -> some View {
+        modifier(AskNoraHost(topic: topic, day: day))
+    }
+
+    /// The long-press menu `Card` adds when its tab has a topic.
+    func askNoraMenu(_ action: AskNoraAction?) -> some View {
+        modifier(AskNoraMenu(action: action))
+    }
+}
+
+private struct AskNoraHost: ViewModifier {
+    let topic: AskTopic
+    let day: DayRecord?
+    @State private var asking = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.askNora, AskNoraAction(topic: topic, open: { asking = true }))
+            .sheet(isPresented: $asking) { ChatView(topic: topic, day: day) }
+    }
+}
+
+private struct AskNoraMenu: ViewModifier {
+    let action: AskNoraAction?
+
+    func body(content: Content) -> some View {
+        if let action {
+            content.contextMenu {
+                Button("Ask Nora about this", systemImage: "sparkle", action: action.open)
+            }
+        } else {
+            content
         }
     }
 }
@@ -120,11 +192,7 @@ struct IntelligenceSettingsRow: View {
         NavigationLink {
             IntelligenceSettingsView()
         } label: {
-            LabeledContent {
-                Text(status)
-            } label: {
-                Label("Nora Intelligence", systemImage: "sparkle")
-            }
+            SettingsRow(icon: "sparkle", title: "Nora Intelligence", value: status)
         }
     }
 

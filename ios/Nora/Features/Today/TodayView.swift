@@ -40,6 +40,7 @@ struct TodayView: View {
             }
             .scrollIndicators(.hidden)
             .refreshable { await model.refresh() }
+            .askNora(about: .general, day: model.selectedDay)
         }
     }
 

@@ -20,6 +20,10 @@ struct SleepView: View {
                     ScreenHeader(title: "Sleep", date: day?.date ?? .now, showRing: $showRing)
                     if let snapshot = model.snapshot, let day {
                         if let night = day.night {
+                            IntelligentSummary(day: day, snapshot: snapshot, topic: .sleep) {
+                                SleepSentence(night: night)
+                            }
+                            .padding(.horizontal, Layout.textInset)
                             hero(night, score: day.availableSleepScore).staggered(0)
                             sections(night, score: day.availableSleepScore, snapshot: snapshot)
                         } else {
@@ -31,6 +35,7 @@ struct SleepView: View {
             }
             .scrollIndicators(.hidden)
             .refreshable { await model.refresh() }
+            .askNora(about: .sleep, day: day)
         }
     }
 
@@ -68,7 +73,6 @@ struct SleepView: View {
     @ViewBuilder
     private func sections(_ night: SleepNight, score: Score, snapshot: HealthSnapshot) -> some View {
         VStack(spacing: Layout.headerGap) {
-            HStack { AskNoraButton(topic: .sleep); Spacer(minLength: 0) }
             SectionHeader(title: "Stages",
                           detail: "\(night.start.formatted(.dateTime.hour().minute())) – \(night.end.formatted(.dateTime.hour().minute()))")
             Card {

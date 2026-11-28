@@ -201,25 +201,12 @@ struct OnboardingView: View {
     // MARK: Pieces
 
     private func headline(dim: String, bright: String) -> some View {
-        Text("\(Text(dim + " ").foregroundStyle(Palette.textTertiary))\(Text(bright).foregroundStyle(Palette.textPrimary))")
-            .font(.system(size: 38, weight: .semibold))
-            .tracking(-0.8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.isHeader)
+        NoraHeadline(dim: dim, bright: bright)
     }
 
     private func primary(_ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Palette.canvas)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-        }
-        .buttonStyle(.glassProminent)
-        .controlSize(.extraLarge)
-        .disabled(disabled)
-        .padding(.top, 6)
+        NoraPrimaryButton(title: title, disabled: disabled, action: action)
+            .padding(.top, 6)
     }
 
     private func secondary(_ title: String, action: @escaping () -> Void) -> some View {

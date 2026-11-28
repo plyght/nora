@@ -114,6 +114,8 @@ final class Intelligence {
     static let isDemo = UserDefaults.standard.bool(forKey: "NoraIntelligenceDemo")
 
     private func enterDemo() {
+        // `-NoraSignInPrompt YES`: the signed-out state, for its screenshot.
+        guard !UserDefaults.standard.bool(forKey: "NoraSignInPrompt") else { status = .signedOut; return }
         status = .signedIn
         email = "you@example.com"
         let model = { (slug: String, name: String) in
@@ -336,21 +338,32 @@ final class Intelligence {
 
     /// The model's summary for `day`, if any (possibly from slightly older data while
     /// a fresher one is pending; the caller shows its template fallback otherwise).
-    func summary(for day: DayRecord) -> String? {
+    func summary(for day: DayRecord, topic: AskTopic = .general) -> String? {
         guard status == .signedIn else { return nil }
         if Self.isDemo {
-            return "Good evening. You slept 7h 38m with plenty of deep sleep early on, and your HRV is up on last week — a good day to push a little harder."
+            switch topic {
+            case .sleep: return "You slept 7h 38m and fell asleep fast; most of your 1h 42m of deep sleep came before 2 am."
+            case .activity: return "A steady day: 8,400 steps and a 32-minute run put you past your goal by early evening."
+            default: return "Good evening. You slept 7h 38m with plenty of deep sleep early on, and your HRV is up on last week — a good day to push a little harder."
+            }
         }
-        return summaries[day.id]?.text
+        return summaries[Self.summaryID(day, topic)]?.text
+    }
+
+    /// Where a summary is cached: the day for Today's, the day plus topic for a tab's.
+    static func summaryID(_ day: DayRecord, _ topic: AskTopic) -> String {
+        topic == .general ? day.id : day.id + ":" + topic.rawValue
     }
 
     /// Brings the summary of `day` up to date: generates it when missing, and
     /// regenerates after new data, debounced and at most every 30 minutes. Call
     /// from `.task(id: summaryKey(for:))` so a newer key cancels a pending wait.
-    func updateSummary(day: DayRecord, snapshot: HealthSnapshot, live: LiveReading?) async {
+    func updateSummary(day: DayRecord, snapshot: HealthSnapshot, live: LiveReading?,
+                       topic: AskTopic = .general) async {
         guard isReady, !Self.isDemo, let model = selectedModel else { return }
         let key = summaryKey(for: day)
-        let cached = summaries[day.id]
+        let id = Self.summaryID(day, topic)
+        let cached = summaries[id]
         if cached?.key == key { return }
         let isToday = Calendar.current.isDateInToday(day.date)
         // Past days: write once, don't keep chasing late syncs.
@@ -365,18 +378,18 @@ final class Intelligence {
             }
         } catch { return }
         if let paused = pausedUntil, paused > .now { return }
-        if let failed = lastFailure[day.id], Date.now.timeIntervalSince(failed) < 5 * 60 { return }
-        guard !generating.contains(day.id) else { return }
-        generating.insert(day.id)
-        defer { generating.remove(day.id) }
+        if let failed = lastFailure[id], Date.now.timeIntervalSince(failed) < 5 * 60 { return }
+        guard !generating.contains(id) else { return }
+        generating.insert(id)
+        defer { generating.remove(id) }
 
         let now = Date.now
         let context = HealthContext.build(snapshot: snapshot, day: day, live: isToday ? live : nil, now: now)
         let body = ResponsesRequestBody(
             model: model.slug,
-            instructions: NoraPrompt.summaryInstructions(),
+            instructions: NoraPrompt.summaryInstructions(topic: topic),
             turns: [ChatTurn(role: .user, text: NoraPrompt.summaryInput(
-                context: context, greeting: isToday ? NoraPrompt.greeting(now) : nil))],
+                context: context, greeting: isToday && topic == .general ? NoraPrompt.greeting(now) : nil))],
             effort: ModelCatalog.effort(NoraPrompt.summaryEffort, supported: model.efforts),
             reasoningSummary: false,
             serviceTier: nil, // background work: never spend a faster tier on it
@@ -389,15 +402,15 @@ final class Intelligence {
         } catch is CancellationError {
             return // newer data arrived; the next task takes over
         } catch {
-            lastFailure[day.id] = .now
+            lastFailure[id] = .now
             return
         }
-        guard let clean = NoraPrompt.cleanSummary(text) else { lastFailure[day.id] = .now; return }
-        summaries[day.id] = DailySummary(dayID: day.id, text: clean, key: key, model: model.slug, generatedAt: .now)
-        lastFailure[day.id] = nil
-        // Keep three weeks.
-        if summaries.count > 21 {
-            for id in summaries.keys.sorted().prefix(summaries.count - 21) { summaries[id] = nil }
+        guard let clean = NoraPrompt.cleanSummary(text) else { lastFailure[id] = .now; return }
+        summaries[id] = DailySummary(dayID: id, text: clean, key: key, model: model.slug, generatedAt: .now)
+        lastFailure[id] = nil
+        // Keep three weeks (Today's plus each tab's).
+        if summaries.count > 63 {
+            for old in summaries.keys.sorted().prefix(summaries.count - 63) { summaries[old] = nil }
         }
         defaults.set(try? JSONEncoder().encode(summaries), forKey: Keys.summaries)
     }
@@ -411,7 +424,7 @@ final class Intelligence {
             return existing
         }
         let fresh = ChatSession(topic: topic, intelligence: self)
-        if Self.isDemo { fresh.seedDemo() }
+        if Self.isDemo, !UserDefaults.standard.bool(forKey: "NoraChatEmpty") { fresh.seedDemo() }
         chats[topic] = fresh
         return fresh
     }

@@ -8,18 +8,6 @@ struct IntelligenceSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Palette.textPrimary)
-                    Text("Nora writes your daily summary and answers questions about your data using your ChatGPT plan. No API key needed.")
-                        .font(NoraFont.callout)
-                        .foregroundStyle(Palette.textSecondary)
-                }
-                .padding(.vertical, 4)
-            }
-
             accountSection
 
             if intelligence.status == .signedIn {
@@ -29,19 +17,25 @@ struct IntelligenceSettingsView: View {
 
             if let notice = intelligence.notice {
                 Section {
-                    Text(notice).font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
+                    Text(notice).font(NoraFont.callout).foregroundStyle(Palette.textPrimary)
                     if notice.contains("usage") {
-                        Link("Open ChatGPT usage", destination: ResponsesError.usageSettingsURL)
+                        Link(destination: ResponsesError.usageSettingsURL) {
+                            SettingsRow(icon: "arrow.up.right.square", title: "Open ChatGPT usage") { SettingsChevron() }
+                        }
                     }
-                    Button("Dismiss") { intelligence.dismissNotice() }
+                    Button { intelligence.dismissNotice() } label: {
+                        SettingsRow(icon: "xmark.circle", title: "Dismiss")
+                    }
                 }
+                .listRowBackground(Palette.surface)
             }
 
             Section {
             } footer: {
-                Text("When Nora writes or answers, it sends OpenAI a short digest of your scores, sleep, vitals and activity for the last two weeks, never ring serials, keys or locations. Nothing is stored on OpenAI's side for Nora (store is off). Usage counts toward your ChatGPT plan.")
+                Text("Nora sends OpenAI a short digest of the last two weeks (scores, sleep, vitals and activity), never ring serials, keys or locations. Nothing is stored for Nora on OpenAI's side, and usage counts toward your ChatGPT plan.")
             }
         }
+        .settingsList()
         .navigationTitle("Nora Intelligence")
         .navigationBarTitleDisplayMode(.inline)
         .task { await intelligence.refreshModels() }
@@ -51,29 +45,59 @@ struct IntelligenceSettingsView: View {
 
     @ViewBuilder
     private var accountSection: some View {
-        Section("ChatGPT") {
-            switch intelligence.status {
-            case .signedIn, .planUnavailable:
-                LabeledContent("Account", value: intelligence.email ?? "Signed in")
-                if intelligence.status == .planUnavailable {
-                    Text("Plan usage isn't available for this account. Nora needs ChatGPT Plus or Pro with plan usage allowed.")
+        switch intelligence.status {
+        case .signedIn, .planUnavailable, .needsSignIn:
+            Section {
+                SettingsRow(icon: "person.crop.circle", title: "ChatGPT",
+                            caption: accountCaption, value: intelligence.email)
+                if intelligence.status != .signedIn {
+                    ContinueWithChatGPTButton()
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+                Button { Task { await intelligence.signOut() } } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 24)
+                        Text("Sign out").font(NoraFont.body)
+                        Spacer()
+                    }
+                    .foregroundStyle(Palette.attention)
+                    .frame(minHeight: 32)
+                    .contentShape(.rect)
+                }
+            } header: {
+                Text("Account")
+            } footer: {
+                if let error = intelligence.signInError { Text(error) }
+            }
+            .listRowBackground(Palette.surface)
+        case .signedOut, .signingIn:
+            Section {
+                VStack(alignment: .leading, spacing: 20) {
+                    NoraHeadline(dim: "Ask Nora", bright: "anything.", size: 30)
+                    Text("Nora writes your daily summaries and answers questions about your data, using your ChatGPT plan. No API key needed.")
                         .font(NoraFont.callout)
                         .foregroundStyle(Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     ContinueWithChatGPTButton()
+                    if let error = intelligence.signInError {
+                        Text(error).font(NoraFont.caption).foregroundStyle(Palette.attention)
+                    }
                 }
-                Button("Sign out", role: .destructive) { Task { await intelligence.signOut() } }
-            case .needsSignIn:
-                Text("Your ChatGPT session ended.")
-                    .font(NoraFont.callout)
-                    .foregroundStyle(Palette.textSecondary)
-                ContinueWithChatGPTButton()
-                Button("Sign out", role: .destructive) { Task { await intelligence.signOut() } }
-            case .signedOut, .signingIn:
-                ContinueWithChatGPTButton()
+                .padding(.vertical, 8)
             }
-            if let error = intelligence.signInError {
-                Text(error).font(NoraFont.caption).foregroundStyle(Palette.attention)
-            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: Layout.textInset, bottom: 0, trailing: Layout.textInset))
+        }
+    }
+
+    private var accountCaption: String? {
+        switch intelligence.status {
+        case .needsSignIn: "Session ended. Sign in again."
+        case .planUnavailable: "Plan usage isn't available for this account."
+        default: nil
         }
     }
 
@@ -83,32 +107,24 @@ struct IntelligenceSettingsView: View {
     private var modelSection: some View {
         Section {
             if intelligence.models.isEmpty {
-                HStack {
-                    Text(intelligence.isLoadingModels ? "Finding models" : "No models found")
-                        .foregroundStyle(Palette.textSecondary)
-                    Spacer()
+                SettingsRow(icon: "sparkle", title: intelligence.isLoadingModels ? "Finding models" : "No models found") {
                     if intelligence.isLoadingModels { ProgressView() }
                 }
             } else {
-                Picker("Model", selection: modelBinding) {
-                    ForEach(intelligence.models) { m in
-                        Text(m.displayName).tag(Optional(m.slug))
+                ForEach(intelligence.models) { m in
+                    Button { intelligence.selectedModelSlug = m.slug } label: {
+                        OptionRow(title: m.displayName, selected: m.slug == intelligence.selectedModel?.slug)
                     }
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
             }
         } header: {
             Text("Model")
         } footer: {
             Text("The newest models your plan offers. New ones appear here on their own.")
         }
+        .listRowBackground(Palette.surface)
     }
 
-    private var modelBinding: Binding<String?> {
-        Binding(get: { intelligence.selectedModel?.slug },
-                set: { intelligence.selectedModelSlug = $0 })
-    }
 
     // MARK: Speed
 
@@ -116,38 +132,49 @@ struct IntelligenceSettingsView: View {
     private var speedSection: some View {
         let speeds = intelligence.availableSpeeds
         Section {
-            if speeds.count > 1 {
-                Picker("Speed", selection: speedBinding(speeds)) {
-                    ForEach(speeds) { s in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(s.title)
-                            Text(s.detail).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
-                        }
-                        .tag(s)
-                    }
+            ForEach(speeds) { speed in
+                Button { intelligence.speed = speed } label: {
+                    OptionRow(title: speed.title, caption: speeds.count > 1 ? speed.detail : nil,
+                              selected: speeds.count == 1 || speed == intelligence.speed)
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
-                if intelligence.checkingSpeed {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Checking this speed").font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
-                    }
-                }
-            } else {
-                LabeledContent("Speed", value: "Standard")
+            }
+            if intelligence.checkingSpeed {
+                SettingsRow(icon: "hourglass", title: "Checking this speed") { ProgressView() }
             }
         } header: {
             Text("Speed")
         } footer: {
             Text(speeds.count > 1
-                 ? "Applies to Ask Nora replies. Faster speeds use your ChatGPT allowance faster."
+                 ? "For Ask Nora replies. Faster speeds use your ChatGPT allowance faster."
                  : "This model offers one speed.")
         }
+        .listRowBackground(Palette.surface)
     }
 
-    private func speedBinding(_ speeds: [SpeedChoice]) -> Binding<SpeedChoice> {
-        Binding(get: { speeds.contains(intelligence.speed) ? intelligence.speed : .standard },
-                set: { intelligence.speed = $0 })
+}
+
+/// A pick-one row: the title (and an optional caption) with a checkmark when chosen.
+private struct OptionRow: View {
+    let title: String
+    var caption: String?
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(NoraFont.body).foregroundStyle(Palette.textPrimary)
+                if let caption {
+                    Text(caption).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "checkmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Palette.textPrimary)
+                .opacity(selected ? 1 : 0)
+        }
+        .frame(minHeight: 32)
+        .contentShape(.rect)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
