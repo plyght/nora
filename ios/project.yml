@@ -82,7 +82,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # One icon per ring finish (pre-rendered from the 3D model); Nora switches to
         # the one matching the user's ring. More finishes are added as they render.
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-black AppIcon-titanium"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-black AppIcon-titanium AppIcon-stealth AppIcon-gold AppIcon-roseGold AppIcon-ceramicWhite AppIcon-ceramicNavy AppIcon-ceramicTeal AppIcon-ceramicPink"
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
         CODE_SIGN_ENTITLEMENTS: Nora/Support/Nora.entitlements
