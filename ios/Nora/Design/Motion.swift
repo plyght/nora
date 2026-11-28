@@ -33,7 +33,8 @@ extension ButtonStyle where Self == PressableStyle {
     static var pressable: PressableStyle { PressableStyle() }
 }
 
-/// Staggered entrance for stacked content: fade + 8pt rise, 40ms apart.
+/// Staggered entrance: content sharpens into place (blur → clear, fade in) rather
+/// than sliding — nothing on screen moves sideways to arrive. 50 ms apart.
 struct StaggeredAppear: ViewModifier {
     let index: Int
     @State private var shown = false
@@ -42,9 +43,11 @@ struct StaggeredAppear: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown || reduceMotion ? 0 : 8)
+            .blur(radius: shown || reduceMotion ? 0 : 8)
             .onAppear {
-                withAnimation(Motion.standard.delay(Double(index) * 0.04)) { shown = true }
+                withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.7).delay(Double(index) * 0.05)) {
+                    shown = true
+                }
             }
     }
 }

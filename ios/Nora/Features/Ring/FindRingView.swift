@@ -13,12 +13,9 @@ struct FindRingView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     mapCard(locator)
-                    if finding {
-                        ProximityFinder(model: model)
-                            .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                    } else {
+                    Group {
                         Button {
-                            withAnimation(Motion.standard) { finding = true }
+                            finding = true
                         } label: {
                             Label("Find nearby", systemImage: "dot.radiowaves.left.and.right")
                                 .font(.system(size: 17, weight: .semibold))
@@ -41,6 +38,7 @@ struct FindRingView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .onAppear { locator.requestPermission() }
+            .fullScreenCover(isPresented: $finding) { FindNearbyView(model: model) }
         }
     }
 

@@ -84,8 +84,8 @@ struct SegmentedGauge<Center: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: Double = 0
 
-    private static let sweep = 0.75
-    private static let start = Angle.degrees(135)
+    private static var sweep: Double { 0.75 }
+    private static var start: Angle { .degrees(135) }
     private let gapFraction = 0.018
 
     var body: some View {

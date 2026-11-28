@@ -22,8 +22,8 @@ struct RingGauge<Center: View>: View {
     @State private var pulse = false
 
     /// Open arc: 270°, gap at the bottom.
-    private static let sweep = 0.75
-    private static let start = Angle.degrees(135)
+    private static var sweep: Double { 0.75 }
+    private static var start: Angle { .degrees(135) }
 
     var body: some View {
         ZStack {

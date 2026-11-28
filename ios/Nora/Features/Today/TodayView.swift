@@ -149,8 +149,9 @@ struct Digest: View {
 
     var body: some View {
         sentence
-            .font(.title3)
-            .lineSpacing(2)
+            .font(.system(size: 26, weight: .regular, design: .serif))
+            .tracking(-0.25)
+            .lineSpacing(3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
     }
@@ -183,10 +184,10 @@ struct Digest: View {
 
     private func advice(_ readiness: Int) -> String {
         switch readiness {
-        case 85...: "You're primed — a good day to push."
+        case 85...: "Primed. A good day to push."
         case 70..<85: "Steady. Train as planned."
         case 60..<70: "Keep it light today."
-        default: "Your body is asking for rest."
+        default: "Rest. Your body is asking for it."
         }
     }
 }

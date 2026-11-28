@@ -9,15 +9,15 @@ import UIKit
 /// variant tuned for contrast on paper-white.
 nonisolated enum Palette {
     // MARK: Surfaces
-    static let canvas = dynamic(dark: 0x0A0B0E, light: 0xF6F5F2)
-    static let surface = dynamic(dark: 0x15171C, light: 0xFFFFFF)
-    static let surfaceRaised = dynamic(dark: 0x1C1F26, light: 0xFFFFFF)
+    static let canvas = dynamic(dark: 0x0F0F0F, light: 0xF5F3EF)
+    static let surface = dynamic(dark: 0x191918, light: 0xEDEBE6)
+    static let surfaceRaised = dynamic(dark: 0x242422, light: 0xEAE9E6)
     static let hairline = dynamic(dark: 0xFFFFFF, darkAlpha: 0.07, light: 0x000000, lightAlpha: 0.07)
 
     // MARK: Text
-    static let textPrimary = dynamic(dark: 0xF4F3F0, light: 0x14151A)
-    static let textSecondary = dynamic(dark: 0xF4F3F0, darkAlpha: 0.72, light: 0x14151A, lightAlpha: 0.66)
-    static let textTertiary = dynamic(dark: 0xF4F3F0, darkAlpha: 0.52, light: 0x14151A, lightAlpha: 0.50)
+    static let textPrimary = dynamic(dark: 0xF2F1EE, light: 0x161615)
+    static let textSecondary = dynamic(dark: 0xF2F1EE, darkAlpha: 0.70, light: 0x161615, lightAlpha: 0.62)
+    static let textTertiary = dynamic(dark: 0xF2F1EE, darkAlpha: 0.50, light: 0x161615, lightAlpha: 0.46)
 
     // MARK: Metric hues
     static let readiness = dynamic(dark: 0x7FD3A2, light: 0x2E8A57)   // sage
