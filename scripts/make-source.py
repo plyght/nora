@@ -26,7 +26,7 @@ source = {
         "developerName": "plyght",
         "subtitle": "Your ring, live.",
         "localizedDescription": "A native, local-first client for your smart ring: live heart rate, sleep, recovery and activity.",
-        "iconURL": f"https://raw.githubusercontent.com/{a.repo}/{a.tag}/ios/Nora/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+        "iconURL": f"https://raw.githubusercontent.com/{a.repo}/{a.tag}/ios/Nora/Assets.xcassets/AppIcon.appiconset/icon.png",
         "versions": [{
             "version": a.version,
             "buildVersion": a.build,

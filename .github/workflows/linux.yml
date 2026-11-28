@@ -7,14 +7,14 @@ on:
       - 'core/**'
       - 'desktop/core/**'
       - 'desktop/linux/**'
-      - 'ios/Nora/Assets.xcassets/AppIcon.appiconset/icon-1024.png'
+      - 'ios/Nora/Assets.xcassets/AppIcon.appiconset/icon.png'
   pull_request:
     paths:
       - '.github/workflows/linux.yml'
       - 'core/**'
       - 'desktop/core/**'
       - 'desktop/linux/**'
-      - 'ios/Nora/Assets.xcassets/AppIcon.appiconset/icon-1024.png'
+      - 'ios/Nora/Assets.xcassets/AppIcon.appiconset/icon.png'
   workflow_dispatch:
 
 permissions:
