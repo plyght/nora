@@ -2,8 +2,9 @@
 import Foundation
 
 /// Mirrors the live feed onto a Live Activity (Lock Screen + Dynamic Island).
-/// Updates are throttled: at most every 5 s, or sooner when the displayed number
-/// changes, which keeps well inside ActivityKit's update budget.
+/// Updates are throttled to keep well inside ActivityKit's update budget: a push
+/// when BPM moves by 2+ (at most every 5 s), right away when streaming or staleness
+/// flips, and a 45 s heartbeat otherwise.
 final class LiveActivityController {
     var enabled = UserDefaults.standard.object(forKey: "liveActivity.enabled") as? Bool ?? true {
         didSet {
@@ -15,6 +16,7 @@ final class LiveActivityController {
     private var activity: Activity<LiveHeartAttributes>?
     private var lastPush = Date.distantPast
     private var lastState: LiveHeartAttributes.ContentState?
+    private var lastStale = false
 
     func update(bpm: Double?, stress: Double?, hrv: Double?, readingAt: Date?, streaming: Bool, finish: RingFinish) {
         guard enabled, let bpm, let readingAt, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -29,20 +31,35 @@ final class LiveActivityController {
                 attributes: attrs, content: .init(state: state, staleDate: .now.addingTimeInterval(120)))
             lastPush = .now
             lastState = state
+            lastStale = Self.isStale(readingAt, now: .now)
             return
         }
-        let changed = state.bpm != lastState?.bpm || state.hrv != lastState?.hrv
-            || state.stress != lastState?.stress || state.streaming != lastState?.streaming
-        guard changed, Date.now.timeIntervalSince(lastPush) >= (state.streaming ? 1 : 0) else {
-            if Date.now.timeIntervalSince(lastPush) < 5 { return }
-            return push(state, to: activity)
-        }
-        push(state, to: activity)
+        // HRV, stress and the reading time change on every beat; they ride along
+        // with a push but never trigger one on their own.
+        let now = Date.now
+        let sincePush = now.timeIntervalSince(lastPush)
+        let stale = Self.isStale(readingAt, now: now)
+        let flipped = state.streaming != lastState?.streaming || stale != lastStale
+        let bpmMoved = lastState.map { abs(state.bpm - $0.bpm) >= Self.bpmStep } ?? true
+        guard flipped || (bpmMoved && sincePush >= Self.minInterval) || sincePush >= Self.heartbeat else { return }
+        push(state, stale: stale, to: activity)
     }
 
-    private func push(_ state: LiveHeartAttributes.ContentState, to activity: Activity<LiveHeartAttributes>) {
+    /// Smallest BPM change worth a push.
+    private static let bpmStep = 2
+    /// No more than one number update every this many seconds.
+    private static let minInterval: TimeInterval = 5
+    /// Refresh at least this often while updates keep arriving, so the time stays current.
+    private static let heartbeat: TimeInterval = 45
+
+    private static func isStale(_ readingAt: Date, now: Date) -> Bool {
+        now.timeIntervalSince(readingAt) > 30
+    }
+
+    private func push(_ state: LiveHeartAttributes.ContentState, stale: Bool, to activity: Activity<LiveHeartAttributes>) {
         lastPush = .now
         lastState = state
+        lastStale = stale
         Task { await activity.update(.init(state: state, staleDate: .now.addingTimeInterval(120))) }
     }
 
