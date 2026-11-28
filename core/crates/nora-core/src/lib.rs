@@ -319,6 +319,88 @@ pub struct SyncReport {
     pub events_synced: u32,
     pub inserted: u32,
     pub next_cursor: u32,
+    /// Measurement features read at the start of this sync (see
+    /// [`SYNC_CHECKED_FEATURES`]); a feature whose status could not be read is
+    /// omitted.
+    pub features: Vec<RingFeatureStatus>,
+}
+
+/// One ring measurement feature as seen at the start of a sync.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RingFeatureStatus {
+    /// Feature id (`0x02` daytime HR, `0x03` exercise HR, `0x04` SpO2, `0x08`
+    /// resting HR).
+    pub feature: u8,
+    /// Mode as read, before any change (`0` off, `1` automatic, `2` requested,
+    /// `3` connected-live).
+    pub mode: u8,
+    pub subscription: u8,
+    /// Nora switched this feature from OFF to AUTOMATIC during this sync.
+    pub enabled_by_nora: bool,
+}
+
+/// Features each sync reads and reports, in order.
+pub const SYNC_CHECKED_FEATURES: [u8; 4] = [
+    oura_protocol::protocol::feature::RESTING_HR,
+    oura_protocol::protocol::feature::SPO2,
+    oura_protocol::protocol::feature::DAYTIME_HR,
+    oura_protocol::protocol::feature::EXERCISE_HR,
+];
+
+/// Whether sync should switch `feature` on. A normally paired ring runs resting HR
+/// and SpO2 in AUTOMATIC — they feed the nocturnal pipeline (overnight HRV, sleep
+/// periods, SpO2) — but a factory-reset ring paired only by Nora can have them OFF,
+/// and then records no night at all. Only OFF is ever changed (to AUTOMATIC); a
+/// feature the user or the official app set to anything else is left alone, and
+/// daytime / exercise HR are only reported.
+fn sync_should_enable_feature(feature: u8, mode: u8) -> bool {
+    use oura_protocol::protocol::{feature, feature_mode};
+    matches!(feature, feature::RESTING_HR | feature::SPO2) && mode == feature_mode::OFF
+}
+
+/// Read (and, per [`sync_should_enable_feature`], repair) the sync-checked
+/// features, reporting each as `feature_status:<id>:<mode>:<subscription>` (or
+/// `feature_status:<id>:unavailable`) and `feature_enabled:<id>` /
+/// `feature_enable_failed:<id>:<error>` through `progress`. Never fails the sync.
+async fn check_sync_features<T: Transport>(
+    client: &OuraClient<T>,
+    progress: &dyn SyncProgressListener,
+) -> Vec<RingFeatureStatus> {
+    use oura_protocol::protocol::feature_mode;
+    let mut features = Vec::new();
+    for id in SYNC_CHECKED_FEATURES {
+        let status = match client.feature_status(id).await {
+            Ok(status) => status,
+            Err(_) => {
+                progress.on_progress(format!("feature_status:{id}:unavailable"), 0, 0);
+                continue;
+            }
+        };
+        progress.on_progress(
+            format!("feature_status:{id}:{}:{}", status.mode, status.subscription),
+            0,
+            0,
+        );
+        let mut enabled_by_nora = false;
+        if sync_should_enable_feature(id, status.mode) {
+            match client.set_feature_mode(id, feature_mode::AUTOMATIC).await {
+                Ok(()) => {
+                    enabled_by_nora = true;
+                    progress.on_progress(format!("feature_enabled:{id}"), 0, 0);
+                }
+                Err(error) => {
+                    progress.on_progress(format!("feature_enable_failed:{id}:{error}"), 0, 0)
+                }
+            }
+        }
+        features.push(RingFeatureStatus {
+            feature: id,
+            mode: status.mode,
+            subscription: status.subscription,
+            enabled_by_nora,
+        });
+    }
+    features
 }
 
 /// What a successful [`RingSession::pair`] installed.
@@ -825,6 +907,7 @@ impl RingSession {
         progress.on_progress(sleep_check, 0, 0);
         let serial = client.serial().await.unwrap_or_else(|_| "unknown".into());
         let info = client.firmware().await.ok();
+        let features = check_sync_features(&client, progress.as_ref()).await;
         drop(commands);
 
         // Mutex<Store> keeps the future Send across the drain's awaits (rusqlite's
@@ -922,6 +1005,7 @@ impl RingSession {
             events_synced: outcome.events_synced,
             inserted: inserted.into_inner(),
             next_cursor: outcome.next_cursor,
+            features,
         })
     }
 }
@@ -1094,6 +1178,97 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn sync_enables_only_off_resting_hr_and_spo2() {
+        use oura_protocol::protocol::{feature, feature_mode};
+        assert!(sync_should_enable_feature(feature::RESTING_HR, feature_mode::OFF));
+        assert!(sync_should_enable_feature(feature::SPO2, feature_mode::OFF));
+        for mode in [feature_mode::AUTOMATIC, feature_mode::REQUESTED, feature_mode::CONNECTED_LIVE, 7] {
+            assert!(!sync_should_enable_feature(feature::RESTING_HR, mode));
+            assert!(!sync_should_enable_feature(feature::SPO2, mode));
+        }
+        for id in [feature::DAYTIME_HR, feature::EXERCISE_HR, feature::RESEARCH_DATA] {
+            assert!(!sync_should_enable_feature(id, feature_mode::OFF));
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_feature_check_reports_and_enables_off_features() {
+        use oura_protocol::protocol::feature;
+        // Ring: resting HR OFF, SpO2 AUTOMATIC, daytime HR OFF, exercise HR silent.
+        struct FeatureRing {
+            tx: broadcast::Sender<Vec<u8>>,
+            writes: Mutex<Vec<Vec<u8>>>,
+        }
+        impl BleWriter for FeatureRing {
+            fn write(&self, data: Vec<u8>) {
+                self.writes.lock().unwrap().push(data.clone());
+                // Extended request: [0x2f, len, sub-op, feature, ...]
+                if data.first() != Some(&0x2f) || data.len() < 4 {
+                    return;
+                }
+                let id = data[3];
+                match data[2] {
+                    0x20 => {
+                        let mode = match id {
+                            feature::SPO2 => 1,
+                            feature::EXERCISE_HR => return,
+                            _ => 0,
+                        };
+                        let _ = self.tx.send(vec![0x2f, 0x06, 0x21, id, mode, 0, 0, 0x02]);
+                    }
+                    0x22 => {
+                        let _ = self.tx.send(vec![0x2f, 0x03, 0x23, id, 0x00]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (tx, _) = broadcast::channel(64);
+        let ring = Arc::new(FeatureRing { tx: tx.clone(), writes: Mutex::new(Vec::new()) });
+        let client = OuraClient::new(FfiTransport { tx, writer: ring.clone() })
+            .with_quiet(std::time::Duration::from_millis(20));
+        struct Log(Mutex<Vec<String>>);
+        impl SyncProgressListener for Log {
+            fn on_progress(&self, stage: String, _: u64, _: u32) {
+                self.0.lock().unwrap().push(stage);
+            }
+        }
+        let log = Log(Mutex::new(Vec::new()));
+        let features = check_sync_features(&client, &log).await;
+        assert_eq!(
+            features,
+            vec![
+                RingFeatureStatus { feature: 8, mode: 0, subscription: 2, enabled_by_nora: true },
+                RingFeatureStatus { feature: 4, mode: 1, subscription: 2, enabled_by_nora: false },
+                RingFeatureStatus { feature: 2, mode: 0, subscription: 2, enabled_by_nora: false },
+            ]
+        );
+        let log = log.0.into_inner().unwrap();
+        assert_eq!(
+            log,
+            [
+                "feature_status:8:0:2",
+                "feature_enabled:8",
+                "feature_status:4:1:2",
+                "feature_status:2:0:2",
+                "feature_status:3:unavailable",
+            ]
+        );
+        let mode_writes: Vec<_> = ring
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|w| w.get(2) == Some(&0x22))
+            .cloned()
+            .collect();
+        assert_eq!(
+            mode_writes,
+            vec![oura_protocol::protocol::req_set_feature_mode(feature::RESTING_HR, 1)]
+        );
     }
 
     #[test]
