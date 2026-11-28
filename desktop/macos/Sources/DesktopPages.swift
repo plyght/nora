@@ -132,7 +132,7 @@ struct SleepPage: View {
             nightSignal(night.heartRateIsInBedPulse ? "Heart rate in bed" : "Heart rate",
                         highlight: night.lowestHR.map { "Lowest \(Format.number($0)) bpm" },
                         values: night.heartRate, tint: Palette.heart, unit: "bpm")
-            Divider().overlay(Palette.hairline)
+            Spacer().frame(height: 6) // space, not a hairline
             nightSignal("HRV", highlight: night.averageHRV.map { "Average \(Format.number($0)) ms" },
                         values: night.hrv, tint: Palette.readiness, unit: "ms")
         }
@@ -437,7 +437,7 @@ struct RingPage: View {
                 row("Last sync", Format.relative(model.connection.lastSync))
                 row("Last seen", Format.relative(model.locator.lastSeen))
                 row("Signal", signalQuality)
-                Divider().overlay(Palette.hairline)
+                Spacer().frame(height: 6) // space, not a hairline
                 Picker("In the background", selection: Binding(
                     get: { model.connection.backgroundMode }, set: { model.connection.backgroundMode = $0 }
                 )) {
@@ -508,7 +508,7 @@ struct RingPage: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(selected == nil || model.busy || (!mint && Keychain.normalized(key) == nil))
             }
-            Divider().overlay(Palette.hairline)
+            Spacer().frame(height: 6) // space, not a hairline
             HStack {
                 Text("Already using Nora on your iPhone?").font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                 SettingsLink { Text("Connect your iPhone…") }

@@ -113,7 +113,7 @@ struct DesktopRelayPairingSection: View {
                             .accessibilityLabel("Pairing code \(code.map { String($0) }.joined(separator: " "))")
                         Text("Works once. Pairing closes \(pairing.expires.formatted(.relative(presentation: .named))).")
                             .font(NoraFont.caption)
-                            .foregroundStyle(Palette.textTertiary)
+                            .foregroundStyle(Palette.textSecondary)
                     }
                 }
                 .padding(.vertical, 4)
