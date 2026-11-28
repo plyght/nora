@@ -120,12 +120,16 @@ struct TrendCard: View {
         .padding(.horizontal, Layout.gutter)
     }
 
+    /// Whole days, at least a week, ending with the latest: a mark by `.day` fills
+    /// (or centres in) its day, so the range has to include all of the last one,
+    /// or the newest bar spills over the axis labels.
     private var xDomain: ClosedRange<Date> {
         let calendar = Calendar.current
-        let end = calendar.startOfDay(for: days.last?.date ?? .now).addingTimeInterval(86_400 * 0.5)
+        let lastDay = calendar.startOfDay(for: days.last?.date ?? .now)
         let span = max(days.count, 7)
-        let start = calendar.date(byAdding: .day, value: -(span - 1), to: calendar.startOfDay(for: end)) ?? end
-        return start.addingTimeInterval(-86_400 * 0.5)...end
+        let start = calendar.date(byAdding: .day, value: -(span - 1), to: lastDay) ?? lastDay
+        let end = calendar.date(byAdding: .day, value: 1, to: lastDay) ?? lastDay
+        return start...end
     }
 
     private var chart: some View {
@@ -171,7 +175,7 @@ struct TrendCard: View {
         }
         .chartXAxis {
             AxisMarks(values: .stride(by: .day, count: days.count > 14 ? 7 : 3)) { _ in
-                AxisValueLabel(format: .dateTime.month(.abbreviated).day()).foregroundStyle(Palette.textTertiary)
+                AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true).foregroundStyle(Palette.textTertiary)
             }
         }
     }
