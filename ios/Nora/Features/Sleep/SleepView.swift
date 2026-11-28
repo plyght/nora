@@ -68,6 +68,7 @@ struct SleepView: View {
     @ViewBuilder
     private func sections(_ night: SleepNight, score: Score, snapshot: HealthSnapshot) -> some View {
         VStack(spacing: Layout.headerGap) {
+            HStack { AskNoraButton(topic: .sleep); Spacer(minLength: 0) }
             SectionHeader(title: "Stages",
                           detail: "\(night.start.formatted(.dateTime.hour().minute())) – \(night.end.formatted(.dateTime.hour().minute()))")
             Card {

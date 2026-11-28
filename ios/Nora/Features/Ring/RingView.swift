@@ -36,6 +36,7 @@ struct RingView: View {
                     dataSection
                     if developerTools { developerSection }
                 }
+                Section("Intelligence") { IntelligenceSettingsRow() }
                 aboutSection
                 forgetSection
             }

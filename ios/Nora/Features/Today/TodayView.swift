@@ -21,8 +21,12 @@ struct TodayView: View {
                             .padding(.horizontal, Layout.gutter)
                     }
                     if let snapshot = model.snapshot, let day {
-                        Digest(day: day, baselines: snapshot.hasPersonalBaseline ? snapshot.baselines : nil)
-                            .padding(.horizontal, Layout.textInset)
+                        // The model writes the sentence (tap to ask about the day); the
+                        // template Digest shows instantly until then, or when signed out.
+                        IntelligentSummary(day: day, snapshot: snapshot) {
+                            Digest(day: day, baselines: snapshot.hasPersonalBaseline ? snapshot.baselines : nil)
+                        }
+                        .padding(.horizontal, Layout.textInset)
                         hero(day)
                             .staggered(1)
                         content(day, snapshot: snapshot)

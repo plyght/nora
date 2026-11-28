@@ -66,6 +66,7 @@ struct ActivityView: View {
     @ViewBuilder
     private func sections(_ a: ActivityDay, day: DayRecord, snapshot: HealthSnapshot) -> some View {
         VStack(spacing: Layout.headerGap) {
+            HStack { AskNoraButton(topic: .activity); Spacer(minLength: 0) }
             SectionHeader(title: "Movement", detail: "By hour")
             Card {
                 IntensityChart(values: a.intensity)
