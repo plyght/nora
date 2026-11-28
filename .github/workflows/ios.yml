@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a release with this version (e.g. 0.2.0); leave empty for a plain build"
+        required: false
+        default: ""
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -112,6 +117,8 @@ jobs:
           VERSION_ARGS=()
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION_ARGS=(MARKETING_VERSION="${GITHUB_REF_NAME#v}" CURRENT_PROJECT_VERSION="${{ github.run_number }}")
+          elif [[ -n "${{ inputs.release }}" ]]; then
+            VERSION_ARGS=(MARKETING_VERSION="${{ inputs.release }}" CURRENT_PROJECT_VERSION="${{ github.run_number }}")
           fi
           xcodebuild build "${VERSION_ARGS[@]}" \
             -project ios/Nora.xcodeproj -scheme Nora -configuration Release \
@@ -131,8 +138,9 @@ jobs:
           path: Nora-unsigned.ipa
 
   release:
-    name: Publish release (tags only)
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish release
+    # A pushed v* tag, or a manual run given a version (which creates the tag).
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release != '')
     runs-on: ubuntu-latest
     needs: ipa
     permissions:
@@ -142,15 +150,25 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Nora-unsigned-ipa
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="${{ inputs.release }}"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
       - name: Build AltStore/SideStore source
         run: |
           mv Nora-unsigned.ipa Nora.ipa
           python3 scripts/make-source.py \
-            --version "${GITHUB_REF_NAME#v}" --build "${{ github.run_number }}" \
-            --ipa Nora.ipa --repo "${{ github.repository }}" --tag "$GITHUB_REF_NAME" > source.json
+            --version "${{ steps.version.outputs.version }}" --build "${{ github.run_number }}" \
+            --ipa Nora.ipa --repo "${{ github.repository }}" --tag "${{ steps.version.outputs.tag }}" > source.json
           cat source.json
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Nora ${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
           files: |
             Nora.ipa
             source.json
