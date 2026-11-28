@@ -156,6 +156,16 @@ impl RelayClient {
         "Could not reach the HTTPS relay".to_owned()
     }
 
+    /// The paired iPhone's tailnet address and the pairing token, for a phone
+    /// connection (`http://<iphone>:8743`); `None` for a separate HTTPS relay.
+    pub(crate) fn phone_pairing(&self) -> Option<(Ipv4Addr, String)> {
+        Url::parse(&self.url)
+            .ok()
+            .as_ref()
+            .and_then(phone_origin)
+            .map(|ip| (ip, self.token.clone()))
+    }
+
     pub fn with_ipv4(&self, ipv4: Ipv4Addr) -> Result<Self, DesktopError> {
         Self::new(&self.url, &self.token, Some(ipv4))
     }
@@ -324,6 +334,8 @@ fn phone_agent(_: Ipv4Addr) -> Result<ureq::Agent, DesktopError> {
 
 #[cfg(target_os = "linux")]
 mod phone;
+#[cfg(target_os = "linux")]
+pub(crate) mod push;
 
 pub(crate) fn tailnet_ipv4(address: Ipv4Addr) -> bool {
     let [a, b, ..] = address.octets();
@@ -434,8 +446,18 @@ pub(crate) struct RelayPoller {
     /// The last history failure, kept apart so a successful live poll (every
     /// second) doesn't wipe it before anyone can read it.
     pub history_error: Option<String>,
+    /// The listener for the iPhone's pushes (phone connections), stopped with the poller.
+    pub push: Option<tokio::task::AbortHandle>,
     pub next_live: Instant,
     pub next_history: Instant,
+}
+
+impl Drop for RelayPoller {
+    fn drop(&mut self) {
+        if let Some(push) = self.push.take() {
+            push.abort();
+        }
+    }
 }
 
 impl RelayPoller {
@@ -447,6 +469,7 @@ impl RelayPoller {
             live_pending: false,
             history_pending: false,
             history_error: None,
+            push: None,
             next_live: now,
             next_history: now,
         }

@@ -769,7 +769,37 @@ impl Worker {
                 }
             });
         }
-        self.relay = Some(RelayPoller::new(client));
+        let pairing = client.phone_pairing();
+        let mut poller = RelayPoller::new(client);
+        // A phone connection: also listen for what the iPhone pushes on every wake,
+        // so readings keep arriving while its app is in the background.
+        #[cfg(target_os = "linux")]
+        if let Some((phone, token)) = pairing {
+            let events = self.event_tx.clone();
+            let epoch = self.epoch;
+            poller.push = Some(
+                tokio::spawn(async move {
+                    let Some(local) = discovery::local_phone_address(phone).await else {
+                        return;
+                    };
+                    relay::push::listen(local, phone, token, move |pushed| {
+                        let _ = events.send(match pushed {
+                            relay::push::Pushed::Live(live) => {
+                                Event::RelayLive(epoch, Ok(Some(live)))
+                            }
+                            relay::push::Pushed::History(history) => {
+                                Event::RelayHistory(epoch, Ok(Some(history)))
+                            }
+                        });
+                    })
+                    .await;
+                })
+                .abort_handle(),
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = pairing;
+        self.relay = Some(poller);
         self.poll_relay();
     }
 
