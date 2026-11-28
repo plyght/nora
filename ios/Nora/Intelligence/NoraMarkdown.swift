@@ -1,0 +1,52 @@
+import SwiftUI
+
+/// Renders an assistant reply. The one place markdown is drawn, so a richer
+/// renderer (e.g. Textual's `StructuredText`) can replace it later in one edit.
+/// Blocks come from `MarkdownBlocks`; inline styling from Foundation's parser.
+/// While streaming, unfinished syntax (an open `**` or fence) simply shows as text
+/// until it closes, so nothing above the growing tail changes shape.
+struct NoraMarkdown: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(MarkdownBlocks.parse(text).enumerated()), id: \.offset) { _, block in
+                view(for: block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func view(for block: MarkdownBlock) -> some View {
+        switch block {
+        case .paragraph(let s):
+            Text(Self.inline(s))
+        case .heading(let s):
+            Text(Self.inline(s)).fontWeight(.semibold)
+        case .bullet(let s, let level):
+            item(marker: Text(verbatim: "•").foregroundStyle(Palette.textTertiary), text: s, level: level)
+        case .numbered(let s, let marker, let level):
+            item(marker: Text(verbatim: marker).monospacedDigit().foregroundStyle(Palette.textSecondary), text: s, level: level)
+        case .code(let s):
+            Text(verbatim: s)
+                .font(.system(.callout, design: .monospaced))
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.surface, in: .rect(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private func item(marker: Text, text: String, level: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            marker.frame(minWidth: 14, alignment: .leading)
+            Text(Self.inline(text))
+        }
+        .padding(.leading, CGFloat(level) * 16)
+    }
+
+    static func inline(_ s: String) -> AttributedString {
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(s)
+    }
+}
