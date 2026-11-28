@@ -354,6 +354,11 @@ struct RingCard: View {
     /// tenth of the frame clear on every side, so the ring never reaches an edge.
     private static let ringSide: CGFloat = 176
 
+    /// The 3D ring is built once the sheet has finished opening: creating the
+    /// SceneKit view mid-presentation made the sheet stutter on its way up.
+    @State private var showRing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
@@ -379,10 +384,20 @@ struct RingCard: View {
             .padding(.vertical, Self.inset)
             .padding(.leading, Self.inset)
 
-            Ring3DView(finish: finish, shape: shape, usSize: usSize, interactive: false,
-                       modelRevision: modelRevision, turnDuration: 20)
-                .ringEdgeFade()
+            ZStack {
+                if showRing {
+                    Ring3DView(finish: finish, shape: shape, usSize: usSize, interactive: false,
+                               modelRevision: modelRevision, turnDuration: 20)
+                        .ringEdgeFade()
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+            }
                 .frame(width: Self.ringSide, height: Self.ringSide)
+                .task {
+                    guard !showRing else { return }
+                    try? await Task.sleep(for: .milliseconds(420))
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .easeOut(duration: 0.35)) { showRing = true }
+                }
                 // The ring sits ~10% inside its frame, so this leaves the same visual
                 // gap to the card's edge as the text inset on the left.
                 .padding(.trailing, Self.inset - Self.ringSide * 0.1)

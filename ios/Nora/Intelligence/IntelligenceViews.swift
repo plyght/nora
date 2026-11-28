@@ -242,7 +242,7 @@ struct AskNoraPopover: View {
     }
 }
 
-/// Set once per tab: tapping any `Card` inside offers to ask Nora about it.
+/// Set once per tab: tapping a section title inside offers to ask Nora about it.
 struct AskNoraAction {
     let topic: AskTopic
     let zoom: Namespace.ID
@@ -291,10 +291,11 @@ private struct AskNoraTap: ViewModifier {
 
     func body(content: Content) -> some View {
         if let action {
-            content
+            Button { asking = true } label: { content.contentShape(.rect) }
+                .buttonStyle(.pressable)
+                .accessibilityHint("Ask Nora about this")
                 .matchedTransitionSource(id: source, in: action.zoom)
-                .onTapGesture { asking = true }
-                .popover(isPresented: $asking, arrowEdge: .top) {
+                .popover(isPresented: $asking, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
                     AskNoraPopover(topic: action.topic) { question in
                         asking = false
                         action.ask(question, source)

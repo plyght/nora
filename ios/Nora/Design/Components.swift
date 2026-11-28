@@ -51,15 +51,13 @@ enum ChartStyle {
 struct Card<Content: View>: View {
     var padding: CGFloat = Layout.cardPadding
     @ViewBuilder var content: Content
-    @Environment(\.askNora) private var askNora
 
     var body: some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.surface, in: .rect(cornerRadius: Layout.cardRadius, style: .continuous))
-            .contentShape(.rect(cornerRadius: Layout.cardRadius, style: .continuous))
-            .askNoraOnTap(askNora)
+
     }
 }
 
@@ -69,10 +67,14 @@ struct SectionHeader: View {
     let title: String
     var detail: String?
     var action: (() -> Void)?
+    @Environment(\.askNora) private var askNora
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
+            // On a tab with Ask Nora, the title is the way in: tap it to ask about
+            // this section (the dropdown hangs right under the title).
             Text(title).font(NoraFont.title).foregroundStyle(Palette.textPrimary)
+                .askNoraOnTap(askNora)
             Spacer()
             if let detail {
                 if let action {
