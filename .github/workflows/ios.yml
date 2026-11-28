@@ -2,6 +2,11 @@ name: iOS
 
 on:
   push:
+    # Desktop-only changes don't touch the iPhone app.
+    paths-ignore:
+      - 'desktop/**'
+      - '.github/workflows/linux.yml'
+      - '.github/workflows/icons.yml'
   pull_request:
   workflow_dispatch:
     inputs:
@@ -11,7 +16,9 @@ on:
         default: ""
 
 concurrency:
-  group: ios-${{ github.ref }}
+  # Per event: a push supersedes an earlier push, but never cancels a manual
+  # (release) run on the same branch.
+  group: ios-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
