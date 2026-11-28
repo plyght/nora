@@ -57,6 +57,7 @@ targets:
     platform: iOS
     sources:
       - path: Nora
+        excludes: ["**/*.md"]
       - path: Shared
     dependencies:
       - target: NoraCore

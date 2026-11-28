@@ -30,6 +30,8 @@ final class AppModel {
     let updates = UpdateChecker()
     let connection = RingConnection()
     let live = LiveFeed()
+    /// Nora Intelligence (ChatGPT plan): daily summary and Ask Nora.
+    let intelligence = Intelligence()
 
     // Persisted preferences.
     var finish: RingFinish {

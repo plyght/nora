@@ -15,6 +15,7 @@ struct NoraApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                .environment(model.intelligence)
                 .ringFinish(model.finish)
                 .task { await model.load() }
         }
