@@ -17,6 +17,10 @@ struct TodayView: View {
                 VStack(spacing: 24) {
                     ScreenHeader(title: (day?.date ?? .now).formatted(.dateTime.weekday(.wide)),
                                  date: day?.date ?? .now, showRing: $showRing)
+                    if model.needsRingSetup {
+                        RingSetupBanner { model.setUpRing() }
+                            .padding(.horizontal, 16)
+                    }
                     if let snapshot = model.snapshot, let day {
                         DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
                             .padding(.horizontal, 16)
@@ -255,5 +259,36 @@ struct EmptyState: View {
         }
         .padding(40)
         .padding(.top, 60)
+    }
+}
+
+
+/// Shown when the ring isn't registered with iOS (the setup sheet was dismissed):
+/// without it, Nora can't stay connected or come back after a swipe-away.
+private struct RingSetupBanner: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Palette.textPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(Palette.surfaceRaised, in: .circle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Set up your ring").font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.textPrimary)
+                    Text("Lets Nora stay connected in the background.")
+                        .font(.footnote).foregroundStyle(Palette.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.textTertiary)
+            }
+            .padding(14)
+            .background(Palette.surface, in: .rect(cornerRadius: 22, style: .continuous))
+        }
+        .buttonStyle(.pressable)
     }
 }

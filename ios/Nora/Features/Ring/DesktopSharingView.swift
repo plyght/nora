@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 struct DesktopSharingView: View {
     @Environment(AppModel.self) private var model
     @State private var browser: NWBrowser?
-    @State private var discovered: [DesktopRelayCandidate] = []
+    @State private var discovered: [RelayCandidate] = []
     @State private var finding = true
     @State private var connecting = false
     @State private var importing = false
@@ -90,7 +90,12 @@ struct DesktopSharingView: View {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                             .foregroundStyle(Palette.textTertiary)
                     } label: {
-                        Label(Self.displayName(candidate.endpoint), systemImage: "desktopcomputer")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(Self.displayName(candidate.endpoint), systemImage: "desktopcomputer")
+                            Text(candidate.displayHost)
+                                .font(.footnote)
+                                .foregroundStyle(Palette.textSecondary)
+                        }
                     }
                 }
                 .foregroundStyle(Palette.textPrimary)
@@ -194,16 +199,15 @@ struct DesktopSharingView: View {
         finding = true
         let service = NWBrowser(for: .bonjourWithTXTRecord(type: "_nora-relay._tcp", domain: nil), using: .tcp)
         service.browseResultsChangedHandler = { results, _ in
-            let addresses = results.compactMap { result -> DesktopRelayCandidate? in
-                guard case .bonjour(let record) = result.metadata, let endpoint = record["endpoint"],
-                      let address = RelayPublisher.Configuration(endpoint: endpoint, token: "").url,
-                      address.port == 8443 else { return nil }
-                let ip = record["ipv4"].flatMap { DirectRelayHTTPS.isTailnetIPv4($0) ? $0 : nil }
-                return DesktopRelayCandidate(endpoint: address.absoluteString, ipv4: ip)
+            // Only relays at a Tailnet address on *.ts.net:8443 qualify; setup then
+            // connects straight to that address, never by public name.
+            let addresses = results.compactMap { result -> RelayCandidate? in
+                guard case .bonjour(let record) = result.metadata else { return nil }
+                return RelayCandidate(endpoint: record["endpoint"], ipv4: record["ipv4"])
             }
             Task { @MainActor in
                 discovered = Dictionary(grouping: addresses, by: \.endpoint).values
-                    .compactMap { $0.first(where: { $0.ipv4 != nil }) ?? $0.first }
+                    .compactMap(\.first)
                     .sorted { $0.endpoint < $1.endpoint }
                 if !discovered.isEmpty { finding = false }
             }
@@ -244,7 +248,3 @@ struct DesktopSharingView: View {
     }
 }
 
-private nonisolated struct DesktopRelayCandidate: Hashable, Sendable {
-    let endpoint: String
-    let ipv4: String?
-}
