@@ -7,7 +7,7 @@ use crate::{
     app::{Frame, Nora, columns, page_header, problem_line},
     components::{
         Icon, caption, card, card_header, changing,
-        charts::{BarSpec, bar_chart},
+        charts::{BarSpec, Scrub, bar_chart},
         empty, figure, label,
         rings::score_badge,
     },
@@ -223,6 +223,15 @@ impl Nora {
                             zero_based: true,
                             y_axis: false,
                             y_suffix: "",
+                            scrub: Some((
+                                Scrub::new("activity-movement", "", false),
+                                (0..slots)
+                                    .map(|slot| {
+                                        let minutes = slot * 24 * 60 / slots;
+                                        format!("{:02}:{:02}", minutes / 60, minutes % 60)
+                                    })
+                                    .collect(),
+                            )),
                         },
                     )),
             );

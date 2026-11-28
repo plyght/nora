@@ -10,7 +10,7 @@ use crate::{
     app::{ChartRange, Frame, Nora, columns, problem_line, unix_ms},
     components::{
         ButtonKind, Icon, button, card, card_header, changing,
-        charts::{LineSpec, line_chart},
+        charts::{LineSpec, Scrub, line_chart},
         icon, segmented, tile,
     },
     health,
@@ -235,7 +235,10 @@ impl Nora {
                     .into_any_element(),
                 ),
             ))
-            .child(line_chart(&t, spec));
+            .child(line_chart(
+                &t,
+                spec.scrub(Scrub::new("live-heart", "bpm", false)),
+            ));
 
         let hrv = snapshot
             .hrv

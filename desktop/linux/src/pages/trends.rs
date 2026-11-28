@@ -6,7 +6,7 @@ use crate::{
     app::{Frame, Nora, columns, problem_line},
     components::{
         Icon, card, card_header,
-        charts::{BarSpec, LineSpec, bar_chart, line_chart},
+        charts::{BarSpec, LineSpec, Scrub, bar_chart, line_chart},
         empty, figure, label, segmented,
     },
     health,
@@ -321,6 +321,7 @@ impl Nora {
             let low = present.iter().copied().fold(f64::INFINITY, f64::min);
             let high = present.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let baseline = trend.baseline(frame);
+            let units_for_scrub = trend.unit(&health::Units::from(&frame.snapshot.summary));
             let chart = if trend.bars() {
                 bar_chart(
                     &t,
@@ -335,6 +336,10 @@ impl Nora {
                         zero_based: true,
                         y_axis: true,
                         y_suffix: if trend == Trend::Sleep { "h" } else { "" },
+                        scrub: Some((
+                            Scrub::new(format!("trend-{trend:?}"), units_for_scrub, true),
+                            days.iter().map(|day| crate::app::short_date(day)).collect(),
+                        )),
                     },
                 )
             } else {
@@ -358,7 +363,13 @@ impl Nora {
                     .into_iter()
                     .map(|(index, label)| (index as f64, label))
                     .collect();
-                line_chart(&t, spec)
+                line_chart(
+                    &t,
+                    spec.scrub(
+                        Scrub::new(format!("trend-{trend:?}"), units_for_scrub, true)
+                            .named(days.iter().map(|day| crate::app::short_date(day)).collect()),
+                    ),
+                )
             };
             let stat = |name: &str, value: String| {
                 div()

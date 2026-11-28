@@ -9,7 +9,7 @@ use crate::{
     app::{ChartRange, Frame, Nora, Page, columns, page_header, problem_line, unix_seconds},
     components::{
         self, ButtonKind, Icon, button, caption, card, card_header, changing,
-        charts::{LineSpec, line_chart},
+        charts::{LineSpec, Scrub, line_chart},
         contributor, reveal,
         rings::{RingValue, score_rings},
         segmented, tile,
@@ -412,7 +412,10 @@ impl Nora {
             .when_some(stats, |this, stats| {
                 this.child(caption(&t, stats).mt(px(-12.0)))
             })
-            .child(line_chart(&t, spec));
+            .child(line_chart(
+                &t,
+                spec.scrub(Scrub::new("today-heart", "bpm", false)),
+            ));
         let stress_points: Vec<f64> = stress.iter().flatten().map(|(x, _)| *x).collect();
         let stress_span = match (stress_points.first(), stress_points.last()) {
             (Some(first), Some(last)) => last - first,
@@ -426,7 +429,10 @@ impl Nora {
             stress_spec.minimum_span = 20.0;
             body = body
                 .child(components::label(&t, "Stress").mt(px(8.0)))
-                .child(line_chart(&t, stress_spec));
+                .child(line_chart(
+                    &t,
+                    stress_spec.scrub(Scrub::new("today-stress", "", false)),
+                ));
         }
         body.into_any_element()
     }

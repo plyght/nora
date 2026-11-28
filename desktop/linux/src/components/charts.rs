@@ -3,9 +3,12 @@
 //! Plots are painted on a canvas; axis labels are ordinary text laid over it so they
 //! use the same font and colours as everything else.
 
+use std::{cell::RefCell, collections::HashMap};
+
 use gpui::{
-    Bounds, Corners, Div, FontWeight, Hsla, ParentElement, PathBuilder, PathStyle, Pixels, Point,
-    SharedString, StrokeOptions, Styled, Window, canvas, div, fill, point, px, relative, size,
+    Bounds, Corners, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    PathBuilder, PathStyle, Pixels, Point, SharedString, StatefulInteractiveElement, StrokeOptions,
+    Styled, Window, canvas, div, fill, point, px, relative, size,
 };
 use lyon::tessellation::{LineCap, LineJoin};
 
@@ -34,6 +37,132 @@ pub struct LineSpec {
     /// Smooth dense series; daily values are drawn straight with a dot per day.
     pub smooth: bool,
     pub dots: bool,
+    /// Scrubbing: hover or drag across the chart to read any moment.
+    pub scrub: Option<Scrub>,
+}
+
+/// How a scrubbed chart names itself and reads out a point.
+pub struct Scrub {
+    /// Unique per chart on screen (the hover position is kept under it).
+    pub id: SharedString,
+    pub unit: &'static str,
+    /// One value per day (dates without a time) rather than through a day.
+    pub daily: bool,
+    /// Names for index-based x values (trends: one per day); empty when x is a time.
+    pub names: Vec<String>,
+}
+
+impl Scrub {
+    pub fn new(id: impl Into<SharedString>, unit: &'static str, daily: bool) -> Self {
+        Self {
+            id: id.into(),
+            unit,
+            daily,
+            names: Vec::new(),
+        }
+    }
+
+    pub fn named(mut self, names: Vec<String>) -> Self {
+        self.names = names;
+        self
+    }
+}
+
+thread_local! {
+    /// Where the pointer is over each scrubbed chart, as a fraction of its width.
+    static HOVER: RefCell<HashMap<SharedString, f32>> = RefCell::new(HashMap::new());
+    /// Each scrubbed chart's plot bounds from its last paint, to place the pointer.
+    static PLOTS: RefCell<HashMap<SharedString, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+}
+
+fn hover(id: &SharedString) -> Option<f32> {
+    HOVER.with(|hover| hover.borrow().get(id).copied())
+}
+
+fn remember_plot(id: &SharedString, bounds: Bounds<Pixels>) {
+    PLOTS.with(|plots| {
+        plots.borrow_mut().insert(id.clone(), bounds);
+    });
+}
+
+/// The plot area: tracks the pointer for scrubbing and lays the readout over it.
+fn plot_area(
+    t: &Theme,
+    height: f32,
+    plot: impl IntoElement,
+    scrub: Option<&SharedString>,
+    readout: Option<(f32, String)>,
+) -> gpui::AnyElement {
+    let base = div().relative().flex_1().h(px(height)).child(plot);
+    let Some(id) = scrub.cloned() else {
+        return base.into_any_element();
+    };
+    let leave = id.clone();
+    let overlay = readout.map(|(fraction, label)| {
+        // A small pill above the plot at the reading, kept inside the chart.
+        div()
+            .absolute()
+            .top(px(-26.0))
+            .left(relative(fraction.clamp(0.12, 0.88)))
+            .ml(px(-70.0))
+            .w(px(140.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(8.0))
+                    .bg(t.raised)
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_features(tabular())
+                    .text_color(t.text)
+                    .child(label),
+            )
+    });
+    base.id(id.clone())
+        .children(overlay)
+        .on_mouse_move(move |event, window, _| {
+            let Some(bounds) = PLOTS.with(|plots| plots.borrow().get(&id).copied()) else {
+                return;
+            };
+            if !bounds.contains(&event.position) && hover(&id).is_none() {
+                return;
+            }
+            let fraction = ((event.position.x - bounds.left()) / bounds.size.width).clamp(0.0, 1.0);
+            let changed = hover(&id).is_none_or(|old| (old - fraction).abs() > 0.002);
+            if changed {
+                HOVER.with(|hover| {
+                    hover.borrow_mut().insert(id.clone(), fraction);
+                });
+                window.refresh();
+            }
+        })
+        .on_hover(move |hovered, window, _| {
+            if !*hovered {
+                HOVER.with(|hover| {
+                    hover.borrow_mut().remove(&leave);
+                });
+                window.refresh();
+            }
+        })
+        .into_any_element()
+}
+
+fn moment(x: f64, daily: bool) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(x as i64, 0)
+        .single()
+        .map(|time| {
+            if daily {
+                time.format("%a %-d %b").to_string()
+            } else {
+                time.format("%-I:%M %p").to_string()
+            }
+        })
+        .unwrap_or_default()
 }
 
 impl LineSpec {
@@ -52,7 +181,13 @@ impl LineSpec {
             decimals: 0,
             smooth: true,
             dots: false,
+            scrub: None,
         }
+    }
+
+    pub fn scrub(mut self, scrub: Scrub) -> Self {
+        self.scrub = Some(scrub);
+        self
     }
 }
 
@@ -317,9 +452,47 @@ pub fn line_chart(t: &Theme, spec: LineSpec) -> Div {
     let smooth = spec.smooth;
     let dots = spec.dots;
     let series = spec.series;
+    let scrub_id = spec.scrub.as_ref().map(|scrub| scrub.id.clone());
+    // The reading under the pointer: the nearest sample to it.
+    let scrubbed = spec.scrub.as_ref().and_then(|scrub| {
+        let fraction = hover(&scrub.id)?;
+        let target = x0 + (x1 - x0) * f64::from(fraction);
+        visible
+            .iter()
+            .min_by(|a, b| (a.0 - target).abs().total_cmp(&(b.0 - target).abs()))
+            .copied()
+    });
+    let readout = spec.scrub.as_ref().zip(scrubbed).map(|(scrub, (x, y))| {
+        let value = format!("{y:.prec$}", prec = spec.decimals);
+        let unit = if scrub.unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", scrub.unit)
+        };
+        (
+            ((x - x0) / (x1 - x0)) as f32,
+            format!(
+                "{value}{unit} · {}",
+                if scrub.names.is_empty() {
+                    moment(x, scrub.daily)
+                } else {
+                    scrub
+                        .names
+                        .get(x.round() as usize)
+                        .cloned()
+                        .unwrap_or_default()
+                }
+            ),
+        )
+    });
+    let cursor = t.text_secondary;
+    let paint_id = scrub_id.clone();
     let plot = canvas(
         move |_, _, _| (),
         move |bounds, _, window, _| {
+            if let Some(id) = &paint_id {
+                remember_plot(id, bounds);
+            }
             if let Some(reference) = reference {
                 dashed_line(window, bounds, reference, reference_color);
             }
@@ -378,6 +551,19 @@ pub fn line_chart(t: &Theme, spec: LineSpec) -> Div {
                 dot(window, *last, 5.0, surface);
                 dot(window, *last, 3.5, color);
             }
+            // Scrubbing: a cursor down the plot and a ringed dot on the reading.
+            if let Some(reading) = scrubbed {
+                let at = to_point(reading);
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(at.x - px(0.75), bounds.top()),
+                        size(px(1.5), bounds.size.height),
+                    ),
+                    cursor,
+                ));
+                dot(window, at, 6.0, surface);
+                dot(window, at, 4.0, color);
+            }
         },
     )
     .size_full();
@@ -387,7 +573,7 @@ pub fn line_chart(t: &Theme, spec: LineSpec) -> Div {
         .child(
             div()
                 .flex()
-                .child(div().relative().flex_1().h(px(height)).child(plot))
+                .child(plot_area(t, height, plot, scrub_id.as_ref(), readout))
                 .child(y_axis(t, &ticks, lo, hi, height, spec.decimals, "")),
         )
         .child(x_axis(t, labels))
@@ -405,6 +591,8 @@ pub struct BarSpec {
     /// Hide the numeric y-axis when the values have no meaningful unit.
     pub y_axis: bool,
     pub y_suffix: &'static str,
+    /// Scrubbing: hover a bar to read it; `labels` names each bar in the readout.
+    pub scrub: Option<(Scrub, Vec<String>)>,
 }
 
 pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
@@ -456,9 +644,40 @@ pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
         .map(|value| ((value - lo) / (hi - lo)) as f32);
     let highlight_last = spec.highlight_last;
     let zero_skip = spec.zero_based;
+    let scrub_id = spec.scrub.as_ref().map(|(scrub, _)| scrub.id.clone());
+    let scrubbed = spec.scrub.as_ref().and_then(|(scrub, _)| {
+        let fraction = hover(&scrub.id)?;
+        let index = ((fraction * count as f32) as usize).min(count - 1);
+        values
+            .get(index)
+            .copied()
+            .flatten()
+            .map(|value| (index, value))
+    });
+    let readout = spec
+        .scrub
+        .as_ref()
+        .zip(scrubbed)
+        .map(|((scrub, names), (index, value))| {
+            let unit = if scrub.unit.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", scrub.unit)
+            };
+            let name = names.get(index).cloned().unwrap_or_default();
+            (
+                (index as f32 + 0.5) / count as f32,
+                format!("{}{unit} · {name}", crate::health::grouped(value)),
+            )
+        });
+    let scrubbed_index = scrubbed.map(|(index, _)| index);
+    let paint_id = scrub_id.clone();
     let plot = canvas(
         move |_, _, _| (),
         move |bounds, _, window, _| {
+            if let Some(id) = &paint_id {
+                remember_plot(id, bounds);
+            }
             // Only the zero line under the bars; no gridlines (as on iPhone).
             grid_lines(window, bounds, &[0.0], hairline);
             let slot = bounds.size.width / count as f32;
@@ -478,7 +697,10 @@ pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
                             point(x, bounds.bottom() - bar_height),
                             size(width, bar_height),
                         ),
-                        if !highlight_last || Some(index) == last {
+                        // While scrubbing, the bar under the pointer is the bright one.
+                        if scrubbed_index
+                            .map_or(!highlight_last || Some(index) == last, |at| at == index)
+                        {
                             color
                         } else {
                             quiet
@@ -504,7 +726,7 @@ pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
         .child(
             div()
                 .flex()
-                .child(div().relative().flex_1().h(px(height)).child(plot))
+                .child(plot_area(t, height, plot, scrub_id.as_ref(), readout))
                 .child(if spec.y_axis {
                     y_axis(t, &ticks, lo, hi, height, spec.decimals, spec.y_suffix)
                 } else {

@@ -13,7 +13,7 @@ use crate::{
     app::{Confirmation, Frame, Nora, problem_line, unix_ms},
     components::{
         ButtonKind, body, button, caption, card,
-        charts::{LineSpec, line_chart},
+        charts::{LineSpec, Scrub, line_chart},
         disclosure, divider,
         qr::qr_code,
         row, segmented, switch, value_text,
@@ -161,7 +161,11 @@ impl Nora {
             spec.gap = 6.0 * 3600.0;
             spec.minimum_span = 40.0;
             spec.x_labels = vec![(start, "7 days ago".into()), (now, "Now".into())];
-            section = section.child(div().pb(px(8.0)).child(line_chart(&t, spec)));
+            section = section.child(
+                div()
+                    .pb(px(8.0))
+                    .child(line_chart(&t, spec.scrub(Scrub::new("battery", "%", true)))),
+            );
         }
         if let Some(sync) = snapshot.last_sync_unix_ms.and_then(health::clock) {
             section = section

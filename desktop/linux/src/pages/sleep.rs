@@ -8,7 +8,7 @@ use crate::{
     app::{Frame, Nora, columns, page_header, problem_line},
     components::{
         Icon, caption, card, card_header, changing,
-        charts::{LineSpec, hypnogram, line_chart, resample},
+        charts::{LineSpec, Scrub, hypnogram, line_chart, resample},
         empty, figure, label,
         rings::score_badge,
     },
@@ -348,7 +348,10 @@ fn vitals_charts(frame: &Frame<'_>, night: &Value) -> Vec<AnyElement> {
                         .into_any_element(),
                     ),
                 ))
-                .child(line_chart(&t, spec))
+                .child(line_chart(
+                    &t,
+                    spec.scrub(Scrub::new(format!("sleep-{key}"), unit, false)),
+                ))
                 .into_any_element(),
         );
     }
