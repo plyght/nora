@@ -50,7 +50,6 @@ struct ActivityView: View {
             }
             .frame(width: 228, height: 228)
 
-            SegmentHint(segments: model.selectedDay?.activityScore.contributors ?? [])
 
             HStack(spacing: 28) {
                 stat("Active", "\(Int(a.activeKcal)) kcal")

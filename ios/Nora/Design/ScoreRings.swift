@@ -193,21 +193,3 @@ struct SegmentedGauge<Center: View>: View {
             .rotation(Self.start)
     }
 }
-
-/// One quiet line under a segmented gauge: the weakest factor, and how to explore.
-struct SegmentHint: View {
-    let segments: [Contributor]
-
-    var body: some View {
-        if let weakest = segments.min(by: { $0.fraction < $1.fraction }) {
-            HStack(spacing: 6) {
-                Text("Held back by").foregroundStyle(Palette.textSecondary)
-                Text(weakest.title.lowercased()).foregroundStyle(Palette.textPrimary)
-                Text("· touch the ring to explore").foregroundStyle(Palette.textTertiary)
-            }
-            .font(.footnote)
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-        }
-    }
-}

@@ -53,7 +53,6 @@ struct SleepView: View {
             }
             .frame(width: 228, height: 228)
 
-            SegmentHint(segments: score.contributors)
 
             HStack(spacing: 28) {
                 stat("Score", score.value.map(String.init) ?? "–")
