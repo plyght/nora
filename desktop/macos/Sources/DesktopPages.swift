@@ -233,20 +233,21 @@ struct ActivityPage: View {
 
 struct TrendsPage: View {
     let snapshot: HealthSnapshot?
-    @State private var range = 14
+    /// Days shown; chosen in the toolbar (the window owns it, so the subtitle can say it).
+    let range: Int
+
+    static let ranges = [14, 30, 90]
+    static func rangeName(_ days: Int) -> String {
+        days == 14 ? "Last 2 weeks" : days == 30 ? "Last month" : "Last 3 months"
+    }
+    static func shortName(_ days: Int) -> String {
+        days == 14 ? "2W" : days == 30 ? "1M" : "3M"
+    }
 
     var body: some View {
         if let snapshot, !snapshot.days.isEmpty {
             let baselines = snapshot.baselines
             let days = Array(snapshot.days.suffix(range))
-            Picker("Range", selection: $range) {
-                Text("2 weeks").tag(14)
-                Text("Month").tag(30)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .frame(maxWidth: .infinity, alignment: .leading)
             trend("Readiness", days, color: Palette.readiness, key: \.readinessValue)
             trend("Heart rate variability", days, color: Palette.readiness, key: \.hrv, unit: "ms", baseline: baselines.hrv)
             trend("Resting heart rate", days, color: Palette.heart, key: \.restingHR, unit: "bpm", baseline: baselines.restingHR)

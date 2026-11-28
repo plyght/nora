@@ -117,6 +117,7 @@ private enum Page: String, CaseIterable, Identifiable {
 private struct DesktopWindow: View {
     @Bindable var model: DesktopModel
     @State private var page: Page? = .today
+    @State private var trendRange = 14
 
     var body: some View {
         let current = page ?? .today
@@ -179,13 +180,14 @@ private struct DesktopWindow: View {
             } else {
                 empty("No activity for this day", symbol: "figure.walk")
             }
-        case .trends: TrendsPage(snapshot: model.snapshot)
+        case .trends: TrendsPage(snapshot: model.snapshot, range: trendRange)
         case .live: LivePage(model: model)
         case .ring: RingPage(model: model)
         }
     }
 
     private func subtitle(_ page: Page) -> String {
+        if page == .trends { return TrendsPage.rangeName(trendRange) }
         guard page.showsDay, let day = model.record else { return "" }
         return day.date.formatted(.dateTime.weekday(.wide).month(.wide).day())
     }
@@ -193,6 +195,13 @@ private struct DesktopWindow: View {
     @ToolbarContentBuilder
     private func toolbar(_ page: Page) -> some ToolbarContent {
         ToolbarItemGroup {
+            if page == .trends {
+                Picker("Range", selection: $trendRange) {
+                    ForEach(TrendsPage.ranges, id: \.self) { Text(TrendsPage.shortName($0)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .help("How far back the trends go")
+            }
             if page.showsDay, let days = model.snapshot?.days, !days.isEmpty {
                 let index = days.firstIndex { $0.id == model.record?.id } ?? days.count - 1
                 ControlGroup {
