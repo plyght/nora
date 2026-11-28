@@ -18,6 +18,8 @@ nonisolated final class LiveHeartRateStore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "nora.live-heart-rate", qos: .utility)
     private var database: OpaquePointer?
     private var insert: OpaquePointer?
+    /// Only touched on `queue`.
+    private var lastPrune: Date?
 
     init(url: URL) { self.url = url }
 
@@ -35,6 +37,24 @@ nonisolated final class LiveHeartRateStore: @unchecked Sendable {
             let status = sqlite3_step(insert)
             sqlite3_reset(insert)
             if status != SQLITE_DONE { RingTrace.record("Live history write failed code=\(status)") }
+            self.pruneIfDue()
+        }
+    }
+
+    /// Raw beats are only needed for the recent trace; the 5-minute bins feed the
+    /// 30-day chart. Drop anything older, at most once an hour. Runs on `queue`.
+    private func pruneIfDue() {
+        let now = Date.now
+        if let lastPrune, now.timeIntervalSince(lastPrune) < 3_600 { return }
+        lastPrune = now
+        let beatsCutoff = Self.milliseconds(now.addingTimeInterval(-86_400))
+        let binsCutoff = Self.milliseconds(now.addingTimeInterval(-30 * 86_400)) / 300_000
+        let sql = """
+            DELETE FROM live_beats WHERE captured_ms < \(beatsCutoff);
+            DELETE FROM live_heart_rate_bins WHERE bucket < \(binsCutoff);
+            """
+        if sqlite3_exec(database, sql, nil, nil, nil) != SQLITE_OK {
+            RingTrace.record("Live history prune failed code=\(sqlite3_errcode(database))")
         }
     }
 
