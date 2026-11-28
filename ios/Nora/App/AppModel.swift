@@ -72,35 +72,56 @@ final class AppModel {
 
     // MARK: Loading curtain
 
+    private var coverID = 0
+
     private func cover() {
         awaitingFirstData = true
         revealing = false
         coveredAt = .now
-        // Never leave it up: after a while, reveal whatever is there.
+        coverID += 1
+        let id = coverID
+        // Never leave it up: after a while, reveal whatever is there — but not while
+        // the ring is still visibly streaming history (a first sync can take a while).
         Task {
             try? await Task.sleep(for: .seconds(8))
+            while id == coverID, awaitingFirstData,
+                  SyncMeter.shared.isActive, SyncMeter.shared.stage != .building,
+                  Date.now.timeIntervalSince(coveredAt) < 180 {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard id == coverID else { return }
             firstDataArrived()
         }
     }
 
+    /// Pairing has started (after the system sheet): bring the curtain down over
+    /// onboarding, ring in place, so the first sync plays out on it.
+    func beginPairing() { cover() }
+
+    /// Pairing failed: lift the curtain straight back off onboarding.
+    func pairingFailed() {
+        coverID += 1
+        awaitingFirstData = false
+        revealing = false
+        SyncMeter.shared.end()
+    }
+
     private func firstDataArrived() {
-        guard awaitingFirstData, !revealing,
+        guard hasOnboarded, awaitingFirstData, !revealing,
               !ProcessInfo.processInfo.arguments.contains("-NoraHoldCurtain") else { return }
         // Hold briefly so a fast load still reads as a deliberate reveal, not a flash.
         let wait = max(0, 0.6 - Date.now.timeIntervalSince(coveredAt))
+        let id = coverID
         Task {
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-            guard awaitingFirstData, !revealing else { return }
+            guard id == coverID, awaitingFirstData, !revealing else { return }
             revealing = true
             try? await Task.sleep(for: RevealCurtain.duration)
+            guard id == coverID else { return }
             awaitingFirstData = false
             revealing = false
+            if !connection.isRunning || connection.phase == .live { SyncMeter.shared.end() }
         }
-    }
-
-    var selectedDay: DayRecord? {
-        guard let snapshot else { return nil }
-        return snapshot.days.first { $0.id == selectedDayID } ?? snapshot.today
     }
 
     // MARK: Loading

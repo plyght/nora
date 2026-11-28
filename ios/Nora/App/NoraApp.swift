@@ -44,9 +44,9 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // Covered from the moment pairing finishes (or a cold launch with nothing
+        // Covered from the moment pairing starts (or a cold launch with nothing
         // cached) until the first data is in; then the ring lifts the curtain away.
-        let curtained = model.hasOnboarded && model.awaitingFirstData
+        let curtained = model.awaitingFirstData
         let covered = curtained && !model.revealing
         ZStack {
             if model.hasOnboarded {
@@ -59,8 +59,8 @@ struct RootView: View {
             }
 
             if curtained {
-                RevealCurtain(lifted: model.revealing,
-                              label: model.mode == .ring ? "Reading your ring" : nil)
+                RevealCurtain(lifted: model.revealing, showsSync: model.mode != .demo)
+                    .transition(.opacity)
                     .zIndex(1)
             }
         }

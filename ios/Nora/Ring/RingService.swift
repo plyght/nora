@@ -35,17 +35,29 @@ final class RingService {
     func pair(existingKey: String?) async throws -> String {
         activity = .pairing
         defer { activity = .idle }
+        let meter = SyncMeter.shared
+        if existingKey != nil { meter.begin() }
+        do {
         return try await withSession { session in
             if let key = existingKey {
-                // A key from the official app: prove it authenticates by syncing.
+                // A key from the official app: prove it authenticates by syncing —
+                // which also pulls the ring's whole history in one go.
                 _ = try await session.sync(dbPath: Self.databaseURL.path, keyHex: key,
-                                           progress: ProgressBridge { _, _, _ in })
+                                           progress: ProgressBridge { stage, _, events in
+                                               meter.report(stage: stage, events: events)
+                                           })
                 try Keychain.saveKey(key)
+                UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
+                meter.building()
                 return "Ring"
             }
             let report = try await session.pair(existingKeyHex: nil)
             try Keychain.saveKey(report.keyHex)
             return report.serial
+        }
+        } catch {
+            meter.end()
+            throw error
         }
     }
 
@@ -56,12 +68,17 @@ final class RingService {
         guard let key = Keychain.loadKey() else { throw ServiceError.notPaired }
         guard activity == .idle else { throw ServiceError.busy }
         activity = .syncing("Connecting")
-        defer { activity = .idle }
+        SyncMeter.shared.begin()
+        defer {
+            activity = .idle
+            SyncMeter.shared.end()
+        }
         do {
             let report = try await withSession { session in
                 try await session.sync(dbPath: Self.databaseURL.path, keyHex: key,
                                        progress: ProgressBridge { [weak self] stage, _, events in
                                            self?.activity = .syncing(Self.describe(stage: stage, events: events))
+                                           SyncMeter.shared.report(stage: stage, events: events)
                                        })
             }
             lastError = nil

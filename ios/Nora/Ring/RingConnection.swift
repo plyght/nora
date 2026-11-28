@@ -148,18 +148,22 @@ final class RingConnection {
                     let sync = RingSession(writer: LinkWriter(link))
                     slot.set(sync)
                     phase = .syncing("Syncing")
+                    SyncMeter.shared.begin()
                     _ = try await sync.sync(
                         dbPath: RingService.databaseURL.path, keyHex: key,
                         progress: ProgressBridge { [weak self] stage, _, events in
+                            SyncMeter.shared.report(stage: stage, events: events)
                             guard stage == "sync", events > 0 else { return }
                             self?.phase = .syncing("Syncing \(events.formatted())")
                         })
+                    SyncMeter.shared.building()
                     lastSync = .now
                     lastError = nil
                     UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
                     syncRequested = false
                     locator?.ringStillConnected()
                     await onSynced()
+                    SyncMeter.shared.end()
                     finishWaiters()
                     }
                     if Task.isCancelled { break }
@@ -200,6 +204,7 @@ final class RingConnection {
                 if Task.isCancelled { break }
                 lastError = error.localizedDescription
                 phase = .retrying(error.localizedDescription)
+                SyncMeter.shared.end()
                 finishWaiters()
                 // A link that was up just dropped: retry immediately (iOS may already
                 // be auto-reconnecting). Only back off when connecting itself fails.
@@ -213,6 +218,7 @@ final class RingConnection {
             }
         }
         phase = .off
+        SyncMeter.shared.end()
         finishWaiters()
     }
 

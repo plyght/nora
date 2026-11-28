@@ -160,12 +160,17 @@ struct OnboardingView: View {
         do {
             // AccessorySetupKit first: it lets iOS bring the link back after a swipe-away.
             _ = try await model.accessories.register(knownPeripheral: RingService.peripheralID)
+            // From here the curtain takes over: onboarding dissolves around the ring
+            // and the first sync plays out on it.
+            withAnimation(Motion.resolve) { model.beginPairing() }
             _ = try await model.ring.pair(existingKey: key)
             success.toggle()
+            // The always-on link takes it from here (connect, sync, live).
             model.completeOnboarding(mode: .ring)
-            Task { await model.refresh() }
         } catch is CancellationError {
+            withAnimation(Motion.standard) { model.pairingFailed() }
         } catch {
+            withAnimation(Motion.standard) { model.pairingFailed() }
             self.error = error.localizedDescription
         }
     }
