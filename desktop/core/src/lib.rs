@@ -1,3 +1,4 @@
+pub mod ask;
 mod discovery;
 pub mod mcp;
 mod pairing;

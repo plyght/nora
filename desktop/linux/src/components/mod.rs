@@ -32,6 +32,7 @@ pub enum Icon {
     Phone,
     Bluetooth,
     HeartFilled,
+    Sparkles,
 }
 
 impl Icon {
@@ -50,6 +51,7 @@ impl Icon {
             Self::Phone => "icons/smartphone.svg",
             Self::Bluetooth => "icons/bluetooth.svg",
             Self::HeartFilled => "icons/heart-filled.svg",
+            Self::Sparkles => "icons/sparkles.svg",
         }
     }
 }

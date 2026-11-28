@@ -1,6 +1,7 @@
 //! One module per page. Each renders from the shared [`Frame`](crate::app::Frame).
 
 pub mod activity;
+pub mod ask;
 pub mod live;
 pub mod settings;
 pub mod sleep;

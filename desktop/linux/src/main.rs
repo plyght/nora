@@ -102,6 +102,7 @@ impl AssetSource for Assets {
             "info",
             "smartphone",
             "bluetooth",
+            "sparkles",
         );
         Ok(bytes.map(Cow::Borrowed))
     }

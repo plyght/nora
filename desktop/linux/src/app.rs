@@ -56,16 +56,18 @@ pub enum Page {
     Activity,
     Trends,
     Live,
+    Ask,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Today,
         Self::Sleep,
         Self::Activity,
         Self::Trends,
         Self::Live,
+        Self::Ask,
         Self::Settings,
     ];
 
@@ -76,6 +78,7 @@ impl Page {
             Self::Activity => "Activity",
             Self::Trends => "Trends",
             Self::Live => "Live",
+            Self::Ask => "Ask Nora",
             Self::Settings => "Settings",
         }
     }
@@ -87,6 +90,7 @@ impl Page {
             Self::Activity => Icon::Activity,
             Self::Trends => Icon::Trends,
             Self::Live => Icon::Live,
+            Self::Ask => Icon::Sparkles,
             Self::Settings => Icon::Settings,
         }
     }
@@ -155,6 +159,7 @@ pub struct Nora {
     opened: Instant,
     focus_handle: FocusHandle,
     pub pairing: Option<RelayPairing>,
+    pub ask: crate::pages::ask::AskState,
 }
 
 /// What every page needs for one frame.
@@ -236,6 +241,7 @@ impl Nora {
         settings_path: PathBuf,
     ) -> Self {
         let snapshot = Arc::new(desktop.snapshot());
+        let data_directory_for_ask = data_directory.clone();
         let inputs = Inputs {
             relay_url: cx.new(|cx| {
                 let mut input =
@@ -290,6 +296,10 @@ impl Nora {
             opened: Instant::now(),
             focus_handle: cx.focus_handle(),
             pairing: nora_desktop::local_relay_pairing().ok().flatten(),
+            ask: crate::pages::ask::AskState::new(
+                cx.new(|cx| TextInput::new(cx, "Ask anything", false)),
+                &data_directory_for_ask,
+            ),
         }
     }
 
@@ -695,6 +705,7 @@ impl Render for Nora {
             Page::Activity => self.activity(&frame, cx),
             Page::Trends => self.trends(&frame, cx),
             Page::Live => self.live(&frame, cx),
+            Page::Ask => self.ask_page(&frame, cx),
             Page::Settings => self.settings_page(&frame, cx),
         };
         let page = reveal(
