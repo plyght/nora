@@ -17,7 +17,6 @@ use crate::{
         disclosure, divider, row, segmented, switch, value_text,
     },
     health::{self, BatteryStatus},
-    pages::clock,
     theme::{Appearance, Theme, space, text},
 };
 
@@ -672,9 +671,6 @@ impl Nora {
         }
         if let Some(error) = &snapshot.error {
             details = details.child(row(&t, "Last error", Some(error.clone())));
-        }
-        if let Some(sync) = snapshot.last_sync_unix_ms {
-            details = details.child(row(&t, "Last sync", Some(clock(sync as f64 / 1000.0))));
         }
         details = details
             .child(label_row(&t, "Back up database"))

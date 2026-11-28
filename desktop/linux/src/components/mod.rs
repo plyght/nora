@@ -164,8 +164,7 @@ pub fn tile(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .min_w(px(112.0))
-        .flex_1()
+        .min_w_0()
         .child(
             div()
                 .flex()

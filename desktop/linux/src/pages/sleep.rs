@@ -1,5 +1,6 @@
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 use serde_json::Value;
 
@@ -7,7 +8,7 @@ use crate::{
     app::{Frame, Nora, columns, page_header, problem_line},
     components::{
         Icon, caption, card, card_header, changing,
-        charts::{LineSpec, hypnogram, line_chart},
+        charts::{LineSpec, hypnogram, line_chart, resample},
         empty, figure, label,
     },
     health,
@@ -63,8 +64,7 @@ impl Nora {
             facts.push(("Fell asleep in".into(), format!("{latency:.0} min")));
         }
         let hero = card(&t)
-            .h_full()
-            .justify_between()
+            .when(frame.columns > 1, |this| this.h_full())
             .child(card_header(
                 &t,
                 "Asleep",
@@ -102,11 +102,13 @@ impl Nora {
                     ))
                     .children(stage_bar(frame, night)),
             )
+            .when(frame.columns > 1, |this| this.child(div().flex_1()))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(space(4.0))
+                    .pt(space(1.0))
                     .children(facts.into_iter().map(|(name, value)| {
                         div()
                             .flex()
@@ -133,7 +135,7 @@ impl Nora {
                     Metric::Sleep,
                     &format!("sleep-contributors-{}", day.date),
                 )
-                .h_full()
+                .when(frame.columns > 1, |this| this.h_full())
                 .into_any_element(),
             ],
         ));
@@ -302,9 +304,9 @@ fn vitals_charts(frame: &Frame<'_>, night: &Value) -> Vec<AnyElement> {
             continue;
         }
         let average = values.iter().sum::<f64>() / values.len() as f64;
-        let mut spec = LineSpec::new(samples, (start, end), color);
+        let mut spec = LineSpec::new(resample(&samples, 900.0), (start, end), color);
         spec.height = 110.0;
-        spec.gap = 1_800.0;
+        spec.gap = 2_700.0;
         spec.minimum_span = span;
         spec.decimals = decimals;
         spec.x_labels = vec![(start, clock(start)), (end, clock(end))];

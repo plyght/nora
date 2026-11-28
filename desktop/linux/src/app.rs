@@ -185,22 +185,8 @@ pub fn open(cx: &mut App, desktop: Desktop, data_directory: PathBuf) -> gpui::Re
         icon,
         ..Default::default()
     };
-    let window = cx.open_window(options, |window, cx| {
+    cx.open_window(options, |window, cx| {
         cx.new(|cx| Nora::new(window, cx, desktop, data_directory, settings, settings_path))
-    })?;
-    // Some software Vulkan stacks read the first X11 events off the shared connection
-    // before GPUI's event source sees them, which can leave the first frame unpresented
-    // until the next input. A no-op title update produces a fresh event and unsticks it.
-    window.update(cx, |_, window, cx| {
-        cx.spawn_in(window, async move |_, cx| {
-            for delay in [150, 400, 1000] {
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-                let _ = cx.update(|window, _| window.set_window_title("Nora"));
-            }
-        })
-        .detach();
     })?;
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {

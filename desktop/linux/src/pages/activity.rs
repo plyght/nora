@@ -82,7 +82,7 @@ impl Nora {
             facts.push(("Distance", format!("{:.1}", distance / 1000.0), "km"));
         }
         let hero = card(&t)
-            .h_full()
+            .when(frame.columns > 1, |this| this.h_full())
             .justify_between()
             .child(card_header(
                 &t,
@@ -141,7 +141,7 @@ impl Nora {
                     Metric::Activity,
                     &format!("activity-contributors-{}", day.date),
                 )
-                .h_full()
+                .when(frame.columns > 1, |this| this.h_full())
                 .into_any_element(),
             ],
         ));
@@ -176,6 +176,7 @@ impl Nora {
                             decimals: 0,
                             zero_based: true,
                             y_axis: false,
+                            y_suffix: "",
                         },
                     )),
             );

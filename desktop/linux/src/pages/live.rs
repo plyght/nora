@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, FontWeight, IntoElement, ParentElement,
-    SharedString, Styled, Transformation, div, px, size,
+    SharedString, Styled, Transformation, div, prelude::FluentBuilder as _, px, size,
 };
 use nora_desktop::{Command, Phase, Snapshot};
 
@@ -244,7 +244,7 @@ impl Nora {
             .stress
             .or_else(|| last.and_then(|reading| reading.stress));
         let extras = card(&t)
-            .h_full()
+            .when(frame.columns > 1, |this| this.h_full())
             .child(card_header(
                 &t,
                 if fresh {
@@ -256,8 +256,8 @@ impl Nora {
             ))
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
+                    .grid()
+                    .grid_cols(2)
                     .gap(space(3.0))
                     .child(tile(
                         &t,
@@ -297,7 +297,11 @@ impl Nora {
             )
             .child(columns(
                 frame,
-                vec![hero.h_full().into_any_element(), extras.into_any_element()],
+                vec![
+                    hero.when(frame.columns > 1, |this| this.h_full())
+                        .into_any_element(),
+                    extras.into_any_element(),
+                ],
             ))
             .child(trace)
             .into_any_element()

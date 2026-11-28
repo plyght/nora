@@ -303,7 +303,7 @@ impl Nora {
                     }))
             }));
         card(&t)
-            .h_full()
+            .when(frame.columns > 1, |this| this.h_full())
             .child(card_header(&t, "Scores", None))
             .child(
                 div()
@@ -336,7 +336,7 @@ impl Nora {
             metric,
             &format!("contributors-{date}-{metric:?}"),
         )
-        .h_full()
+        .when(frame.columns > 1, |this| this.h_full())
     }
 
     fn heart_card(&mut self, frame: &Frame<'_>, date: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -515,7 +515,7 @@ impl Nora {
         }
         let option = |glyph: Icon, heading: &str, detail: &str, action: AnyElement| {
             card(&t)
-                .h_full()
+                .when(frame.columns > 1, |this| this.h_full())
                 .gap(space(1.0))
                 .child(
                     div()
@@ -689,5 +689,15 @@ pub fn vitals_card(frame: &Frame<'_>, night: &serde_json::Value, title: &str) ->
     ));
     card(&t)
         .child(card_header(&t, title.to_owned(), None))
-        .child(div().flex().flex_wrap().gap(space(3.0)).children(tiles))
+        .child(
+            div()
+                .grid()
+                .grid_cols(if frame.columns > 1 {
+                    tiles.len() as u16
+                } else {
+                    3
+                })
+                .gap(space(3.0))
+                .children(tiles),
+        )
 }

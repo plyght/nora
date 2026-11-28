@@ -56,6 +56,37 @@ impl LineSpec {
     }
 }
 
+/// Averages a dense series into `step`-wide buckets (keeps gaps as gaps).
+pub fn resample(series: &[Option<(f64, f64)>], step: f64) -> Vec<Option<(f64, f64)>> {
+    let mut out: Vec<Option<(f64, f64)>> = Vec::new();
+    let mut bucket: Option<(i64, f64, f64, u32)> = None;
+    let flush = |bucket: &mut Option<(i64, f64, f64, u32)>, out: &mut Vec<Option<(f64, f64)>>| {
+        if let Some((_, x, y, count)) = bucket.take() {
+            out.push(Some((x / f64::from(count), y / f64::from(count))));
+        }
+    };
+    for sample in series {
+        match sample {
+            Some((x, y)) => {
+                let key = (x / step).floor() as i64;
+                if bucket.is_some_and(|(current, ..)| current != key) {
+                    flush(&mut bucket, &mut out);
+                }
+                let entry = bucket.get_or_insert((key, 0.0, 0.0, 0));
+                entry.1 += x;
+                entry.2 += y;
+                entry.3 += 1;
+            }
+            None => {
+                flush(&mut bucket, &mut out);
+                out.push(None);
+            }
+        }
+    }
+    flush(&mut bucket, &mut out);
+    out
+}
+
 /// "Nice" y ticks covering `[min, max]`: about three steps of 1, 2, 2.5 or 5 × 10ⁿ.
 pub fn nice_ticks(min: f64, max: f64, minimum_span: f64) -> Vec<f64> {
     let (mut lo, mut hi) = (min, max);
@@ -127,7 +158,15 @@ fn x_axis(t: &Theme, labels: Vec<(f32, String)>) -> Div {
         .child(div().w(px(Y_GUTTER)).flex_none())
 }
 
-fn y_axis(t: &Theme, ticks: &[f64], lo: f64, hi: f64, height: f32, decimals: usize) -> Div {
+fn y_axis(
+    t: &Theme,
+    ticks: &[f64],
+    lo: f64,
+    hi: f64,
+    height: f32,
+    decimals: usize,
+    suffix: &str,
+) -> Div {
     div()
         .relative()
         .w(px(Y_GUTTER))
@@ -135,7 +174,7 @@ fn y_axis(t: &Theme, ticks: &[f64], lo: f64, hi: f64, height: f32, decimals: usi
         .flex_none()
         .children(ticks.iter().map(|tick| {
             let fraction = ((tick - lo) / (hi - lo)) as f32;
-            axis_text(t, format_tick(*tick, decimals))
+            axis_text(t, format!("{}{suffix}", format_tick(*tick, decimals)))
                 .absolute()
                 .left(px(10.0))
                 .top(px((1.0 - fraction) * height - 7.0))
@@ -353,7 +392,7 @@ pub fn line_chart(t: &Theme, spec: LineSpec) -> Div {
             div()
                 .flex()
                 .child(div().relative().flex_1().h(px(height)).child(plot))
-                .child(y_axis(t, &ticks, lo, hi, height, spec.decimals)),
+                .child(y_axis(t, &ticks, lo, hi, height, spec.decimals, "")),
         )
         .child(x_axis(t, labels))
 }
@@ -369,6 +408,7 @@ pub struct BarSpec {
     pub zero_based: bool,
     /// Hide the numeric y-axis when the values have no meaningful unit.
     pub y_axis: bool,
+    pub y_suffix: &'static str,
 }
 
 pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
@@ -400,11 +440,16 @@ pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
     }
     let ticks = nice_ticks(min, max, 1.0);
     let lo = *ticks.first().unwrap_or(&min);
-    let hi = ticks
-        .last()
-        .copied()
-        .filter(|hi| *hi > lo)
-        .unwrap_or(lo + 1.0);
+    let hi = if spec.y_axis {
+        ticks
+            .last()
+            .copied()
+            .filter(|hi| *hi > lo)
+            .unwrap_or(lo + 1.0)
+    } else {
+        // No axis to line up with: the tallest bar uses the full height.
+        (max * 1.04).max(lo + 1.0)
+    };
     let fractions: Vec<f32> = ticks
         .iter()
         .map(|tick| ((tick - lo) / (hi - lo)) as f32)
@@ -473,7 +518,7 @@ pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
                 .flex()
                 .child(div().relative().flex_1().h(px(height)).child(plot))
                 .child(if spec.y_axis {
-                    y_axis(t, &ticks, lo, hi, height, spec.decimals)
+                    y_axis(t, &ticks, lo, hi, height, spec.decimals, spec.y_suffix)
                 } else {
                     div().w(px(Y_GUTTER)).flex_none()
                 }),

@@ -321,6 +321,7 @@ impl Nora {
                         decimals: 0,
                         zero_based: true,
                         y_axis: true,
+                        y_suffix: if trend == Trend::Sleep { "h" } else { "" },
                     },
                 )
             } else {
