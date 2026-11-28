@@ -181,12 +181,12 @@ private extension View {
             // the bottom blur runs under the tab bar and fades out above it.
             .overlay {
                 VStack(spacing: 0) {
-                    // Same strength, a longer ramp: eases in more gradually.
                     GlurView(radius: 10, offset: 0, interpolation: 1, direction: .up)
-                        .frame(height: 100)
+                        .frame(height: 64)
                     Spacer(minLength: 0)
-                    GlurView(radius: 12, offset: 0, interpolation: 1, direction: .down)
-                        .frame(height: 150)
+                    // Just under the tab bar and a touch above it.
+                    GlurView(radius: 10, offset: 0, interpolation: 1, direction: .down)
+                        .frame(height: 112)
                 }
                 .ignoresSafeArea()
                 .allowsHitTesting(false)

@@ -350,7 +350,14 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
 
     @State private var dragX: CGFloat?
     @State private var holding = false
+    /// Decided on the first movement: sideways slides the lens, up/down is
+    /// left to the scroll view.
+    @State private var axis: Axis?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The lens following a finger, and settling when let go (tab bar feel).
+    private static var follow: Animation { .interactiveSpring(response: 0.16, dampingFraction: 0.86) }
+    private static var settle: Animation { .spring(response: 0.34, dampingFraction: 0.82) }
 
     var body: some View {
         GeometryReader { geo in
@@ -359,7 +366,6 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
             let index = options.firstIndex(of: selection) ?? 0
             let restX = slot * (CGFloat(index) + 0.5)
             let lensX = min(max(dragX ?? restX, slot / 2), geo.size.width - slot / 2)
-
             let lensWidth = slot - (track ? 6 : 0)
             let lensHeight = geo.size.height - (track ? 6 : 0)
 
@@ -373,7 +379,6 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
                     .glassEffect(.regular, in: .capsule)
                     .position(x: lensX, y: geo.size.height / 2)
                     .opacity(holding ? 0 : 1)
-                    .animation(dragX == nil ? Motion.momentum : nil, value: lensX)
                     .accessibilityHidden(true)
 
                 HStack(spacing: 0) {
@@ -389,34 +394,41 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
                     }
                 }
 
-                // While held: a clear glass lens over the options, refracting and
-                // magnifying what's under it as it slides, as the tab bar does.
+                // While sliding: a clear glass lens over the options, refracting
+                // and magnifying what's under it, as the tab bar does.
                 Color.clear
                     .frame(width: lensWidth, height: lensHeight)
-                    .glassEffect(.clear.interactive(), in: .capsule)
-                    .scaleEffect(holding && !reduceMotion ? 1.14 : 0.9)
+                    .glassEffect(.clear, in: .capsule)
+                    .scaleEffect(holding && !reduceMotion ? 1.12 : 0.92)
                     .opacity(holding ? 1 : 0)
                     .position(x: lensX, y: geo.size.height / 2)
-                    .animation(dragX == nil ? Motion.momentum : nil, value: lensX)
-                    .animation(Motion.quick, value: holding)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            // Hold, then slide: a brief hold first so vertical scrolling is never caught.
-            .gesture(
-                LongPressGesture(minimumDuration: 0.18)
-                    .sequenced(before: DragGesture(minimumDistance: 0))
-                    .onChanged { value in
-                        guard case .second(true, let drag) = value else { return }
-                        holding = true
-                        guard let drag else { return }
-                        dragX = drag.location.x
+            // Slides as soon as the finger moves sideways; vertical swipes scroll.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { drag in
+                        if axis == nil {
+                            axis = abs(drag.translation.width) > abs(drag.translation.height) ? .horizontal : .vertical
+                        }
+                        guard axis == .horizontal else { return }
+                        withAnimation(Self.follow) {
+                            holding = true
+                            dragX = drag.location.x
+                        }
                         let i = min(max(Int(drag.location.x / slot), 0), count - 1)
                         if options[i] != selection { selection = options[i] }
                     }
-                    .onEnded { _ in
-                        holding = false
-                        withAnimation(Motion.momentum) { dragX = nil }
+                    .onEnded { drag in
+                        defer { axis = nil }
+                        guard axis == .horizontal else { return }
+                        let i = min(max(Int(drag.location.x / slot), 0), count - 1)
+                        withAnimation(Self.settle) {
+                            selection = options[i]
+                            dragX = nil
+                            holding = false
+                        }
                     }
             )
         }
@@ -425,6 +437,6 @@ struct GlassSelector<Option: Hashable, Label: View>: View {
     }
 
     private func choose(_ option: Option) {
-        withAnimation(Motion.momentum) { selection = option }
+        withAnimation(Self.settle) { selection = option }
     }
 }

@@ -369,13 +369,14 @@ struct RingCard: View {
                 .foregroundStyle(.white.opacity(0.72))
                 .lineLimit(1)
                 Spacer(minLength: 0)
-                HStack(spacing: 14) {
+                // One fact per line, so neither ever truncates.
+                VStack(alignment: .leading, spacing: 4) {
                     if let battery {
                         Label("\(battery)%", systemImage: BatterySummary.symbol(for: battery))
                             .labelStyle(.titleAndIcon)
                     }
                     if let connection {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 7) {
                             Circle().fill(connected ? Palette.readiness : .white.opacity(0.4)).frame(width: 7, height: 7)
                             Text(connection)
                         }
@@ -384,7 +385,7 @@ struct RingCard: View {
                 }
                 .font(NoraFont.callout.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.9))
-                .lineLimit(1)
+                .fixedSize()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.vertical, Self.inset)
