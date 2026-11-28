@@ -20,7 +20,7 @@ nonisolated enum Scoring {
     // MARK: Sleep
 
     static func sleep(_ night: SleepNight?, baselines: Baselines) -> Score {
-        guard let n = night, n.totalSleep > 3600 else { return .empty }
+        guard let n = night, n.totalSleep > 3600 || n.coreScore != nil else { return .empty }
         let hours = n.totalSleep / 3600
         let contributors = [
             Contributor(title: "Total sleep", value: Format.duration(n.totalSleep),
