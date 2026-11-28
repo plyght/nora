@@ -205,6 +205,10 @@ struct ScreenHeader: View {
     let title: String
     var date: Date? = .now
     @Binding var showRing: Bool
+    /// The line under the title when there's no date (e.g. Trends' range). The
+    /// line is always there, so every tab's header has the same height and
+    /// switching tabs never moves the title, heart rate or ring.
+    var subtitle: String? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var choosingDay = false
@@ -272,6 +276,12 @@ struct ScreenHeader: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Palette.textSecondary)
                     .contentTransition(.numericText())
+            } else {
+                Text(subtitle ?? " ")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.textSecondary)
+                    .contentTransition(.opacity)
+                    .accessibilityHidden(subtitle == nil)
             }
         }
         .contentShape(.rect)

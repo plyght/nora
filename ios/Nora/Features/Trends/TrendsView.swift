@@ -11,7 +11,8 @@ struct TrendsView: View {
             Atmosphere(mood: Palette.temperature, intensity: 0.4, height: 0.5)
             ScrollView {
                 VStack(spacing: 20) {
-                    ScreenHeader(title: "Trends", date: nil, showRing: $showRing)
+                    ScreenHeader(title: "Trends", date: nil, showRing: $showRing,
+                                 subtitle: range == 14 ? "Last 2 weeks" : "Last month")
                     GlassSelector(options: [14, 30], selection: $range, height: 44, track: true) { days, selected in
                         Text(days == 14 ? "2 weeks" : "Month")
                             .font(NoraFont.label)
