@@ -72,6 +72,11 @@ struct TrendCard: View {
         days.compactMap { d in d[keyPath: value].map { TimedValue(date: d.date, value: $0) } }
     }
 
+    /// The reading under the finger, snapped to its day.
+    private var scrubbed: TimedValue? {
+        selected.flatMap { s in points.first { Calendar.current.isDate($0.date, inSameDayAs: s) } }
+    }
+
     private func fmt(_ v: Double?) -> String { signed ? Format.signed(v, digits: digits) : Format.number(v, digits: digits) }
 
     var body: some View {
@@ -88,7 +93,7 @@ struct TrendCard: View {
                             .font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textTertiary)
                     }
                 }
-                let shown = selected.flatMap { s in points.first { Calendar.current.isDate($0.date, inSameDayAs: s) } } ?? points.last
+                let shown = scrubbed ?? points.last
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Figure(value: fmt(shown?.value), unit: unit, size: 30, animatesValue: true)
                     if let shown {
@@ -133,7 +138,7 @@ struct TrendCard: View {
             ForEach(points) { p in
                 if bars {
                     BarMark(x: .value("day", p.date, unit: .day), y: .value(title, p.value))
-                        .foregroundStyle(metric.tint.opacity(0.8))
+                        .foregroundStyle(metric.tint.opacity(scrubbed == nil || scrubbed?.date == p.date ? 0.8 : 0.3))
                         .clipShape(.rect(cornerRadius: 3))
                 } else {
                     LineMark(x: .value("day", p.date, unit: .day), y: .value(title, p.value))
@@ -146,12 +151,14 @@ struct TrendCard: View {
                         .symbolSize(points.count < 4 ? 36 : 14)
                 }
             }
-            if let selected {
-                RuleMark(x: .value("selected", selected, unit: .day))
-                    .foregroundStyle(Palette.textTertiary)
+            // The figure above the chart shows the scrubbed value, so no callout here.
+            if let scrubbed {
+                ScrubMarks(reading: scrubbed, tint: metric.tint, unit: .day, dot: !bars)
             }
         }
         .chartXSelection(value: $selected)
+        .scrubFeedback(scrubbed?.date)
+        .animation(Motion.quick, value: scrubbed?.date)
         // At least a week wide, ending on the latest day: a short history sits at
         // the right with room to grow (one day alone would give a zero-width axis).
         .chartXScale(domain: xDomain)

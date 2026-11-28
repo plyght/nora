@@ -155,15 +155,7 @@ struct LiveView: View {
                 }
                 StressBar(value: live.stress)
                 if live.stressTrace.count > 2 {
-                    Chart(live.stressTrace.suffix(120).map { TimedValue(date: $0.0, value: $0.1) }) { s in
-                        LineMark(x: .value("t", s.date), y: .value("stress", s.value))
-                            .foregroundStyle(Palette.stress)
-                            .interpolationMethod(.monotone)
-                    }
-                    .chartYScale(domain: 0...100)
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
-                    .frame(height: 64)
+                    LiveStressChart(trace: live.stressTrace.suffix(120).map { TimedValue(date: $0.0, value: $0.1) })
                 }
                 Text(model.snapshot?.hasPersonalBaseline == true
                      ? "Relative to your resting heart rate and usual HRV. Breathe slowly for a minute and watch it fall."
@@ -243,5 +235,35 @@ struct StressBar: View {
             }
         }
         .frame(height: 12)
+    }
+}
+
+/// The last few minutes of live stress. Scrub to read any moment.
+struct LiveStressChart: View {
+    let trace: [TimedValue]
+    @State private var selection: Date?
+
+    private var scrubbed: TimedValue? { trace.nearest(to: selection, within: 60) }
+
+    var body: some View {
+        Chart {
+            ForEach(trace) { s in
+                LineMark(x: .value("t", s.date), y: .value("stress", s.value))
+                    .foregroundStyle(Palette.stress)
+                    .interpolationMethod(.monotone)
+            }
+            if let s = scrubbed {
+                ScrubMarks(reading: s, tint: Palette.stress) {
+                    ScrubCallout(value: "\(Int(s.value.rounded()))",
+                                 caption: s.date.formatted(.dateTime.hour().minute().second()))
+                }
+            }
+        }
+        .chartXSelection(value: $selection)
+        .scrubFeedback(scrubbed?.date)
+        .chartYScale(domain: 0...100)
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .frame(height: 64)
     }
 }

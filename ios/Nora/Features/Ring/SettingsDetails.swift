@@ -336,6 +336,9 @@ struct BatteryDetailView: View {
 
 struct RingBatteryChart: View {
     let points: [TimedValue]
+    @State private var selection: Date?
+
+    private var scrubbed: TimedValue? { points.nearest(to: selection, within: 6 * 3_600) }
 
     private struct Segment: Identifiable {
         let id: Int
@@ -358,12 +361,19 @@ struct RingBatteryChart: View {
                 mark(segment.earlier, in: segment)
                 mark(segment.later, in: segment)
             }
-            if let latest = points.last {
+            if let s = scrubbed {
+                ScrubMarks(reading: s, tint: Palette.textPrimary) {
+                    ScrubCallout(value: "\(Int(s.value.rounded()))", unit: "%",
+                                 caption: s.date.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
+                }
+            } else if let latest = points.last {
                 PointMark(x: .value("Time", latest.date), y: .value("Battery percent", latest.value))
                     .foregroundStyle(Palette.textPrimary)
                     .symbolSize(30)
             }
         }
+        .chartXSelection(value: $selection)
+        .scrubFeedback(scrubbed?.date)
         .chartYScale(domain: 0.0...100.0)
         .chartYAxis {
             AxisMarks(position: .trailing, values: [0.0, 50.0, 100.0]) {

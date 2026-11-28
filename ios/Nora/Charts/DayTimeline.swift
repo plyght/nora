@@ -27,13 +27,13 @@ struct DayTimeline: View {
                         .lineStyle(ChartStyle.line)
                         .interpolationMethod(.monotone)
                 }
-                if let selection {
-                    RuleMark(x: .value("selected", selection))
-                        .foregroundStyle(Palette.textTertiary)
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                // The readout above the chart carries the values while scrubbing.
+                if let hr = scrubbed {
+                    ScrubMarks(reading: hr, tint: Palette.heart)
                 }
             }
             .chartXSelection(value: $selection)
+            .scrubFeedback(scrubbed?.date)
             .chartYScale(domain: 0...max(160, (allHR.map(\.value).max() ?? 0) + 10))
             .chartYAxis {
                 AxisMarks(position: .trailing, values: [50, 100, 150]) { _ in
@@ -50,12 +50,14 @@ struct DayTimeline: View {
         }
     }
 
+    private var scrubbed: TimedValue? { allHR.nearest(to: selection, within: 1800) }
+
     private var allHR: [TimedValue] {
         ((day.night?.heartRate ?? []) + day.heartRate).sorted { $0.date < $1.date }
     }
 
     @ViewBuilder private var readout: some View {
-        if let selection, let hr = nearest(allHR, to: selection) {
+        if let selection, let hr = scrubbed {
             HStack(spacing: 14) {
                 Text(selection, format: .dateTime.hour().minute()).foregroundStyle(Palette.textSecondary)
                 Label("\(Int(hr.value)) bpm", systemImage: "heart.fill").foregroundStyle(Palette.heart)

@@ -8,6 +8,9 @@ struct Hypnogram: View, Animatable {
     /// 0…1 — how much of the night has been drawn. Animating this replays the
     /// night left to right behind a thin cursor.
     var reveal: Double = 1
+    /// The finger's x while scrubbing.
+    @State private var scrubX: CGFloat?
+    @State private var canvasWidth: CGFloat = 1
 
     var animatableData: Double {
         get { reveal }
@@ -62,6 +65,9 @@ struct Hypnogram: View, Animatable {
                     ctx.stroke(cursor, with: .color(.primary.opacity(0.35)), lineWidth: 1)
                 }
             }
+            .overlay { GeometryReader { geo in scrubOverlay(in: geo.size) } }
+            .horizontalScrub($scrubX)
+            .scrubFeedback(scrubbedStart)
             if showsAxis {
                 HStack {
                     Text(night.start, format: .dateTime.hour().minute())
@@ -73,6 +79,45 @@ struct Hypnogram: View, Animatable {
             }
         }
         .accessibilityLabel("Sleep stages from \(night.start.formatted(.dateTime.hour().minute())) to \(night.end.formatted(.dateTime.hour().minute()))")
+    }
+
+    // MARK: Scrubbing
+
+    private func time(atX x: CGFloat, width: CGFloat) -> Date {
+        let f = min(max(x / max(width, 1), 0), 1)
+        return night.start.addingTimeInterval(night.end.timeIntervalSince(night.start) * f)
+    }
+
+    private func segment(at t: Date) -> StageSegment? {
+        night.segments.first { $0.start <= t && t < $0.end }
+    }
+
+    /// The stage under the finger, for the haptic tick.
+    private var scrubbedStart: Date? {
+        scrubX.flatMap { segment(at: time(atX: $0, width: canvasWidth))?.start }
+    }
+
+    @ViewBuilder private func scrubOverlay(in size: CGSize) -> some View {
+        Color.clear
+            .onAppear { canvasWidth = size.width }
+            .onChange(of: size.width) { _, w in canvasWidth = w }
+        if let x = scrubX.map({ min(max($0, 0), size.width) }) {
+            let t = time(atX: x, width: size.width)
+            let laneH = size.height / CGFloat(SleepStage.allCases.count)
+            Rectangle()
+                .fill(Palette.textTertiary)
+                .frame(width: 1, height: size.height)
+                .position(x: x, y: size.height / 2)
+            if let seg = segment(at: t) {
+                ScrubDot(tint: seg.stage.color)
+                    .position(x: x, y: (CGFloat(seg.stage.lane) + 0.5) * laneH)
+                // Above the chart, kept inside its width.
+                ScrubCallout(value: seg.stage.title,
+                             caption: t.formatted(.dateTime.hour().minute()) + " · "
+                                + Format.duration(seg.end.timeIntervalSince(seg.start)))
+                    .position(x: min(max(x, 64), size.width - 64), y: -28)
+            }
+        }
     }
 }
 

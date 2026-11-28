@@ -169,6 +169,9 @@ struct NightSignal: View {
     let values: [TimedValue]
     let tint: Color
     var highlight: String?
+    @State private var selection: Date?
+
+    private var scrubbed: TimedValue? { values.nearest(to: selection, within: 1800) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -185,7 +188,15 @@ struct NightSignal: View {
                         .foregroundStyle(tint)
                         .lineStyle(ChartStyle.line)
                         .interpolationMethod(.monotone)
+                    if let s = scrubbed {
+                        ScrubMarks(reading: s, tint: tint) {
+                            ScrubCallout(value: "\(Int(s.value.rounded()))", unit: unit,
+                                         caption: s.date.formatted(.dateTime.hour().minute()))
+                        }
+                    }
                 }
+                .chartXSelection(value: $selection)
+                .scrubFeedback(scrubbed?.date)
                 .chartYScale(domain: domain)
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in

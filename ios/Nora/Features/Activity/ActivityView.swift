@@ -97,23 +97,7 @@ struct ActivityView: View {
             SectionHeader(title: "Steps", detail: "Last 14 days")
             Card {
                 VStack(alignment: .leading, spacing: 10) {
-                    Chart(snapshot.days.suffix(14)) { d in
-                        BarMark(x: .value("day", d.date, unit: .day), y: .value("steps", d.activity?.steps ?? 0))
-                            .foregroundStyle(d.id == day.id ? Palette.activity : Palette.activity.opacity(0.35))
-                            .clipShape(.rect(cornerRadius: 3))
-                    }
-                    .chartYAxis {
-                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                            AxisGridLine().foregroundStyle(ChartStyle.gridLine)
-                            AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
-                        }
-                    }
-                    .chartXAxis {
-                        AxisMarks(values: .stride(by: .day, count: 2)) { _ in
-                            AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textSecondary)
-                        }
-                    }
-                    .frame(height: 130)
+                    StepsChart(days: Array(snapshot.days.suffix(14)), selectedID: day.id)
                     Text("Estimated from ring motion")
                         .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
@@ -149,6 +133,7 @@ struct IntensityChart: View {
     @State private var played = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.entranceScope) private var entranceScope
+    @State private var selection: Date?
 
     private var hourly: [TimedValue] {
         let cal = Calendar.current
@@ -161,14 +146,27 @@ struct IntensityChart: View {
 
     var body: some View {
         let hours = hourly
-        Chart(Array(hours.enumerated()), id: \.element.id) { i, v in
-            let on = reduceMotion || i < drawn || Entrance.isSettled(entranceScope)
-            BarMark(x: .value("hour", v.date, unit: .hour),
-                    y: .value("intensity", on ? max(v.value, 0.08) : 0.08),
-                    width: .ratio(0.62))
-                .foregroundStyle(on ? color(v.value) : Palette.activity.opacity(0.12))
-                .clipShape(.capsule)
+        let scrubbed = hours.first { h in selection.map { Calendar.current.isDate($0, equalTo: h.date, toGranularity: .hour) } ?? false }
+        Chart {
+            ForEach(Array(hours.enumerated()), id: \.element.id) { i, v in
+                let on = reduceMotion || i < drawn || Entrance.isSettled(entranceScope)
+                BarMark(x: .value("hour", v.date, unit: .hour),
+                        y: .value("intensity", on ? max(v.value, 0.08) : 0.08),
+                        width: .ratio(0.62))
+                    .foregroundStyle(on ? color(v.value) : Palette.activity.opacity(0.12))
+                    .opacity(scrubbed == nil || scrubbed?.date == v.date ? 1 : 0.4)
+                    .clipShape(.capsule)
+            }
+            if let s = scrubbed {
+                ScrubMarks(reading: s, tint: Palette.activity, unit: .hour, dot: false) {
+                    ScrubCallout(value: Self.level(s.value),
+                                 caption: s.date.formatted(.dateTime.hour()) + "–" + s.date.addingTimeInterval(3600).formatted(.dateTime.hour()))
+                }
+            }
         }
+        .chartXSelection(value: $selection)
+        .scrubFeedback(scrubbed?.date)
+        .animation(Motion.quick, value: scrubbed?.date)
         .chartYScale(domain: 0...max(1, (hours.map(\.value).max() ?? 1) * 1.05))
         .onScrollVisibilityChange(threshold: 0.6) { visible in
             guard visible, !played else { return }
@@ -192,6 +190,16 @@ struct IntensityChart: View {
             }
         }
         .accessibilityLabel("Movement intensity by hour")
+    }
+
+    /// How the hour felt, in words, matching the bar's shade.
+    static func level(_ v: Double) -> String {
+        switch v {
+        case ..<0.15: "Still"
+        case ..<0.4: "Light"
+        case ..<2: "Moderate"
+        default: "Vigorous"
+        }
     }
 
     private func color(_ v: Double) -> Color {
@@ -230,5 +238,50 @@ struct WorkoutRow: View {
                 }
             }
         }
+    }
+}
+
+/// Steps per day for the last two weeks, the day on screen brightest. Scrub for
+/// any day's count.
+struct StepsChart: View {
+    let days: [DayRecord]
+    let selectedID: String
+    @State private var selection: Date?
+
+    private var scrubbed: DayRecord? {
+        selection.flatMap { s in days.first { Calendar.current.isDate($0.date, inSameDayAs: s) } }
+    }
+
+    var body: some View {
+        Chart {
+            ForEach(days) { d in
+                let bright = scrubbed.map { $0.id == d.id } ?? (d.id == selectedID)
+                BarMark(x: .value("day", d.date, unit: .day), y: .value("steps", d.activity?.steps ?? 0))
+                    .foregroundStyle(bright ? Palette.activity : Palette.activity.opacity(0.35))
+                    .clipShape(.rect(cornerRadius: 3))
+            }
+            if let d = scrubbed {
+                ScrubMarks(reading: TimedValue(date: d.date, value: Double(d.activity?.steps ?? 0)),
+                           tint: Palette.activity, unit: .day, dot: false) {
+                    ScrubCallout(value: (d.activity?.steps ?? 0).formatted(), unit: "steps",
+                                 caption: d.date.formatted(.dateTime.weekday(.abbreviated).day()))
+                }
+            }
+        }
+        .chartXSelection(value: $selection)
+        .scrubFeedback(scrubbed?.id)
+        .animation(Motion.quick, value: scrubbed?.id)
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                AxisGridLine().foregroundStyle(ChartStyle.gridLine)
+                AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .stride(by: .day, count: 2)) { _ in
+                AxisValueLabel(format: .dateTime.weekday(.narrow)).foregroundStyle(Palette.textSecondary)
+            }
+        }
+        .frame(height: 130)
     }
 }
