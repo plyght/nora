@@ -19,16 +19,16 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
 
-schemes:
-  Nora:
-    build:
-      packages:
+packages:
   # Progressive blurs (the soft edges under the status bar and tab bar).
   Glur:
     url: https://github.com/joogps/Glur
     from: 2.1.2
 
-targets:
+schemes:
+  Nora:
+    build:
+      targets:
         Nora: all
     test:
       targets: [NoraTests]
