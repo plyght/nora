@@ -236,7 +236,10 @@ final class RelayPublisher {
         if liveSuspended && state == "streaming" { return }
         let payload = LivePayload(bpm: bpm, hrv: hrv, stress: stress,
                                   updatedAtMs: Self.milliseconds(date ?? .now), state: state)
-        if host.isEnabled { host.live = try? JSONEncoder().encode(payload) }
+        if host.isEnabled {
+            host.live = try? JSONEncoder().encode(payload)
+            host.pushLive()
+        }
         guard configuration != nil else { return }
         pendingLive = payload
         sendPendingLiveIfPossible()
@@ -280,7 +283,10 @@ final class RelayPublisher {
             RingTrace.record("Desktop relay history too large bytes=\(payload.body.count)")
             return
         }
-        if host.isEnabled { host.history = payload.body }
+        if host.isEnabled, host.history != payload.body {
+            host.history = payload.body
+            host.pushHistory()
+        }
         guard configuration != nil,
               ![sentHistoryDigest, sendingHistoryDigest, rejectedHistoryDigest, pendingHistory?.digest]
                 .contains(payload.digest) else { return }

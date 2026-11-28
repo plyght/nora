@@ -10,6 +10,7 @@ final class DesktopModel {
     let connection = RingConnection()
     /// Ask Nora (ChatGPT sign-in and chat), shared with the iPhone.
     let intelligence = Intelligence()
+    private let pushListener = DesktopPushListener()
     let locator = RingLocator()
     let discovery = RingDiscovery()
     private let directFeed = LiveFeed(staleAfter: .seconds(8))
@@ -578,6 +579,20 @@ final class DesktopModel {
         stopRelayPolling()
         relayStatus = "Connecting to your iPhone"
         let revision = relayRevision
+        // Pushes from the iPhone on every wake keep this current while the iPhone
+        // app is in the background; polling below stays as the fallback.
+        if let endpoint = DesktopRelayEndpoint(relayURL), endpoint.isPhone, let phone = endpoint.url.host(),
+           let relayReadToken {
+            pushListener.start(phone: phone, token: relayReadToken, onLive: { [weak self] data in
+                guard let self, self.relayRevision == revision else { return }
+                self.relayConnected = true
+                self.relayProblem = nil
+                try? self.applyRelayLive(data)
+            }, onHistory: { [weak self] data in
+                guard let self else { return }
+                Task { try? await self.applyRelayHistory(data, revision: revision) }
+            })
+        }
         relayTask = Task { [weak self] in
             var lastHistory = Date.distantPast
             while !Task.isCancelled {
@@ -599,6 +614,7 @@ final class DesktopModel {
     }
 
     private func stopRelayPolling() {
+        pushListener.stop()
         relayTask?.cancel()
         relayTask = nil
         relayRevision += 1
@@ -618,6 +634,19 @@ final class DesktopModel {
                 relayFeed.update(state: .waitingForSignal)
                 return
             }
+            try applyRelayLive(data)
+        } catch {
+            guard revision == relayRevision, !Task.isCancelled else { return }
+            relayConnected = false
+            relayStatus = "iPhone not reachable"
+            relayProblem = Self.relayMessage(error)
+            relayFeed.update(state: .waitingForSignal)
+        }
+    }
+
+    /// A live reading from the iPhone, polled or pushed.
+    private func applyRelayLive(_ data: Data) throws {
+        do {
             let payload = try JSONDecoder().decode(DesktopRelayLive.self, from: data)
             let age = Date.now.timeIntervalSince(payload.date)
             let fresh = age >= -30 && age < 12
@@ -632,12 +661,6 @@ final class DesktopModel {
                 relayStatus = fresh ? "Waiting for iPhone readings" : "Showing last iPhone reading"
                 relayFeed.update(state: .waitingForSignal)
             }
-        } catch {
-            guard revision == relayRevision, !Task.isCancelled else { return }
-            relayConnected = false
-            relayStatus = "iPhone not reachable"
-            relayProblem = Self.relayMessage(error)
-            relayFeed.update(state: .waitingForSignal)
         }
     }
 
@@ -647,6 +670,15 @@ final class DesktopModel {
         do {
             guard let data = try await DesktopRelayClient.shared.fetch("history", endpoint: endpoint, token: relayReadToken),
                   revision == relayRevision, archive == nil else { return }
+            try await applyRelayHistory(data, revision: revision)
+        } catch {
+            if showErrors, revision == relayRevision { self.error = Self.relayMessage(error) }
+        }
+    }
+
+    /// The iPhone's history, polled or pushed: newer than what's shown, it replaces it.
+    private func applyRelayHistory(_ data: Data, revision: Int) async throws {
+        do {
             let payload = try DesktopRelayHistory(data)
             guard relayHistoryDate.map({ $0 < payload.date }) ?? true else { return }
             // The iPhone's goals and units, before scoring and formatting.
@@ -662,8 +694,6 @@ final class DesktopModel {
             snapshot = result
             relayHistoryDate = payload.date
             DesktopPaths.save(result, at: DesktopPaths.relaySnapshot)
-        } catch {
-            if showErrors, revision == relayRevision { self.error = Self.relayMessage(error) }
         }
     }
 

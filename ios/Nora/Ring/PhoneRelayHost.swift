@@ -18,6 +18,17 @@ final class PhoneRelayHost {
     private var token: String?
     private var clients: [UUID: NWConnection] = [:]
     private var timeouts: [UUID: Task<Void, Never>] = [:]
+    /// Each open connection's tailnet address, to remember the desktops that read.
+    private var peers: [UUID: String] = [:]
+    /// Desktops that read from this iPhone with the token, and when they last did.
+    /// Nora pushes to them on every wake, so they stay current while the app is in
+    /// the background, when iOS won't let it accept connections.
+    private var desktops: [String: Date] = (UserDefaults.standard.dictionary(forKey: "nora.phoneRelayDesktops")
+        as? [String: Date]) ?? [:] {
+        didSet { UserDefaults.standard.set(desktops, forKey: "nora.phoneRelayDesktops") }
+    }
+    private var lastLivePush = Date.distantPast
+    static let desktopPort: UInt16 = 8744
     var live: Data?
     var history: Data?
 
@@ -143,6 +154,7 @@ final class PhoneRelayHost {
         }
         let id = UUID()
         clients[id] = connection
+        peers[id] = address.debugDescription
         timeouts[id] = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             self?.finish(id)
@@ -173,6 +185,8 @@ final class PhoneRelayHost {
     private func reply(_ id: UUID, request: Data) {
         guard let connection = clients[id], let token else { finish(id); return }
         let response = Self.response(to: request, token: token, live: live, history: history)
+        // A desktop that reads with the token gets pushes from now on.
+        if response.authorized, let peer = peers[id] { desktops[peer] = .now }
         let header = Data("HTTP/1.1 \(response.status)\r\nContent-Type: application/json\r\nContent-Length: \(response.body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
         connection.send(content: header, isComplete: false, completion: .idempotent)
         connection.send(content: response.body, completion: .contentProcessed { [weak self] _ in
@@ -180,18 +194,19 @@ final class PhoneRelayHost {
         })
     }
 
-    nonisolated static func response(to request: Data, token: String, live: Data?, history: Data?) -> (status: String, body: Data) {
-        guard let text = String(data: request, encoding: .utf8) else { return ("400 Bad Request", Data()) }
+    nonisolated static func response(to request: Data, token: String, live: Data?, history: Data?)
+        -> (status: String, body: Data, authorized: Bool) {
+        guard let text = String(data: request, encoding: .utf8) else { return ("400 Bad Request", Data(), false) }
         let lines = text.components(separatedBy: "\r\n")
         let parts = lines.first?.split(separator: " ", omittingEmptySubsequences: false) ?? []
         guard parts.count == 3, parts[2] == "HTTP/1.1" || parts[2] == "HTTP/1.0" else {
-            return ("400 Bad Request", Data())
+            return ("400 Bad Request", Data(), false)
         }
-        guard parts[0] == "GET" else { return ("405 Method Not Allowed", Data()) }
+        guard parts[0] == "GET" else { return ("405 Method Not Allowed", Data(), false) }
         if parts[1] == "/health" {
-            return ("200 OK", Data(#"{"service":"nora-phone"}"#.utf8))
+            return ("200 OK", Data(#"{"service":"nora-phone"}"#.utf8), false)
         }
-        guard parts[1] == "/v1/live" || parts[1] == "/v1/history" else { return ("404 Not Found", Data()) }
+        guard parts[1] == "/v1/live" || parts[1] == "/v1/history" else { return ("404 Not Found", Data(), false) }
         let supplied = lines.dropFirst().compactMap { line -> String? in
             guard let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == "authorization" else { return nil }
             return line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
@@ -199,15 +214,67 @@ final class PhoneRelayHost {
         let expected = "Bearer " + token
         guard supplied.count == 1, supplied[0].utf8.count == expected.utf8.count,
               zip(supplied[0].utf8, expected.utf8).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0 else {
-            return ("401 Unauthorized", Data())
+            return ("401 Unauthorized", Data(), false)
         }
-        guard let body = parts[1] == "/v1/live" ? live : history else { return ("404 Not Found", Data()) }
-        return ("200 OK", body)
+        guard let body = parts[1] == "/v1/live" ? live : history else { return ("404 Not Found", Data(), true) }
+        return ("200 OK", body, true)
     }
 
     private func finish(_ id: UUID) {
         timeouts.removeValue(forKey: id)?.cancel()
         clients.removeValue(forKey: id)?.cancel()
+        peers.removeValue(forKey: id)
+    }
+
+    // MARK: Pushing to desktops
+
+    /// The latest live reading, to every desktop that has read in the last two
+    /// weeks (at most every 2 s). Runs on any wake, foreground or background.
+    func pushLive() {
+        guard isEnabled, let live, Date.now.timeIntervalSince(lastLivePush) >= 2 else { return }
+        lastLivePush = .now
+        push(live, path: "/v1/live")
+    }
+
+    /// The synced history, when it changes.
+    func pushHistory() {
+        guard isEnabled, let history else { return }
+        push(history, path: "/v1/history")
+    }
+
+    private func push(_ body: Data, path: String) {
+        guard let token else { return }
+        let recent = desktops.filter { Date.now.timeIntervalSince($0.value) < 14 * 86_400 }
+        if recent.count != desktops.count { desktops = recent }
+        for address in recent.keys {
+            Self.post(body, path: path, to: address, token: token)
+        }
+    }
+
+    /// One short POST over the tailnet (WireGuard-encrypted), fire and forget:
+    /// the desktop still polls, so a missed push only means a slower update.
+    nonisolated private static func post(_ body: Data, path: String, to address: String, token: String) {
+        guard DirectRelayHTTPS.isTailnetIPv4(address), let host = IPv4Address(address),
+              let port = NWEndpoint.Port(rawValue: desktopPort) else { return }
+        let connection = NWConnection(host: .ipv4(host), port: port, using: .tcp)
+        let header = "POST \(path) HTTP/1.1\r\nHost: \(address):\(desktopPort)\r\nAuthorization: Bearer \(token)\r\n"
+            + "Content-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        let queue = DispatchQueue(label: "com.plyght.nora.push")
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                connection.send(content: Data(header.utf8) + body, completion: .contentProcessed { _ in
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 512) { _, _, _, _ in
+                        connection.cancel()
+                    }
+                })
+            case .failed, .waiting:
+                connection.cancel()
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 6) { connection.cancel() }
     }
 
     private static var keychainQuery: [String: Any] {
