@@ -12,6 +12,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: icons-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -56,4 +60,9 @@ jobs:
           git add ios/Nora/Assets.xcassets
           git diff --cached --quiet && exit 0
           git commit -m "App icons rendered for every finish"
-          git push
+          # The branch may have moved on while rendering: replay onto it.
+          for i in 1 2 3; do
+            git pull --rebase origin "$GITHUB_REF_NAME" && git push origin "HEAD:$GITHUB_REF_NAME" && exit 0
+            sleep 5
+          done
+          exit 1
