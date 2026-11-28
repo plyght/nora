@@ -25,6 +25,9 @@ enum ChartStyle {
     static var line: StrokeStyle { StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round) }
     static let axisLabel = Palette.textSecondary
     static let gridLine = Palette.hairline
+    /// Baselines and goals drawn across a chart: readable, not a hairline.
+    static let reference = Palette.textSecondary.opacity(0.75)
+    static var referenceLine: StrokeStyle { StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1.5, 5]) }
 
     /// A y-domain that pads `values` to whole steps, so axis ticks land on round
     /// numbers and never stray outside what the metric can be (`bounds`).
@@ -153,9 +156,9 @@ struct DeltaLabel: View {
             HStack(spacing: 3) {
                 Image(systemName: up ? "arrow.up.right" : "arrow.down.right")
                     .font(.system(size: 10, weight: .bold))
-                Text("\(abs(percent), specifier: "%.0f")% vs baseline")
+                Text("\(abs(percent), specifier: "%.0f")% vs usual")
             }
-            .font(NoraFont.caption)
+            .font(NoraFont.caption.weight(.medium))
             .foregroundStyle(good ? Palette.textSecondary : Palette.attention)
         }
     }

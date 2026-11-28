@@ -260,8 +260,8 @@ struct StepsChart: View {
                     .clipShape(.rect(cornerRadius: 3))
             }
             RuleMark(y: .value("goal", Preferences.stepGoal))
-                .foregroundStyle(Palette.textTertiary)
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                .foregroundStyle(ChartStyle.reference)
+                .lineStyle(ChartStyle.referenceLine)
             if let d = scrubbed {
                 ScrubMarks(reading: TimedValue(date: d.date, value: Double(d.activity?.steps ?? 0)),
                            tint: Palette.activity, unit: .day, dot: false) {
@@ -275,7 +275,6 @@ struct StepsChart: View {
         .animation(Motion.quick, value: scrubbed?.id)
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                AxisGridLine().foregroundStyle(ChartStyle.gridLine)
                 AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
             }
         }

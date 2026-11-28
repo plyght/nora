@@ -152,6 +152,17 @@ struct MainTabs: View {
             // CI screenshots of Nora Intelligence (with -NoraIntelligenceDemo YES).
             if args.contains("-NoraChat") { showChat = true }
             if args.contains("-NoraIntelligenceSettings") { showIntelligenceSettings = true }
+            FilmDirector.run()
+        }
+        // The scripted film tour (-NoraFilm): tabs and full-screen pieces.
+        .onReceive(NotificationCenter.default.publisher(for: FilmDirector.notification)) { note in
+            switch note.filmCue {
+            case .tab(let t): withAnimation(Motion.standard) { tab = t }
+            case .live(let on): showLive = on
+            case .chat(let on): showChat = on
+            case .ring(let on): showRing = on
+            default: break
+            }
         }
     }
 

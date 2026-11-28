@@ -23,6 +23,8 @@ struct ScoreRings: View {
     /// Bumped on every selection (a tap on a ring, or the switcher below): the
     /// chosen ring gives a small spring "click" and the phone a light tap.
     @State private var clicks = 0
+    /// Per ring, so only the ring just chosen swells (not the one left behind).
+    @State private var pops: [Metric: Int] = [:]
 
     private var band: CGFloat { size * 0.075 }
     private var gap: CGFloat { size * 0.022 }
@@ -46,14 +48,14 @@ struct ScoreRings: View {
                 }
                 .contentShape(Circle().inset(by: inset))
                 // A slight swell and settle, not a bounce: 3% out, then back.
-                .keyframeAnimator(initialValue: CGFloat(1), trigger: ring.metric == focus ? clicks : 0) { view, scale in
+                .keyframeAnimator(initialValue: CGFloat(1), trigger: pops[ring.metric, default: 0]) { view, scale in
                     view.scaleEffect(scale)
                 } keyframes: { _ in
                     SpringKeyframe(reduceMotion ? 1 : 1.03, duration: 0.11, spring: .snappy)
                     SpringKeyframe(1, duration: 0.42, spring: .init(response: 0.36, dampingRatio: 0.62))
                 }
                 .onTapGesture {
-                    if ring.metric == focus { clicks += 1 }   // already chosen: still clicks
+                    if ring.metric == focus { pop(focus) }   // already chosen: still clicks
                     onSelect(ring.metric)
                 }
             }
@@ -78,7 +80,7 @@ struct ScoreRings: View {
         }
         .frame(width: size, height: size)
         .animation(Motion.standard, value: focus)
-        .onChange(of: focus) { clicks += 1 }
+        .onChange(of: focus) { _, new in pop(new) }
         .sensoryFeedback(.impact(weight: .light, intensity: 0.8), trigger: clicks)
         .onAppear {
             Entrance.play(in: entranceScope, Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
@@ -86,6 +88,11 @@ struct ScoreRings: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rings.map { "\($0.metric.title) \($0.value.map(String.init) ?? "unavailable")" }
             .joined(separator: ", "))
+    }
+
+    private func pop(_ metric: Metric) {
+        pops[metric, default: 0] += 1
+        clicks += 1
     }
 }
 

@@ -42,6 +42,9 @@ struct TodayView: View {
             .refreshable { await model.refresh() }
             .askNora(about: .general, day: model.selectedDay)
             .vitalDetails()
+            .onReceive(NotificationCenter.default.publisher(for: FilmDirector.notification)) { note in
+                if case .focus(let m) = note.filmCue { withAnimation(Motion.standard) { focus = m } }
+            }
         }
     }
 
@@ -85,13 +88,24 @@ struct TodayView: View {
                 .padding(.horizontal, Layout.gutter)
             } else {
                 // Fallback: Nora's own glass lens (tap, or slide).
-                GlassSelector(options: [Metric.readiness, .sleep, .activity], selection: $focus) { m, _ in
+                GlassSelector(options: [Metric.readiness, .sleep, .activity], selection: $focus) { m, selected in
                     let s = self.score(for: m, day)
                     HStack(spacing: 8) {
                         RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 4, compact: true) {
                             EmptyView()
                         }
                         .frame(width: 22, height: 22)
+                        // The chosen score's ring swells a little and settles.
+                        .keyframeAnimator(initialValue: CGFloat(1), trigger: selected) { ring, scale in
+                            ring.scaleEffect(scale)
+                        } keyframes: { _ in
+                            if selected {
+                                SpringKeyframe(1.16, duration: 0.12, spring: .snappy)
+                                SpringKeyframe(1, duration: 0.4, spring: .init(response: 0.34, dampingRatio: 0.6))
+                            } else {
+                                SpringKeyframe(1, duration: 0.01)
+                            }
+                        }
                         VStack(alignment: .leading, spacing: 0) {
                             Text(s.value.map(String.init) ?? "–")
                                 .font(.system(size: 17, weight: .semibold).monospacedDigit())
@@ -111,7 +125,7 @@ struct TodayView: View {
 
     /// The native segmented control for the score switcher; false falls back to
     /// Nora's own GlassSelector.
-    static let nativeSelector = true
+    static let nativeSelector = false
 
     private func score(for metric: Metric, _ day: DayRecord) -> Score {
         switch metric {

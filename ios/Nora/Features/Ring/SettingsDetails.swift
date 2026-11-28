@@ -377,7 +377,6 @@ struct RingBatteryChart: View {
         .chartYScale(domain: 0.0...100.0)
         .chartYAxis {
             AxisMarks(position: .trailing, values: [0.0, 50.0, 100.0]) {
-                AxisGridLine().foregroundStyle(Palette.hairline)
                 AxisValueLabel().foregroundStyle(Palette.textSecondary)
             }
         }

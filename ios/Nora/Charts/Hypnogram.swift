@@ -26,13 +26,6 @@ struct Hypnogram: View, Animatable {
                 let laneH = size.height / CGFloat(lanes)
                 let barH = laneH * 0.78
 
-                for lane in 1..<lanes {
-                    var line = Path()
-                    let y = CGFloat(lane) * laneH
-                    line.move(to: CGPoint(x: 0, y: y))
-                    line.addLine(to: CGPoint(x: size.width, y: y))
-                    ctx.stroke(line, with: .color(.primary.opacity(0.05)), lineWidth: 1)
-                }
 
                 // Thin connectors between consecutive stages make the night read as
                 // one continuous trace rather than floating blocks.
@@ -105,8 +98,8 @@ struct Hypnogram: View, Animatable {
             let t = time(atX: x, width: size.width)
             let laneH = size.height / CGFloat(SleepStage.allCases.count)
             Rectangle()
-                .fill(Palette.textTertiary)
-                .frame(width: 1, height: size.height)
+                .fill(Palette.textSecondary)
+                .frame(width: 1.5, height: size.height)
                 .position(x: x, y: size.height / 2)
             if let seg = segment(at: t) {
                 ScrubDot(tint: seg.stage.color)

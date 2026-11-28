@@ -61,8 +61,8 @@ struct ScrubMarks<Callout: View>: ChartContent {
     var body: some ChartContent {
         if let unit {
             RuleMark(x: .value("scrub", reading.date, unit: unit))
-                .foregroundStyle(Palette.textTertiary)
-                .lineStyle(StrokeStyle(lineWidth: 1))
+                .foregroundStyle(Palette.textSecondary)
+                .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round))
                 .annotation(position: .top, spacing: 6,
                             overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) { callout() }
             if dot {
@@ -71,8 +71,8 @@ struct ScrubMarks<Callout: View>: ChartContent {
             }
         } else {
             RuleMark(x: .value("scrub", reading.date))
-                .foregroundStyle(Palette.textTertiary)
-                .lineStyle(StrokeStyle(lineWidth: 1))
+                .foregroundStyle(Palette.textSecondary)
+                .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round))
                 .annotation(position: .top, spacing: 6,
                             overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) { callout() }
             if dot {

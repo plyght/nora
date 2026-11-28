@@ -94,7 +94,7 @@ struct TrendCard: View {
                     Spacer()
                     if let baseline {
                         Text("\(baselineName) \(fmt(baseline))\(unit.map { " \($0)" } ?? "")")
-                            .font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textTertiary)
+                            .font(NoraFont.caption.weight(.medium).monospacedDigit()).foregroundStyle(Palette.textSecondary)
                     }
                 }
                 let shown = scrubbed ?? points.last
@@ -105,15 +105,21 @@ struct TrendCard: View {
                             .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                     }
                     Spacer()
-                    if let baseline, let v = points.last?.value, baseline != 0 {
-                        DeltaLabel(percent: (v / baseline - 1) * 100, higherIsBetter: higherIsBetter)
+                    if let baseline, let v = (scrubbed ?? points.last)?.value, baseline != 0 {
+                        if baselineName == "Goal" {
+                            Text("\(Int((v / baseline * 100).rounded()))% of goal")
+                                .font(NoraFont.caption.weight(.medium).monospacedDigit())
+                                .foregroundStyle(Palette.textSecondary)
+                        } else {
+                            DeltaLabel(percent: (v / baseline - 1) * 100, higherIsBetter: higherIsBetter)
+                        }
                     }
                 }
                 chart.frame(height: 120)
                     .overlay {
                         // Same footprint as the filled chart, so nothing jumps when data arrives.
                         if points.isEmpty {
-                            Text("No data yet").font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+                            Text("No data yet").font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                         }
                     }
                 if let footnote {
@@ -140,8 +146,8 @@ struct TrendCard: View {
         Chart {
             if let baseline {
                 RuleMark(y: .value("baseline", baseline))
-                    .foregroundStyle(Palette.textTertiary)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                    .foregroundStyle(ChartStyle.reference)
+                    .lineStyle(ChartStyle.referenceLine)
             }
             ForEach(points) { p in
                 if bars {
@@ -173,13 +179,12 @@ struct TrendCard: View {
         .chartYScale(domain: .automatic(includesZero: bars))
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                AxisGridLine().foregroundStyle(ChartStyle.gridLine)
                 AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
             }
         }
         .chartXAxis {
             AxisMarks(values: .stride(by: .day, count: days.count > 14 ? 7 : 3)) { _ in
-                AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true).foregroundStyle(Palette.textTertiary)
+                AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true).foregroundStyle(ChartStyle.axisLabel)
             }
         }
     }

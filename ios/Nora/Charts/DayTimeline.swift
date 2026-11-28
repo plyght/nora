@@ -37,7 +37,6 @@ struct DayTimeline: View {
             .chartYScale(domain: 0...max(160, (allHR.map(\.value).max() ?? 0) + 10))
             .chartYAxis {
                 AxisMarks(position: .trailing, values: [50, 100, 150]) { _ in
-                    AxisGridLine().foregroundStyle(ChartStyle.gridLine)
                     AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
                 }
             }

@@ -203,7 +203,6 @@ struct NightSignal: View {
                 .chartYScale(domain: domain)
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                        AxisGridLine().foregroundStyle(ChartStyle.gridLine)
                         AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
                     }
                 }
@@ -215,7 +214,7 @@ struct NightSignal: View {
                 .frame(height: Self.chartHeight)
             } else {
                 // Same height as the chart, so the card doesn't jump when data arrives.
-                Text("No readings").font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+                Text("No readings").font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                     .frame(maxWidth: .infinity, minHeight: Self.chartHeight, alignment: .center)
             }
         }

@@ -95,6 +95,9 @@ struct VitalDetailView: View {
             }
             .animation(Motion.standard, value: range)
             .sensoryFeedback(.selection, trigger: range)
+            .onReceive(NotificationCenter.default.publisher(for: FilmDirector.notification)) { note in
+                if case .vitalRange(let r) = note.filmCue { range = r }
+            }
         }
         .fullScreenCover(isPresented: $asking) {
             ChatView(topic: vital.topic, day: day, initialQuestion: vital.question)
@@ -118,10 +121,10 @@ struct VitalDetailView: View {
         Chart {
             if let usual {
                 RuleMark(y: .value(vital.usualName, usual))
-                    .foregroundStyle(Palette.textTertiary)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                    .foregroundStyle(ChartStyle.reference)
+                    .lineStyle(ChartStyle.referenceLine)
                     .annotation(position: .top, alignment: .leading, spacing: 2) {
-                        Text(vital.usualName).font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+                        Text(vital.usualName).font(NoraFont.caption.weight(.medium)).foregroundStyle(Palette.textSecondary)
                     }
             }
             ForEach(points) { p in
@@ -151,7 +154,6 @@ struct VitalDetailView: View {
         .chartYScale(domain: .automatic(includesZero: vital.isBars))
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { _ in
-                AxisGridLine().foregroundStyle(ChartStyle.gridLine)
                 AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
             }
         }
@@ -165,7 +167,7 @@ struct VitalDetailView: View {
         .frame(height: 220)
         .overlay {
             if points.isEmpty {
-                Text("No readings yet").font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+                Text("No readings yet").font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
             }
         }
     }
@@ -258,6 +260,13 @@ private struct VitalDetailHost: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.openVital, OpenVital(namespace: zoom) { vital, day in shown = Shown(vital: vital, day: day) })
+            .onReceive(NotificationCenter.default.publisher(for: FilmDirector.notification)) { note in
+                switch note.filmCue {
+                case .openVital(let v): shown = Shown(vital: v, day: model.selectedDay)
+                case .closeVital: shown = nil
+                default: break
+                }
+            }
             .sheet(item: $shown) { item in
                 if let snapshot = model.snapshot {
                     VitalDetailView(vital: item.vital, snapshot: snapshot, day: item.day)
