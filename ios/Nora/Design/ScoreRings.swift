@@ -20,6 +20,9 @@ struct ScoreRings: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.entranceScope) private var entranceScope
     @State private var shown: Double = 0
+    /// Bumped on every selection (a tap on a ring, or the switcher below): the
+    /// chosen ring gives a small spring "click" and the phone a light tap.
+    @State private var clicks = 0
 
     private var band: CGFloat { size * 0.075 }
     private var gap: CGFloat { size * 0.022 }
@@ -42,7 +45,17 @@ struct ScoreRings: View {
                     }
                 }
                 .contentShape(Circle().inset(by: inset))
-                .onTapGesture { onSelect(ring.metric) }
+                // A slight swell and settle, not a bounce: 3% out, then back.
+                .keyframeAnimator(initialValue: CGFloat(1), trigger: ring.metric == focus ? clicks : 0) { view, scale in
+                    view.scaleEffect(scale)
+                } keyframes: { _ in
+                    SpringKeyframe(reduceMotion ? 1 : 1.03, duration: 0.11, spring: .snappy)
+                    SpringKeyframe(1, duration: 0.42, spring: .init(response: 0.36, dampingRatio: 0.62))
+                }
+                .onTapGesture {
+                    if ring.metric == focus { clicks += 1 }   // already chosen: still clicks
+                    onSelect(ring.metric)
+                }
             }
 
             if let focused = rings.first(where: { $0.metric == focus }) {
@@ -65,6 +78,8 @@ struct ScoreRings: View {
         }
         .frame(width: size, height: size)
         .animation(Motion.standard, value: focus)
+        .onChange(of: focus) { clicks += 1 }
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.8), trigger: clicks)
         .onAppear {
             Entrance.play(in: entranceScope, Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = 1 }
         }

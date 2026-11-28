@@ -228,6 +228,28 @@ struct SentenceTests {
     }
 }
 
+@Suite struct VitalTests {
+    @Test func insightReadsTheDemoWeek() throws {
+        let snapshot = try #require(DemoData.snapshot())
+        for vital in Vital.allCases {
+            let text = vital.insight(days: Array(snapshot.days.suffix(30)), baselines: snapshot.baselines, personal: true)
+            #expect(text.contains("**"), "\(vital): \(text)")
+            #expect(!text.contains("nan"))
+        }
+    }
+
+    @Test func noReadingsSaysSo() {
+        let text = Vital.hrv.insight(days: [], baselines: .population, personal: false)
+        #expect(text.hasPrefix("No readings yet"))
+    }
+
+    @Test func statsSpanTheReadings() throws {
+        let snapshot = try #require(DemoData.snapshot())
+        let stats = try #require(Vital.restingHR.stats(snapshot.days))
+        #expect(stats.low <= stats.average && stats.average <= stats.high)
+    }
+}
+
 struct TransportTests {
     @Test func `history bursts are recognised, control frames are not`() {
         #expect(RingLink.isHistoryPayload(Data([0x46, 0x02, 0x01, 0x02])))
@@ -297,3 +319,4 @@ struct RelayPairingTests {
         }
     }
 }
+

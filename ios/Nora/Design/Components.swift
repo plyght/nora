@@ -225,10 +225,14 @@ struct MetricTile: View {
     var unit: String?
     var series: [Double] = []
     var footnote: String?
+    /// Opens this vital's detail view on tap (where the screen hosts them).
+    var vital: Vital? = nil
+    var day: DayRecord? = nil
 
     var body: some View {
         StatTile(label: label, symbol: metric.symbol, tint: metric.tint, value: value, unit: unit,
                  series: series, note: footnote)
+            .modifier(VitalTap(vital: vital, day: day))
     }
 }
 

@@ -41,6 +41,7 @@ struct TodayView: View {
             .scrollIndicators(.hidden)
             .refreshable { await model.refresh() }
             .askNora(about: .general, day: model.selectedDay)
+            .vitalDetails()
         }
     }
 
@@ -215,16 +216,20 @@ struct VitalsGrid: View {
         Grid(horizontalSpacing: Layout.tileSpacing, verticalSpacing: Layout.tileSpacing) {
             GridRow {
                 MetricTile(metric: .heart, label: "Resting HR", value: Format.number(day.restingHR), unit: "bpm",
-                           series: snapshot.trend(\.restingHR), footnote: footnote(day.restingHR, snapshot.baselines.restingHR, "bpm"))
+                           series: snapshot.trend(\.restingHR), footnote: footnote(day.restingHR, snapshot.baselines.restingHR, "bpm"),
+                           vital: .restingHR, day: day)
                 MetricTile(metric: .readiness, label: "HRV", value: Format.number(day.hrv), unit: "ms",
-                           series: snapshot.trend(\.hrv), footnote: footnote(day.hrv, snapshot.baselines.hrv, "ms"))
+                           series: snapshot.trend(\.hrv), footnote: footnote(day.hrv, snapshot.baselines.hrv, "ms"),
+                           vital: .hrv, day: day)
             }
             GridRow {
                 MetricTile(metric: .temperature, label: "Temperature", value: Format.temperatureDelta(day.temperatureDelta),
                            unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Ready after 4 nights"
-                               : snapshot.hasPersonalBaseline ? "vs. your baseline" : "vs. recent nights")
+                               : snapshot.hasPersonalBaseline ? "vs. your baseline" : "vs. recent nights",
+                           vital: .temperature, day: day)
                 MetricTile(metric: .oxygen, label: "Blood oxygen", value: Format.number(day.spo2), unit: "%",
-                           series: snapshot.trend(\.spo2), footnote: "Average overnight")
+                           series: snapshot.trend(\.spo2), footnote: "Average overnight",
+                           vital: .spo2, day: day)
             }
         }
     }

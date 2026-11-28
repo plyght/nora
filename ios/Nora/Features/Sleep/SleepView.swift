@@ -36,6 +36,7 @@ struct SleepView: View {
             .scrollIndicators(.hidden)
             .refreshable { await model.refresh() }
             .askNora(about: .sleep, day: day)
+            .vitalDetails()
         }
     }
 
@@ -131,14 +132,16 @@ struct SleepView: View {
                     MetricTile(metric: .sleep, label: "Latency", value: Format.number(night.latency.map { ($0 / 60).rounded(.down) }), unit: "min",
                                footnote: "Time to fall asleep")
                     MetricTile(metric: .oxygen, label: "Breathing", value: Format.number(night.respiratoryRate, digits: 1),
-                               unit: "/min", series: snapshot.trend(\.respiratoryRate))
+                               unit: "/min", series: snapshot.trend(\.respiratoryRate),
+                               vital: .respiratoryRate, day: model.selectedDay)
                 }
                 GridRow {
                     MetricTile(metric: .heart, label: night.heartRateIsInBedPulse ? "Lowest HR in bed" : "Lowest HR",
                                value: Format.number(night.lowestHR), unit: "bpm",
                                series: night.heartRateIsInBedPulse ? [] : snapshot.trend(\.restingHR))
                     MetricTile(metric: .temperature, label: "Temperature", value: Format.temperatureDelta(night.temperatureDelta),
-                               unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta))
+                               unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta),
+                               vital: .temperature, day: model.selectedDay)
                 }
             }
         }
