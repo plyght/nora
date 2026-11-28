@@ -186,7 +186,7 @@ private extension View {
                     Spacer(minLength: 0)
                     // Just under the tab bar and a touch above it.
                     GlurView(radius: 10, offset: 0, interpolation: 1, direction: .down)
-                        .frame(height: 112)
+                        .frame(height: 100)
                 }
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
