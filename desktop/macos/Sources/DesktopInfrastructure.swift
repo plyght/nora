@@ -73,6 +73,17 @@ nonisolated extension Comparable {
     }
 }
 
+/// Chart styling shared with the iPhone's charts (ios/Nora/Design/Components.swift),
+/// which the copied chart files use by name.
+enum ChartStyle {
+    static let lineWidth: CGFloat = 1.8
+    static var line: StrokeStyle { StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round) }
+    static let axisLabel = Palette.textSecondary
+    static let gridLine = Palette.hairline
+    static let reference = Palette.textSecondary.opacity(0.75)
+    static var referenceLine: StrokeStyle { StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1.5, 5]) }
+}
+
 /// Nora's colour system, matching the iPhone app's `Palette` (ios/Nora/Design/Palette.swift)
 /// hex for hex. Dark-first; every hue has a light variant tuned for paper-white.
 /// Stress uses a muted coral rather than the iPhone's wheat so nothing reads as gold.

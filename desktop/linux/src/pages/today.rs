@@ -79,6 +79,16 @@ fn summary_sentence(
         (None, false) => parts.push(("no sleep was recorded".into(), false)),
     }
     if let Some(value) = readiness {
+        // Never "push" in the same breath as HRV below the usual (as on iPhone).
+        let hrv_down = day
+            .night
+            .and_then(|night| health::number(&night["hrv_ms"]))
+            .zip(
+                health::number(&frame.snapshot.summary["vitals"]["hrv"]["baseline"])
+                    .filter(|b| *b > 0.0),
+            )
+            .is_some_and(|(hrv, baseline)| hrv / baseline <= 0.92);
+        let value = if hrv_down { value.min(84.0) } else { value };
         let (word, advice) = match value {
             85.0.. => ("strong", "A good day to push."),
             70.0..85.0 => ("steady", "Train as planned."),

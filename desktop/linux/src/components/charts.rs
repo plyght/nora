@@ -200,7 +200,7 @@ fn dashed_line(window: &mut Window, bounds: Bounds<Pixels>, fraction: f32, color
     let mut x = bounds.left();
     while x < bounds.right() {
         let width = px(4.0).min(bounds.right() - x);
-        window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(1.0))), color));
+        window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(1.5))), color));
         x += px(8.0);
     }
 }
@@ -305,14 +305,10 @@ pub fn line_chart(t: &Theme, spec: LineSpec) -> Div {
         .copied()
         .filter(|hi| *hi > lo)
         .unwrap_or(lo + 1.0);
-    let fractions: Vec<f32> = ticks
-        .iter()
-        .map(|tick| ((tick - lo) / (hi - lo)) as f32)
-        .collect();
     let color = spec.color;
-    let hairline = t.hairline;
     let surface = t.surface;
-    let reference_color = t.text_tertiary.opacity(0.6);
+    // Readable, not a hairline: the iPhone's secondary text at 75%.
+    let reference_color = t.text_secondary.opacity(0.75);
     let reference = spec
         .reference
         .map(|value| ((value - lo) / (hi - lo)) as f32);
@@ -324,7 +320,6 @@ pub fn line_chart(t: &Theme, spec: LineSpec) -> Div {
     let plot = canvas(
         move |_, _, _| (),
         move |bounds, _, window, _| {
-            grid_lines(window, bounds, &fractions, hairline);
             if let Some(reference) = reference {
                 dashed_line(window, bounds, reference, reference_color);
             }
@@ -451,29 +446,21 @@ pub fn bar_chart(t: &Theme, spec: BarSpec) -> Div {
         // No axis to line up with: the tallest bar uses the full height.
         (max * 1.04).max(lo + 1.0)
     };
-    let fractions: Vec<f32> = ticks
-        .iter()
-        .map(|tick| ((tick - lo) / (hi - lo)) as f32)
-        .collect();
     let values = spec.values;
     let color = spec.color;
     let quiet = color.opacity(0.55);
     let hairline = t.hairline;
-    let reference_color = t.text_tertiary.opacity(0.7);
+    let reference_color = t.text_secondary.opacity(0.75);
     let reference = spec
         .reference
         .map(|value| ((value - lo) / (hi - lo)) as f32);
     let highlight_last = spec.highlight_last;
-    let show_grid = spec.y_axis;
     let zero_skip = spec.zero_based;
     let plot = canvas(
         move |_, _, _| (),
         move |bounds, _, window, _| {
-            if show_grid {
-                grid_lines(window, bounds, &fractions, hairline);
-            } else {
-                grid_lines(window, bounds, &[0.0], hairline);
-            }
+            // Only the zero line under the bars; no gridlines (as on iPhone).
+            grid_lines(window, bounds, &[0.0], hairline);
             let slot = bounds.size.width / count as f32;
             let width = (slot * 0.58).min(px(28.0)).max(px(2.0));
             let last = values.iter().rposition(Option::is_some);
@@ -545,22 +532,11 @@ pub fn hypnogram(
         ("Deep", t.stage_deep),
     ];
     let colors = lanes.map(|(_, color)| color);
-    let hairline = t.hairline;
     let span = (end_unix - start_unix).max(1.0);
     let epochs = stages.len().max(1);
     let plot = canvas(
         move |_, _, _| (),
         move |bounds, _, window, _| {
-            for lane in 0..4 {
-                let y = bounds.top() + px(LANE * lane as f32 + LANE / 2.0);
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.left(), y.floor()),
-                        size(bounds.size.width, px(1.0)),
-                    ),
-                    hairline,
-                ));
-            }
             let epoch_width = bounds.size.width / epochs as f32;
             let lane_of = |stage: u8| match stage {
                 4 => Some(0usize),

@@ -190,7 +190,7 @@ pub fn open(cx: &mut App, desktop: Desktop, data_directory: PathBuf) -> gpui::Re
 
     let bounds = Bounds::centered(None, size(px(1180.0), px(800.0)), cx);
     let icon = image::load_from_memory(include_bytes!(
-        "../../../ios/Nora/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+        "../../../ios/Nora/Assets.xcassets/AppIcon.appiconset/icon.png"
     ))
     .ok()
     .map(|image| {

@@ -257,7 +257,8 @@ final class AppModel {
             }
             return
         }
-        let tz = Int64(TimeZone.current.secondsFromGMT() / 3600)
+        // Minutes, so half-hour zones (India, Adelaide, Newfoundland…) get their own day boundaries.
+        let tz = Int32(TimeZone.current.secondsFromGMT() / 60)
         let device = DeviceStatus(name: "Your ring", lastSync: RingService.lastSync)
         do {
             let built = try await Self.buildSnapshot(path: path, tz: tz, device: device)
@@ -278,10 +279,10 @@ final class AppModel {
 
     /// Summary building walks the whole database — keep it off the main actor.
     @concurrent
-    nonisolated private static func buildSnapshot(path: String, tz: Int64, device: DeviceStatus) async throws
+    nonisolated private static func buildSnapshot(path: String, tz: Int32, device: DeviceStatus) async throws
         -> (snapshot: HealthSnapshot, summary: Data, hourly: Data) {
-        let summary = Data(summaryJson(dbPath: path, tzOffset: tz).utf8)
-        let hourly = Data(hourlyHrJson(dbPath: path, tzOffset: tz, days: 30).utf8)
+        let summary = Data(summaryJsonMinutes(dbPath: path, tzOffsetMinutes: tz).utf8)
+        let hourly = Data(hourlyHrJsonMinutes(dbPath: path, tzOffsetMinutes: tz, days: 30).utf8)
         let liveHeartRate = await LiveHeartRateStore.shared.history()
         let snapshot = try SummaryAdapter.snapshot(summary: summary, hourlyHR: hourly, liveHeartRate: liveHeartRate, device: device)
         return (snapshot, summary, hourly)

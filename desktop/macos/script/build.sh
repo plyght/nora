@@ -16,7 +16,7 @@ cargo build --locked --release --lib --bin uniffi-bindgen --bin nora-mcp --manif
 ln -sfn ../rust/release/libnora_core.a "$staging/FFI/libnora_core.a"
 mv "$staging/FFI/nora_core.swift" "$staging/Sources/nora_core.swift"
 printf 'module nora_coreFFI { header "nora_coreFFI.h" export * }\n' > "$staging/FFI/module.modulemap"
-for name in HealthModels Preferences SummaryAdapter Scoring; do
+for name in HealthModels SummaryAdapter Scoring Preferences Sentences; do
     cp "$root/ios/Nora/Model/$name.swift" "$staging/Sources/$name.swift"
 done
 # The iPhone app's design language, shared verbatim so both apps draw rings, type,
@@ -25,7 +25,7 @@ done
 for name in ArcBand Motion; do
     cp "$root/ios/Nora/Design/$name.swift" "$staging/Sources/$name.swift"
 done
-for name in Hypnogram Sparkline DayTimeline ChartStyle Scrub; do
+for name in Hypnogram Sparkline DayTimeline Scrub; do
     cp "$root/ios/Nora/Charts/$name.swift" "$staging/Sources/$name.swift"
 done
 for name in RingLink RingService RingConnection RingPassive SyncMeter LiveHeartRateStore; do

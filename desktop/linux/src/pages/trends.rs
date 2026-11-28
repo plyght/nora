@@ -109,13 +109,20 @@ impl Trend {
                 .night
                 .and_then(|night| health::number(&night["hrv_ms"])),
             Self::Heart => {
-                let readings = frame.live.get(date).map(Vec::as_slice).unwrap_or_default();
-                mean(
-                    health::heart_values(&frame.snapshot.hourly_hr, date, readings)
-                        .into_iter()
-                        .flatten()
-                        .map(|(_, value)| value),
-                )
+                // The day's hourly medians, so a few minutes of 1 Hz live view can't
+                // outweigh the whole day; live readings only when there are no hours.
+                let hourly = health::hourly_values(&frame.snapshot.hourly_hr, date);
+                if hourly.iter().any(Option::is_some) {
+                    mean(hourly.into_iter().flatten().map(|(_, value)| value))
+                } else {
+                    let readings = frame.live.get(date).map(Vec::as_slice).unwrap_or_default();
+                    mean(
+                        health::heart_values(&frame.snapshot.hourly_hr, date, readings)
+                            .into_iter()
+                            .flatten()
+                            .map(|(_, value)| value),
+                    )
+                }
             }
             Self::Temperature => record.night.and_then(health::temperature_change),
             Self::Stress => frame.live.get(date).and_then(|readings| {

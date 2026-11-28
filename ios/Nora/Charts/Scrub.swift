@@ -23,7 +23,7 @@ struct ScrubCallout: View {
     var tint: Color = Palette.textPrimary
 
     var body: some View {
-        let content = VStack(spacing: 1) {
+        VStack(spacing: 1) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
                     .font(.system(size: 15, weight: .semibold).monospacedDigit())
@@ -40,14 +40,7 @@ struct ScrubCallout: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
-
-        Group {
-            if #available(macOS 26, iOS 26, *) {
-                content.glassEffect(.regular, in: .rect(cornerRadius: 12))
-            } else {
-                content.background(.regularMaterial, in: .rect(cornerRadius: 12))
-            }
-        }
+        .scrubGlass()
         .fixedSize()
         .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
     }
@@ -112,7 +105,20 @@ extension View {
     /// A light tick each time the scrub moves to a new reading. (The callout
     /// floats over whatever sits above the chart, so charts keep their height.)
     func scrubFeedback<Key: Equatable>(_ key: Key?) -> some View {
+        #if os(iOS)
         sensoryFeedback(.selection, trigger: key) { old, new in old != nil && new != nil }
+        #else
+        self
+        #endif
+    }
+
+    /// Liquid Glass where the OS has it (the Mac app shares this file).
+    @ViewBuilder func scrubGlass() -> some View {
+        if #available(iOS 26, macOS 26, *) {
+            glassEffect(.regular, in: .rect(cornerRadius: 12))
+        } else {
+            background(.regularMaterial, in: .rect(cornerRadius: 12))
+        }
     }
 
     /// A horizontal scrub on a custom-drawn chart: reports the finger's x while a
