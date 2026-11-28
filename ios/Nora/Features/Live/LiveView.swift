@@ -31,24 +31,15 @@ struct LiveView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: zone(live.bpm))
     }
 
-    /// Live is paused because you're likely asleep; it checks in every few minutes.
-    private var isResting: Bool { model.mode == .ring && model.connection.sleepThrottled }
-
     // MARK: Sections
 
     private var header: some View {
         HStack {
             HStack(spacing: 8) {
-                if isResting {
-                    Image(systemName: "moon.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.sleep)
-                } else {
-                    Circle()
-                        .fill(model.isShowingLiveHeartRate ? Palette.heart : Palette.textTertiary)
-                        .frame(width: 8, height: 8)
-                }
-                Text(isResting ? "Resting while you sleep" : model.liveStatusLabel)
+                Circle()
+                    .fill(model.isShowingLiveHeartRate ? Palette.heart : Palette.textTertiary)
+                    .frame(width: 8, height: 8)
+                Text(model.liveStatusLabel)
                     .font(NoraFont.callout.weight(.medium))
                     .foregroundStyle(Palette.textPrimary)
                     .contentTransition(.opacity)
