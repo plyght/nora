@@ -3,11 +3,12 @@ import Foundation
 import NoraCore
 
 /// GATT layout shared by Oura Gen 3 / Ring 4 / Ring 5 (see core/README).
+/// CBUUID isn't annotated Sendable, but these are immutable constants.
 nonisolated enum RingGATT {
-    static let service = CBUUID(string: "98ED0001-A541-11E4-B6A0-0002A5D5C51B")
-    static let write = CBUUID(string: "98ED0002-A541-11E4-B6A0-0002A5D5C51B")
+    nonisolated(unsafe) static let service = CBUUID(string: "98ED0001-A541-11E4-B6A0-0002A5D5C51B")
+    nonisolated(unsafe) static let write = CBUUID(string: "98ED0002-A541-11E4-B6A0-0002A5D5C51B")
     /// Gen 3/4 notify on …0003; Ring 5 adds …0004/5/6. Subscribe to all present.
-    static let notify: Set<CBUUID> = [
+    nonisolated(unsafe) static let notify: Set<CBUUID> = [
         CBUUID(string: "98ED0003-A541-11E4-B6A0-0002A5D5C51B"),
         CBUUID(string: "98ED0004-A541-11E4-B6A0-0002A5D5C51B"),
         CBUUID(string: "98ED0005-A541-11E4-B6A0-0002A5D5C51B"),

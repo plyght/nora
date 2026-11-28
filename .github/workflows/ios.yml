@@ -61,6 +61,7 @@ jobs:
       - name: Build & test
         run: |
           set -o pipefail
+          mkdir -p build
           xcodebuild test \
             -project ios/Nora.xcodeproj -scheme Nora \
             -destination "id=${{ steps.sim.outputs.udid }}" \
