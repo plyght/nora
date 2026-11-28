@@ -7,17 +7,19 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, IntoElement, ParentElement, Styled, div,
     prelude::*, px,
 };
-use nora_desktop::{Command, Phase, mcp};
+use nora_desktop::{Command, Phase, RelayPairing, mcp};
 
 use crate::{
-    app::{Confirmation, Frame, Nora, problem_line},
+    app::{Confirmation, Frame, Nora, problem_line, unix_ms},
     components::{
-        ButtonKind, button, caption, card,
+        ButtonKind, body, button, caption, card,
         charts::{LineSpec, line_chart},
-        disclosure, divider, row, segmented, switch, value_text,
+        disclosure, divider,
+        qr::qr_code,
+        row, segmented, switch, value_text,
     },
     health::{self, BatteryStatus},
-    theme::{Appearance, Theme, space, text},
+    theme::{Appearance, MONO_FONT, Theme, space, text},
 };
 
 fn section(t: &Theme, title: &str, description: Option<&str>) -> Div {
@@ -39,7 +41,7 @@ fn section(t: &Theme, title: &str, description: Option<&str>) -> Div {
                         .max_w(px(620.0))
                         .text_size(text::LABEL)
                         .line_height(px(19.0))
-                        .text_color(t.text_tertiary)
+                        .text_color(t.text_secondary)
                         .child(description.to_owned()),
                 )
             }),
@@ -88,7 +90,9 @@ impl Nora {
             .flex()
             .flex_col()
             .gap(space(3.0))
+            .w_full()
             .max_w(px(760.0))
+            .mx_auto()
             .child(header)
             .child(self.ring_section(frame, cx))
             .child(self.sharing_section(frame, cx))
@@ -398,6 +402,9 @@ impl Nora {
             )
             .child(status_value(&t, status.0, status.1)),
         );
+        if let Some(pairing) = &self.pairing {
+            section = section.child(pairing_panel(&t, pairing, frame.columns > 1));
+        }
         let mut buttons: Vec<AnyElement> = Vec::new();
         if relay {
             buttons.push(
@@ -723,6 +730,92 @@ impl Nora {
         section = section.child(details);
         section
     }
+}
+
+/// The local relay's open pairing window: the code (large, monospaced), a QR of
+/// the pairing link, when the window closes, and the fingerprint to compare.
+fn pairing_panel(t: &Theme, pairing: &RelayPairing, wide: bool) -> Div {
+    let now = unix_ms();
+    let remaining = pairing.expires_at_ms.saturating_sub(now) / 1000;
+    let closes = if remaining >= 60 {
+        format!("Closes in {}:{:02}", remaining / 60, remaining % 60)
+    } else {
+        format!("Closes in {remaining} s")
+    };
+    let mut details = div().flex().flex_col().gap(px(10.0)).min_w_0().flex_1();
+    match &pairing.code {
+        Some(code) => {
+            details = details
+                .child(
+                    div()
+                        .text_size(text::TITLE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Pair your iPhone"),
+                )
+                .child(body(
+                    t,
+                    "In Nora on your iPhone, open Desktop sharing and scan this code, or type it in.",
+                ))
+                .child(
+                    div()
+                        .pt(px(4.0))
+                        .font_family(MONO_FONT)
+                        .text_size(px(34.0))
+                        .line_height(px(40.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text)
+                        .child(code.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(16.0))
+                        .gap_y(px(4.0))
+                        .child(caption(t, closes))
+                        .child(caption(t, format!("Fingerprint {}", pairing.fingerprint))),
+                );
+        }
+        None => {
+            details = details
+                .child(
+                    div()
+                        .text_size(text::TITLE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("iPhone paired"),
+                )
+                .child(body(
+                    t,
+                    "Check that your iPhone shows the same fingerprint, then connect below.",
+                ))
+                .child(
+                    div()
+                        .pt(px(4.0))
+                        .font_family(MONO_FONT)
+                        .text_size(px(28.0))
+                        .line_height(px(34.0))
+                        .text_color(t.text)
+                        .child(pairing.fingerprint.clone()),
+                )
+                .child(caption(t, closes));
+        }
+    }
+    let qr = pairing
+        .qr_payload
+        .as_deref()
+        .and_then(|payload| qr_code(payload, 168.0));
+    div()
+        .flex()
+        .when(!wide, |this| this.flex_col())
+        .gap(space(3.0))
+        .my(px(8.0))
+        .p(space(2.5))
+        .rounded(px(14.0))
+        .bg(t.canvas)
+        .border_1()
+        .border_color(t.hairline)
+        .children(qr)
+        .child(details)
 }
 
 fn label_row(t: &Theme, title: &str) -> Div {

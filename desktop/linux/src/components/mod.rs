@@ -2,6 +2,7 @@
 //! components stay plain functions.
 
 pub mod charts;
+pub mod qr;
 pub mod rings;
 pub mod text_input;
 
@@ -100,13 +101,15 @@ pub fn card_header(
 pub fn caption(t: &Theme, value: impl Into<SharedString>) -> Div {
     div()
         .text_size(text::CAPTION)
-        .text_color(t.text_tertiary)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.text_secondary)
         .child(value.into())
 }
 
 pub fn label(t: &Theme, value: impl Into<SharedString>) -> Div {
     div()
         .text_size(text::LABEL)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(t.text_secondary)
         .child(value.into())
 }
@@ -145,7 +148,7 @@ pub fn figure(
                 div()
                     .text_size(text::LABEL)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text_tertiary)
+                    .text_color(t.text_secondary)
                     .child(SharedString::from(unit.to_owned())),
             )
         })
@@ -248,7 +251,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                 .rounded(px(6.0))
                 .text_size(text::CAPTION)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { t.text } else { t.text_tertiary })
+                .text_color(if active { t.text } else { t.text_secondary })
                 .when(active, |this| this.bg(t.surface).shadow_sm())
                 .when(!active, |this| {
                     this.cursor_pointer()
@@ -319,7 +322,8 @@ pub fn row(t: &Theme, name: impl Into<SharedString>, detail: Option<String>) -> 
                         div()
                             .text_size(text::LABEL)
                             .line_height(px(18.0))
-                            .text_color(t.text_tertiary)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_secondary)
                             .child(detail),
                     )
                 }),
@@ -407,7 +411,7 @@ pub fn empty(t: &Theme, icon_kind: Icon, title: &str, message: &str) -> Div {
                 .text_center()
                 .text_size(text::LABEL)
                 .line_height(px(19.0))
-                .text_color(t.text_tertiary)
+                .text_color(t.text_secondary)
                 .child(message.to_owned()),
         )
 }
@@ -419,8 +423,9 @@ pub fn notice(t: &Theme, message: impl Into<SharedString>) -> Div {
         .items_center()
         .gap(px(8.0))
         .text_size(text::LABEL)
-        .text_color(t.text_tertiary)
-        .child(icon(Icon::Info, 14.0, t.text_tertiary))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.text_secondary)
+        .child(icon(Icon::Info, 14.0, t.text_secondary))
         .child(message.into())
 }
 

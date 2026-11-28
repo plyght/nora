@@ -66,7 +66,7 @@ pub fn score_badge(
         .child(
             div()
                 .text_size(text::CAPTION)
-                .text_color(t.text_tertiary)
+                .text_color(t.text_secondary)
                 .child(caption),
         )
         .into_any_element()

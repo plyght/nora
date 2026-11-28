@@ -9,11 +9,12 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FontWeight,
-    IntoElement, ParentElement, Render, SharedString, Styled, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px, size,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
+    FontWeight, IntoElement, KeyBinding, ParentElement, Render, SharedString, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions, actions, div,
+    prelude::*, px, size,
 };
-use nora_desktop::{Command, Desktop, Phase, Snapshot};
+use nora_desktop::{Command, Desktop, Phase, RelayPairing, Snapshot};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -24,6 +25,29 @@ use crate::{
     health::{self, LiveDays},
     theme::{self, Appearance, Metric, SERIF_FONT, Theme, UI_FONT, space, text},
 };
+
+actions!(
+    nora,
+    [
+        ShowToday,
+        ShowSleep,
+        ShowActivity,
+        ShowTrends,
+        ShowLive,
+        ShowSettings
+    ]
+);
+
+fn bind_navigation(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-1", ShowToday, None),
+        KeyBinding::new("ctrl-2", ShowSleep, None),
+        KeyBinding::new("ctrl-3", ShowActivity, None),
+        KeyBinding::new("ctrl-4", ShowTrends, None),
+        KeyBinding::new("ctrl-5", ShowLive, None),
+        KeyBinding::new("ctrl-,", ShowSettings, None),
+    ]);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -129,6 +153,8 @@ pub struct Nora {
     pub inputs: Inputs,
     pub copied_until: Option<Instant>,
     opened: Instant,
+    focus_handle: FocusHandle,
+    pub pairing: Option<RelayPairing>,
 }
 
 /// What every page needs for one frame.
@@ -160,6 +186,7 @@ pub fn open(cx: &mut App, desktop: Desktop, data_directory: PathBuf) -> gpui::Re
     cx.set_global(Theme::new(settings.appearance));
     theme::load_fonts(cx);
     text_input::bind_keys(cx);
+    bind_navigation(cx);
 
     let bounds = Bounds::centered(None, size(px(1180.0), px(800.0)), cx);
     let icon = image::load_from_memory(include_bytes!(
@@ -185,9 +212,11 @@ pub fn open(cx: &mut App, desktop: Desktop, data_directory: PathBuf) -> gpui::Re
         icon,
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    let window = cx.open_window(options, |window, cx| {
         cx.new(|cx| Nora::new(window, cx, desktop, data_directory, settings, settings_path))
     })?;
+    // Focus the root so the navigation shortcuts work before anything is clicked.
+    window.update(cx, |nora, window, cx| window.focus(&nora.focus_handle, cx))?;
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -259,11 +288,14 @@ impl Nora {
             inputs,
             copied_until: None,
             opened: Instant::now(),
+            focus_handle: cx.focus_handle(),
+            pairing: nora_desktop::local_relay_pairing().ok().flatten(),
         }
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) -> Duration {
         self.snapshot = Arc::new(self.desktop.snapshot());
+        self.pairing = nora_desktop::local_relay_pairing().ok().flatten();
         cx.notify();
         let snapshot = &self.snapshot;
         if self.opened.elapsed() < Duration::from_secs(2) {
@@ -273,6 +305,9 @@ impl Nora {
             && snapshot.phase == Phase::Connected
         {
             Duration::from_millis(350)
+        } else if self.page == Page::Settings && self.pairing.is_some() {
+            // The pairing countdown ticks every second.
+            Duration::from_secs(1)
         } else if snapshot.relay_discovering
             || snapshot.syncing
             || matches!(snapshot.phase, Phase::Connecting | Phase::Scanning)
@@ -334,7 +369,7 @@ impl Nora {
                 Phase::Connected => "Connected".to_owned(),
                 Phase::Scanning | Phase::Connecting => "Connecting".to_owned(),
                 Phase::Reconnecting | Phase::Idle if snapshot.error.is_some() => {
-                    "Offline · saved data".to_owned()
+                    "Offline".to_owned()
                 }
                 Phase::Reconnecting => "Reconnecting".to_owned(),
                 Phase::Idle => "Paused".to_owned(),
@@ -371,7 +406,9 @@ impl Nora {
         Some(raw.clone())
     }
 
-    fn sidebar(&self, t: &Theme, expanded: bool, cx: &mut Context<Self>) -> Div {
+    /// The top bar: wordmark, the page switcher as one segmented control, and the
+    /// connection status beside the settings button.
+    fn top_bar(&self, t: &Theme, width: f32, cx: &mut Context<Self>) -> Div {
         let snapshot = &self.snapshot;
         let (source, detail, healthy) = Self::connection(snapshot);
         let battery = snapshot.battery_percent.map(f64::from).or_else(|| {
@@ -379,110 +416,152 @@ impl Nora {
                 .last()
                 .map(|reading| reading.percent)
         });
-        let width = if expanded { 224.0 } else { 64.0 };
-        let mut nav = div().flex().flex_col().gap(px(2.0));
-        for page in Page::ALL {
-            let active = self.page == page;
-            let item = div()
-                .id(("nav", page as usize))
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .h(px(36.0))
-                .px(px(10.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .text_size(text::BODY)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { t.text } else { t.text_secondary })
-                .when(active, |this| this.bg(t.selected()))
-                .when(!active, |this| {
-                    let hover = t.wash(0.04);
-                    this.hover(move |style| style.bg(hover))
-                })
-                .when(!expanded, |this| this.justify_center().px_0())
-                .child(icon(
-                    page.icon(),
-                    18.0,
-                    if active { t.text } else { t.text_tertiary },
-                ))
-                .when(expanded, |this| this.child(page.title()))
-                .on_click(self.click(cx, move |this, _, cx| this.navigate(page, cx)));
-            nav = nav.child(item);
-        }
-        let dot = div()
-            .size(px(7.0))
-            .flex_none()
-            .rounded_full()
-            .bg(if healthy {
-                t.readiness
-            } else {
-                t.text_tertiary
-            });
-        let status = if expanded {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .px(px(10.0))
-                .child(
-                    div().flex().items_center().gap(px(8.0)).child(dot).child(
-                        div()
-                            .text_size(text::LABEL)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.text_secondary)
-                            .child(source),
-                    ),
-                )
-                .child(
-                    div()
-                        .pl(px(15.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .text_size(text::CAPTION)
-                        .text_color(t.text_tertiary)
-                        .child(detail)
-                        .when_some(battery, |this, battery| {
-                            this.child(format!("Ring battery {battery:.0}%"))
-                        }),
-                )
-        } else {
-            div().flex().justify_center().child(dot)
-        };
-        div()
-            .w(px(width))
-            .h_full()
-            .flex_none()
+        let labels = width >= 760.0;
+        let roomy = width >= 1000.0;
+        let mut switcher = div()
             .flex()
-            .flex_col()
-            .justify_between()
-            .bg(t.canvas)
-            .border_r_1()
-            .border_color(t.hairline)
-            .px(px(if expanded { 16.0 } else { 12.0 }))
-            .pt(space(3.0))
-            .pb(space(3.0))
+            .flex_none()
+            .items_center()
+            .gap(px(2.0))
+            .p(px(3.0))
+            .rounded(px(12.0))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.hairline);
+        for page in Page::ALL.into_iter().filter(|page| *page != Page::Settings) {
+            let active = self.page == page;
+            let hover = t.wash(0.05);
+            switcher = switcher.child(
+                div()
+                    .id(("nav", page as usize))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .h(px(32.0))
+                    .px(px(if labels { 14.0 } else { 12.0 }))
+                    .rounded(px(9.0))
+                    .cursor_pointer()
+                    .text_size(text::LABEL)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active { t.text } else { t.text_secondary })
+                    .when(active, |this| {
+                        // A raised pill: the lighter tone in each appearance.
+                        this.bg(if t.dark() { t.raised } else { t.canvas })
+                            .shadow_sm()
+                    })
+                    .when(!active, |this| this.hover(move |style| style.bg(hover)))
+                    .child(icon(
+                        page.icon(),
+                        16.0,
+                        if active { t.text } else { t.text_secondary },
+                    ))
+                    .when(labels, |this| this.child(page.title()))
+                    .on_click(self.click(cx, move |this, _, cx| this.navigate(page, cx))),
+            );
+        }
+        let status = div()
+            .id("status")
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(32.0))
+            .px(px(10.0))
+            .rounded(px(9.0))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(space(3.0))
-                    .child(
-                        div()
-                            .h(px(32.0))
-                            .flex()
-                            .items_center()
-                            .when(expanded, |this| this.px(px(10.0)))
-                            .when(!expanded, |this| this.justify_center())
-                            .font_family(SERIF_FONT)
-                            .text_size(px(if expanded { 24.0 } else { 22.0 }))
-                            .text_color(t.text)
-                            .child(if expanded { "Nora" } else { "N" }),
-                    )
-                    .child(nav),
+                    .size(px(7.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(if healthy {
+                        t.readiness
+                    } else {
+                        t.text_secondary
+                    }),
             )
-            .child(status)
+            .when(roomy, |this| {
+                let mut text_value = format!("{source} · {detail}");
+                if let Some(battery) = battery {
+                    text_value.push_str(&format!("  ·  Ring {battery:.0}%"));
+                }
+                this.child(
+                    div()
+                        .text_size(text::LABEL)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_secondary)
+                        .whitespace_nowrap()
+                        .child(text_value),
+                )
+            });
+        let settings_active = self.page == Page::Settings;
+        let hover = t.wash(0.06);
+        let settings = div()
+            .id("nav-settings")
+            .size(px(36.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.0))
+            .cursor_pointer()
+            .border_1()
+            .border_color(t.hairline)
+            .bg(if settings_active {
+                t.selected()
+            } else {
+                t.surface
+            })
+            .hover(move |style| style.bg(hover))
+            .child(icon(
+                Icon::Settings,
+                17.0,
+                if settings_active {
+                    t.text
+                } else {
+                    t.text_secondary
+                },
+            ))
+            .on_click(self.click(cx, |this, _, cx| this.navigate(Page::Settings, cx)));
+        let side = || {
+            div()
+                .flex_1()
+                .flex_basis(px(0.0))
+                .min_w_0()
+                .flex()
+                .items_center()
+        };
+        let gutter = if width >= 900.0 { 40.0 } else { 20.0 };
+        let bar = div()
+            .w_full()
+            .max_w(px(theme::CONTENT_MAX))
+            .flex()
+            .items_center()
+            .gap(space(2.0))
+            .child(
+                side().child(
+                    div()
+                        .font_family(SERIF_FONT)
+                        .text_size(px(24.0))
+                        .text_color(t.text)
+                        .child(if labels { "Nora" } else { "N" }),
+                ),
+            )
+            .child(switcher)
+            .child(
+                side()
+                    .justify_end()
+                    .gap(px(4.0))
+                    .child(status)
+                    .child(settings),
+            );
+        // Aligned to the same column as the page content below it.
+        div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .h(px(64.0))
+            .px(px(gutter))
+            .child(bar)
     }
 
     fn confirmation_overlay(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -582,15 +661,9 @@ impl Render for Nora {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::theme(cx);
         let viewport = window.viewport_size();
-        let expanded = viewport.width >= px(900.0);
-        let sidebar_width = if expanded { 224.0 } else { 64.0 };
-        let gutter = if viewport.width >= px(900.0) {
-            40.0
-        } else {
-            20.0
-        };
-        let content_width =
-            (f32::from(viewport.width) - sidebar_width - gutter * 2.0).min(theme::CONTENT_MAX);
+        let width = f32::from(viewport.width);
+        let gutter = if width >= 900.0 { 40.0 } else { 20.0 };
+        let content_width = (width - gutter * 2.0).min(theme::CONTENT_MAX);
         let columns = if content_width >= 760.0 { 2 } else { 1 };
 
         let snapshot = Arc::clone(&self.snapshot);
@@ -631,23 +704,35 @@ impl Render for Nora {
             self.settings.reduce_motion,
             |el, delta| el.opacity(delta).mt(px(6.0 * (1.0 - delta))),
         );
-        let sidebar = self.sidebar(&t, expanded, cx);
+        let top_bar = self.top_bar(&t, width, cx);
         let overlay = self.confirmation_overlay(&t, cx);
         div()
             .size_full()
             .relative()
             .flex()
+            .flex_col()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &ShowToday, _, cx| this.navigate(Page::Today, cx)))
+            .on_action(cx.listener(|this, _: &ShowSleep, _, cx| this.navigate(Page::Sleep, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowActivity, _, cx| this.navigate(Page::Activity, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowTrends, _, cx| this.navigate(Page::Trends, cx)))
+            .on_action(cx.listener(|this, _: &ShowLive, _, cx| this.navigate(Page::Live, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowSettings, _, cx| this.navigate(Page::Settings, cx)),
+            )
             .bg(t.canvas)
             .text_color(t.text)
             .font_family(UI_FONT)
             .text_size(text::BODY)
-            .child(sidebar)
+            .child(top_bar)
             .child(
                 div()
                     .id(("content", self.page as usize))
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .w_full()
                     .overflow_y_scroll()
                     .child(
                         div()
@@ -655,7 +740,7 @@ impl Render for Nora {
                             .flex()
                             .justify_center()
                             .px(px(gutter))
-                            .pt(space(4.0))
+                            .pt(space(2.0))
                             .pb(space(6.0))
                             .child(
                                 div()
@@ -713,7 +798,7 @@ pub fn page_header(
             div()
                 .text_size(text::LABEL)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text_tertiary)
+                .text_color(t.text_secondary)
                 .child(date_line),
         );
     div()

@@ -539,7 +539,7 @@ impl Nora {
                         .flex_1()
                         .text_size(text::LABEL)
                         .line_height(px(19.0))
-                        .text_color(t.text_tertiary)
+                        .text_color(t.text_secondary)
                         .child(detail.to_owned()),
                 )
                 .child(div().flex().pt(space(1.0)).child(action))
@@ -602,7 +602,7 @@ pub fn contributors(
     let body: AnyElement = if rows.is_empty() {
         div()
             .text_size(text::LABEL)
-            .text_color(t.text_tertiary)
+            .text_color(t.text_secondary)
             .child("Not enough data for this score yet.")
             .into_any_element()
     } else {
