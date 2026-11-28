@@ -46,11 +46,14 @@ struct LiveView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .frame(minHeight: GlassIconButton.chromeSize)
+            .frame(maxHeight: .infinity)
             .glassEffect(.regular, in: .capsule)
             Spacer()
             GlassIconButton(systemName: "xmark", label: "Close") { dismiss() }
         }
+        // The pill stretches to the close button's height so their centres and
+        // edges line up exactly.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 8)
     }
 

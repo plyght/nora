@@ -55,7 +55,8 @@ struct Figure: View {
     var unit: String?
     var size: CGFloat = 34
     var color: Color = Palette.textPrimary
-    var animatesValue = true
+    /// Rolling digits on change. Off by default: only values that update in place opt in.
+    var animatesValue = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -179,9 +180,10 @@ nonisolated extension Comparable {
 
 // MARK: - Glass icon button (toolbar-style chrome)
 
+/// A round Liquid Glass button using the system glass style, so it gets the native
+/// press, highlight and morphing behaviour. Neighbouring chrome should match its
+/// height rather than assume a fixed size (see LiveView's header).
 struct GlassIconButton: View {
-    static let chromeSize: CGFloat = 38
-
     let systemName: String
     var label: String
     let action: () -> Void
@@ -189,13 +191,12 @@ struct GlassIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: Self.chromeSize, height: Self.chromeSize)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 20, height: 20)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
         .accessibilityLabel(label)
     }
 }

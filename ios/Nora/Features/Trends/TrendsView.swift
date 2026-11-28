@@ -82,7 +82,7 @@ struct TrendCard: View {
                 }
                 let shown = selected.flatMap { s in points.first { Calendar.current.isDate($0.date, inSameDayAs: s) } } ?? points.last
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Figure(value: fmt(shown?.value), unit: unit, size: 30)
+                    Figure(value: fmt(shown?.value), unit: unit, size: 30, animatesValue: true)
                     if let shown {
                         Text(shown.date, format: .dateTime.weekday(.abbreviated).day())
                             .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
