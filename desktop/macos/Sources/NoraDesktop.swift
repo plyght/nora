@@ -44,6 +44,7 @@ struct NoraDesktop: App {
 
         Settings {
             DesktopSettings(model: model)
+                .tint(Palette.accent)
                 .task { await model.launch() }
         }
     }
@@ -127,6 +128,8 @@ private struct DesktopWindow: View {
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 160, ideal: 180)
+            // Nora's own neutral selection, not macOS's blue (as on iPhone).
+            .tint(Palette.accent)
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 7) {
                     Circle().fill(model.isConnected ? Palette.good : Palette.textTertiary)
@@ -147,6 +150,7 @@ private struct DesktopWindow: View {
                 .frame(maxWidth: .infinity)
             }
             .background(Palette.canvas)
+            .tint(Palette.accent)
             .navigationTitle(current.rawValue)
             .navigationSubtitle(subtitle(current))
             .toolbar { toolbar(current) }

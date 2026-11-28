@@ -114,6 +114,10 @@ nonisolated enum Palette {
     static let stageLight = dynamic(dark: 0x7486D9, light: 0x5466C4)
     static let stageDeep = dynamic(dark: 0x3F4FA8, light: 0x2E3A86)
 
+    /// Selection and controls: a quiet graphite instead of the system blue, the way
+    /// the iPhone app keeps its chrome neutral.
+    static let accent = dynamic(dark: 0x4A4945, light: 0x5C5A55)
+
     // Status
     static let good = readiness
     static let caution = activity

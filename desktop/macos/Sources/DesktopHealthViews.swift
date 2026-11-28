@@ -443,10 +443,19 @@ struct ContributorHint: View {
 
 /// One sentence about the day, in the voice of a calm friend: secondary connective
 /// words, primary facts, a small inline symbol. Mirrors the iPhone's Today digest.
+/// The page's sentence, written by hand on the iPhone (Sentences.swift): Today's
+/// day, Sleep's night, Activity's movement. **Figures** bright, {icons} inline.
 struct Digest: View {
-    let day: DayRecord
-    let baselines: Baselines
+    let markup: String
     @State private var resolved: Double = 0
+
+    init(day: DayRecord, baselines: Baselines) {
+        markup = Sentences.today(day, baselines: baselines)
+    }
+
+    init(markup: String) {
+        self.markup = markup
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -470,7 +479,7 @@ struct Digest: View {
     /// The iPhone's own day sentence (Sentences.swift, copied in by the build), so
     /// both apps say the same thing: **figures** bright, {icons} inline.
     private var sentence: Text {
-        Self.render(Sentences.today(day, baselines: baselines))
+        Self.render(markup)
     }
 
     static func render(_ markup: String) -> Text {

@@ -83,6 +83,8 @@ struct SleepPage: View {
 
     var body: some View {
         let score = day.availableSleepScore
+        Digest(markup: Sentences.sleep(night, day: day))
+            .padding(.bottom, 4)
         HStack(alignment: .center, spacing: 36) {
             ContributorGauge(segments: score.contributors, weights: [0.35, 0.15, 0.15, 0.15, 0.10, 0.10],
                              tint: Palette.sleep, diameter: 196) {
@@ -177,6 +179,8 @@ struct ActivityPage: View {
     let snapshot: HealthSnapshot
 
     var body: some View {
+        Digest(markup: Sentences.activity(activity, day: day))
+            .padding(.bottom, 4)
         HStack(alignment: .center, spacing: 36) {
             ContributorGauge(segments: day.activityScore.contributors, weights: [0.4, 0.3, 0.15, 0.15],
                              tint: Palette.activity, diameter: 196) {
