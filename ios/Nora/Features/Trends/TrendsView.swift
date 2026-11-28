@@ -17,7 +17,7 @@ struct TrendsView: View {
                         Text("Month").tag(30)
                     }
                     .pickerStyle(.segmented)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, Layout.textInset)
 
                     if let snapshot = model.snapshot {
                         let days = Array(snapshot.days.suffix(range))
@@ -96,12 +96,18 @@ struct TrendCard: View {
                     }
                 }
                 chart.frame(height: 120)
+                    .overlay {
+                        // Same footprint as the filled chart, so nothing jumps when data arrives.
+                        if points.isEmpty {
+                            Text("No data yet").font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
+                        }
+                    }
                 if let footnote {
                     Text(footnote).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
     }
 
     private var chart: some View {
@@ -119,7 +125,7 @@ struct TrendCard: View {
                 } else {
                     LineMark(x: .value("day", p.date, unit: .day), y: .value(title, p.value))
                         .foregroundStyle(metric.tint)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .lineStyle(ChartStyle.line)
                         .interpolationMethod(.monotone)
                 }
             }
@@ -132,8 +138,8 @@ struct TrendCard: View {
         .chartYScale(domain: .automatic(includesZero: bars))
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                AxisGridLine().foregroundStyle(Palette.hairline)
-                AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                AxisGridLine().foregroundStyle(ChartStyle.gridLine)
+                AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
             }
         }
         .chartXAxis {

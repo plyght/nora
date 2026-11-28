@@ -65,17 +65,17 @@ struct ActivityView: View {
 
     @ViewBuilder
     private func sections(_ a: ActivityDay, day: DayRecord, snapshot: HealthSnapshot) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Movement", detail: "By hour")
             Card {
                 IntensityChart(values: a.intensity)
                     .frame(height: 140)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(1)
 
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Workouts", detail: a.workouts.isEmpty ? "None detected" : nil)
             if a.workouts.isEmpty {
                 Card {
@@ -86,10 +86,10 @@ struct ActivityView: View {
                 ForEach(a.workouts) { w in WorkoutRow(workout: w) }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(2)
 
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Steps", detail: "Last 14 days")
             Card {
                 VStack(alignment: .leading, spacing: 10) {
@@ -100,8 +100,8 @@ struct ActivityView: View {
                     }
                     .chartYAxis {
                         AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                            AxisGridLine().foregroundStyle(Palette.hairline)
-                            AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                            AxisGridLine().foregroundStyle(ChartStyle.gridLine)
+                            AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
                         }
                     }
                     .chartXAxis {
@@ -115,22 +115,22 @@ struct ActivityView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(3)
 
         if !day.activityScore.contributors.isEmpty {
-            VStack(spacing: 14) {
+            VStack(spacing: Layout.headerGap) {
                 SectionHeader(title: "Activity contributors",
                               detail: day.activityScore.value.map { "Score \($0)" })
                 Card {
-                    VStack(spacing: 18) {
+                    VStack(spacing: Layout.rowSpacing) {
                         ForEach(day.activityScore.contributors) { c in
                             ContributorRow(title: c.title, value: c.value, fraction: c.fraction, tint: Palette.activity)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Layout.gutter)
             .staggered(4)
         }
     }
@@ -213,7 +213,7 @@ struct WorkoutRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(workout.kind).font(NoraFont.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
                     Text("\(workout.start.formatted(.dateTime.hour().minute())) · \(Format.duration(workout.duration))")
-                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+                        .font(NoraFont.caption.monospacedDigit()).foregroundStyle(Palette.textSecondary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {

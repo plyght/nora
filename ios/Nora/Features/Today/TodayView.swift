@@ -18,11 +18,11 @@ struct TodayView: View {
                                  date: day?.date ?? .now, showRing: $showRing)
                     if model.needsRingSetup {
                         RingSetupBanner { model.setUpRing() }
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, Layout.gutter)
                     }
                     if let snapshot = model.snapshot, let day {
                         Digest(day: day, baselines: snapshot.hasPersonalBaseline ? snapshot.baselines : nil)
-                            .padding(.horizontal, 20)
+                            .padding(.horizontal, Layout.textInset)
                         hero(day)
                             .staggered(1)
                         content(day, snapshot: snapshot)
@@ -89,7 +89,7 @@ struct TodayView: View {
                     .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Layout.gutter)
             .sensoryFeedback(.selection, trigger: focus)
         }
         .padding(.top, 4)
@@ -107,33 +107,33 @@ struct TodayView: View {
 
     @ViewBuilder
     private func content(_ day: DayRecord, snapshot: HealthSnapshot) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Your day")
             Card { DayTimeline(day: day) }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(2)
 
-        VStack(spacing: 14) {
+        VStack(spacing: Layout.headerGap) {
             SectionHeader(title: "Vitals", detail: "Last night")
             VitalsGrid(day: day, snapshot: snapshot)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Layout.gutter)
         .staggered(3)
 
         let s = score(for: focus, day)
         if !s.contributors.isEmpty {
-            VStack(spacing: 14) {
+            VStack(spacing: Layout.headerGap) {
                 SectionHeader(title: "\(focus.title) contributors")
                 Card {
-                    VStack(spacing: 18) {
+                    VStack(spacing: Layout.rowSpacing) {
                         ForEach(s.contributors) { c in
                             ContributorRow(title: c.title, value: c.value, fraction: c.fraction, tint: focus.tint)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Layout.gutter)
             .staggered(4)
         }
     }
@@ -292,8 +292,8 @@ private struct RingSetupBanner: View {
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                     .foregroundStyle(Palette.textTertiary)
             }
-            .padding(14)
-            .background(Palette.surface, in: .rect(cornerRadius: 22, style: .continuous))
+            .padding(Layout.cardPadding)
+            .background(Palette.surface, in: .rect(cornerRadius: Layout.cardRadius, style: .continuous))
         }
         .buttonStyle(.pressable)
     }

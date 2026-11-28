@@ -6,7 +6,7 @@ struct Sparkline: View {
     let values: [Double]
     var color: Color
     var showsEndDot = true
-    var lineWidth: CGFloat = 1.6
+    var lineWidth: CGFloat = ChartStyle.lineWidth
 
     var body: some View {
         GeometryReader { geo in

@@ -24,7 +24,7 @@ struct DayTimeline: View {
                 ForEach(allHR) { p in
                     LineMark(x: .value("time", p.date), y: .value("bpm", p.value))
                         .foregroundStyle(Palette.heart)
-                        .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                        .lineStyle(ChartStyle.line)
                         .interpolationMethod(.monotone)
                 }
                 if let selection {
@@ -37,8 +37,8 @@ struct DayTimeline: View {
             .chartYScale(domain: 0...max(160, (allHR.map(\.value).max() ?? 0) + 10))
             .chartYAxis {
                 AxisMarks(position: .trailing, values: [50, 100, 150]) { _ in
-                    AxisGridLine().foregroundStyle(Palette.hairline)
-                    AxisValueLabel().foregroundStyle(Palette.textSecondary)
+                    AxisGridLine().foregroundStyle(ChartStyle.gridLine)
+                    AxisValueLabel().foregroundStyle(ChartStyle.axisLabel)
                 }
             }
             .chartXAxis {
