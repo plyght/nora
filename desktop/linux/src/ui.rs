@@ -6,7 +6,7 @@ use std::{
 };
 
 use eframe::egui::{self, Color32, RichText, Ui};
-use nora_desktop::{Command, Desktop, Phase, Reading, Snapshot};
+use nora_desktop::{Command, Desktop, Phase, Reading, Snapshot, mcp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -164,6 +164,7 @@ enum Confirmation {
 
 pub struct Nora {
     desktop: Desktop,
+    data_directory: PathBuf,
     snapshot: Arc<Snapshot>,
     next_poll: Instant,
     opened: Instant,
@@ -179,6 +180,7 @@ pub struct Nora {
     backup: String,
     export: String,
     error: Option<String>,
+    mcp_copied_until: Option<Instant>,
     settings: DisplaySettings,
     settings_path: PathBuf,
     confirmation: Option<Confirmation>,
@@ -189,7 +191,11 @@ pub struct Nora {
 }
 
 impl Nora {
-    pub fn new(context: &eframe::CreationContext<'_>, desktop: Desktop) -> Self {
+    pub fn new(
+        context: &eframe::CreationContext<'_>,
+        desktop: Desktop,
+        data_directory: PathBuf,
+    ) -> Self {
         visual::install(&context.egui_ctx);
         let settings_path = display_settings_path();
         let mut settings: DisplaySettings = fs::read(&settings_path)
@@ -201,6 +207,7 @@ impl Nora {
         let relay_url = snapshot.relay_url.clone().unwrap_or_default();
         Self {
             desktop,
+            data_directory,
             snapshot,
             next_poll: Instant::now(),
             opened: Instant::now(),
@@ -216,6 +223,7 @@ impl Nora {
             backup: home_file("nora-backup.sqlite"),
             export: home_file("nora-export.json"),
             error: None,
+            mcp_copied_until: None,
             settings,
             settings_path,
             confirmation: None,
@@ -1145,8 +1153,48 @@ impl Nora {
             }
         });
         self.local_data(ui);
+        self.mcp_settings(ui);
         egui::CollapsingHeader::new("Developer Options").show(ui, |ui| {
             self.connection_source(ui, snapshot);
+        });
+    }
+
+    fn mcp_settings(&mut self, ui: &mut Ui) {
+        visual::card(ui, |ui| {
+            visual::section(ui, "Local MCP");
+            let mut enabled = mcp::enabled(&self.data_directory);
+            if ui.checkbox(&mut enabled, "Enable local MCP").changed() {
+                self.mcp_copied_until = None;
+                match mcp::set_enabled(&self.data_directory, enabled) {
+                    Ok(()) => self.error = None,
+                    Err(error) => {
+                        enabled = mcp::enabled(&self.data_directory);
+                        self.error = Some(error.to_string());
+                    }
+                }
+            }
+            visual::hint(
+                ui,
+                "Give your MCP client read-only access to saved iPhone and direct-ring measurements on this computer.",
+            );
+            if enabled {
+                ui.horizontal_wrapped(|ui| {
+                    let now = Instant::now();
+                    if ui.button("Copy MCP client configuration").clicked() {
+                        match mcp::client_config(&self.data_directory) {
+                            Ok(config) => {
+                                ui.ctx().copy_text(config);
+                                self.mcp_copied_until = Some(now + Duration::from_secs(3));
+                                self.error = None;
+                            }
+                            Err(error) => self.error = Some(error.to_string()),
+                        }
+                    }
+                    if self.mcp_copied_until.is_some_and(|until| now < until) {
+                        visual::hint(ui, "Configuration copied");
+                    }
+                });
+            }
         });
     }
 

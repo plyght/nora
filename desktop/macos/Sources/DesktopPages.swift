@@ -428,6 +428,7 @@ struct DesktopSettings: View {
 
     var body: some View {
         Form {
+            DesktopMCPSettings()
             Section("Developer") {
                 Toggle("Enable iPhone relay", isOn: Binding(
                     get: { model.developerRelayEnabled }, set: { model.setDeveloperRelayEnabled($0) }

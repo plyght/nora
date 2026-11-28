@@ -14,6 +14,7 @@ use serde_json::json;
 uniffi::setup_scaffolding!();
 
 pub mod live;
+pub mod local_mcp;
 
 /// Build/version string — a trivial call to validate the FFI round-trip.
 #[uniffi::export]

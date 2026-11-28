@@ -1,4 +1,5 @@
 mod discovery;
+pub mod mcp;
 mod relay;
 mod storage;
 
@@ -119,6 +120,10 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn localhost() -> Result<Self, DesktopError> {
+        Self::open(Self::data_directory()?)
+    }
+
+    pub fn data_directory() -> Result<PathBuf, DesktopError> {
         let root = std::env::var_os("XDG_DATA_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
@@ -127,7 +132,7 @@ impl Desktop {
                 std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
             })
             .ok_or_else(|| DesktopError::State("Nora needs a local data directory".into()))?;
-        Self::open(root.join("nora"))
+        Ok(root.join("nora"))
     }
 
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, DesktopError> {

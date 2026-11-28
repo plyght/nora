@@ -10,7 +10,7 @@ if command -v rustup >/dev/null; then
     export PATH="$rust_bin:$PATH"
 fi
 export CARGO_TARGET_DIR="$staging/rust"
-cargo build --locked --release --lib --bin uniffi-bindgen --manifest-path "$root/core/Cargo.toml" -p nora-core
+cargo build --locked --release --lib --bin uniffi-bindgen --bin nora-mcp --manifest-path "$root/core/Cargo.toml" -p nora-core
 (cd "$root/core" && "$CARGO_TARGET_DIR/release/uniffi-bindgen" generate --library "$CARGO_TARGET_DIR/release/libnora_core.dylib" --language swift --out-dir "$staging/FFI")
 ln -sfn ../rust/release/libnora_core.a "$staging/FFI/libnora_core.a"
 mv "$staging/FFI/nora_core.swift" "$staging/Sources/nora_core.swift"
@@ -29,3 +29,9 @@ for file in "$project"/Sources/*.swift; do
     cp "$file" "$staging/Sources/"
 done
 brisk build --release
+app="$(brisk path --release)"
+helper="$app/Contents/MacOS/nora-mcp"
+cp "$CARGO_TARGET_DIR/release/nora-mcp" "$helper"
+/usr/bin/codesign --force --sign - "$helper"
+/usr/bin/codesign --force --sign - "$app"
+/usr/bin/codesign --verify --deep --strict "$app"

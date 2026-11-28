@@ -4,7 +4,7 @@ mod visual;
 
 use std::{env, path::PathBuf, process::ExitCode};
 
-use nora_desktop::Desktop;
+use nora_desktop::{Desktop, mcp};
 use ui::Nora;
 
 fn main() -> ExitCode {
@@ -21,6 +21,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let mut directory = None;
     let mut check = false;
+    let mut serve_mcp = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--data-dir") => {
@@ -29,17 +30,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ))
             }
             Some("--check") => check = true,
+            Some("--mcp") => serve_mcp = true,
             Some("-h" | "--help") => {
-                println!("Usage: nora-linux [--data-dir <path>] [--check]");
+                println!("Usage: nora-linux [--data-dir <path>] [--check | --mcp]");
                 return Ok(());
             }
             _ => return Err(format!("unknown argument {}", arg.to_string_lossy()).into()),
         }
     }
-    let desktop = match directory {
-        Some(path) => Desktop::open(path)?,
-        None => Desktop::localhost()?,
-    };
+    let directory = std::path::absolute(match directory {
+        Some(path) => path,
+        None => Desktop::data_directory()?,
+    })?;
+    if serve_mcp {
+        if check {
+            return Err("--mcp and --check are mutually exclusive".into());
+        }
+        mcp::serve(&directory)?;
+        return Ok(());
+    }
+    let desktop = Desktop::open(&directory)?;
     if check {
         let _ = desktop.snapshot();
         println!("Nora desktop storage opened");
@@ -62,7 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "Nora",
         options,
-        Box::new(move |context| Ok(Box::new(Nora::new(context, desktop)))),
+        Box::new(move |context| Ok(Box::new(Nora::new(context, desktop, directory)))),
     )?;
     Ok(())
 }

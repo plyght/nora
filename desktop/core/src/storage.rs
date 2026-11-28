@@ -32,6 +32,10 @@ pub(crate) struct Storage {
 }
 
 impl Storage {
+    pub fn read_only(root: PathBuf) -> Self {
+        Self { root }
+    }
+
     pub fn new(root: PathBuf) -> Result<Self, DesktopError> {
         let mut dir = fs::DirBuilder::new();
         dir.recursive(true);
@@ -151,20 +155,7 @@ impl Storage {
     }
 
     pub fn relay_history(&self, url: &str) -> Result<Value, DesktopError> {
-        let path = self.relay_database(url);
-        if !path.is_file() {
-            return Ok(Value::Null);
-        }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        if !has_table(&db, "desktop_relay_history")? {
-            return Ok(Value::Null);
-        }
-        let payload: String = db.query_row(
-            "SELECT payload FROM desktop_relay_history WHERE id=1",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok(serde_json::from_str(&payload)?)
+        relay_history_at(&self.relay_database(url))
     }
 
     pub fn save_relay_history(&self, url: &str, value: &Value) -> Result<(), DesktopError> {
@@ -234,6 +225,22 @@ impl Storage {
     }
 }
 
+pub(crate) fn relay_history_at(path: &Path) -> Result<Value, DesktopError> {
+    if !path.is_file() {
+        return Ok(Value::Null);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !has_table(&db, "desktop_relay_history")? {
+        return Ok(Value::Null);
+    }
+    let payload: String = db.query_row(
+        "SELECT payload FROM desktop_relay_history WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::from_str(&payload)?)
+}
+
 fn relay_id(url: &str) -> String {
     hex::encode(ring::digest::digest(&ring::digest::SHA256, url.as_bytes()).as_ref())
 }
@@ -269,6 +276,15 @@ pub(crate) fn copy_database(
 }
 
 pub(crate) fn history(path: &Path) -> Result<Vec<Reading>, DesktopError> {
+    read_history(path, i64::MIN, i64::MAX, 900)
+}
+
+pub(crate) fn read_history(
+    path: &Path,
+    start_ms: i64,
+    end_ms: i64,
+    limit: u32,
+) -> Result<Vec<Reading>, DesktopError> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
@@ -277,10 +293,11 @@ pub(crate) fn history(path: &Path) -> Result<Vec<Reading>, DesktopError> {
         return Ok(Vec::new());
     }
     let mut query = db.prepare(
-        "SELECT unix_ms,bpm,hrv,stress FROM desktop_live_beats ORDER BY unix_ms DESC LIMIT 900",
+        "SELECT unix_ms,bpm,hrv,stress FROM desktop_live_beats
+         WHERE unix_ms >= ?1 AND unix_ms <= ?2 ORDER BY unix_ms DESC LIMIT ?3",
     )?;
     let mut values = query
-        .query_map([], |row| {
+        .query_map(params![start_ms, end_ms, limit], |row| {
             Ok(Reading {
                 unix_ms: row.get(0)?,
                 bpm: row.get(1)?,
@@ -307,7 +324,7 @@ pub(crate) fn record(path: &Path, record: &Reading) -> Result<(), DesktopError> 
     Ok(())
 }
 
-fn has_table(db: &Connection, name: &str) -> Result<bool, DesktopError> {
+pub(crate) fn has_table(db: &Connection, name: &str) -> Result<bool, DesktopError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
         [name],

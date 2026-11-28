@@ -55,6 +55,20 @@ jobs:
           cargo +stable build --manifest-path desktop/linux/Cargo.toml --locked --release
           app="$CARGO_TARGET_DIR/release/nora-linux"
           "$app" --data-dir "$RUNNER_TEMP/nora-headless" --check
+          if "$app" --data-dir "$RUNNER_TEMP/nora-headless" --mcp </dev/null; then exit 1; fi
+          install -m600 /dev/null "$RUNNER_TEMP/nora-headless/local-mcp.enabled"
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nora_sources"}}' |
+            "$app" --data-dir "$RUNNER_TEMP/nora-headless" --mcp |
+            jq -e -s '
+              length == 3 and
+              .[0].result.protocolVersion == "2025-11-25" and
+              (.[1].result.tools | length == 3) and
+              (.[2].result.structuredContent.sources | map(.source) == ["iphone", "direct"])
+            '
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run --auto-servernum bash -e -c '
             "$1" --data-dir "$2" &
