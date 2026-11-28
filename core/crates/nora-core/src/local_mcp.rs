@@ -92,9 +92,7 @@ fn handle(
         }
         return Some(error(id, -32600, "Invalid request"));
     };
-    if message.get("id").is_none() {
-        return None;
-    }
+    let id = message.get("id")?;
     if !(id.is_string() || id.as_i64().is_some() || id.as_u64().is_some()) {
         return Some(error(&Value::Null, -32600, "Invalid request ID"));
     }

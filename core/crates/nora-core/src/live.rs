@@ -117,6 +117,7 @@ impl LiveMetricsHandle {
 pub struct LiveMetrics {
     baseline: LiveBaseline,
     window: VecDeque<u16>,
+    rebaseline: Option<PulseCandidate>,
     smoothed: Option<f64>,
     beats: u32,
     rejected: u32,
@@ -125,6 +126,29 @@ pub struct LiveMetrics {
     max_bpm: Option<u16>,
     first_ms: Option<f64>,
     last_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct PulseCandidate {
+    min_ms: u16,
+    max_ms: u16,
+    last_at_ms: f64,
+    count: u8,
+}
+
+impl PulseCandidate {
+    fn advance(self, unix_ms: f64, ibi_ms: u16) -> Option<Self> {
+        let min_ms = self.min_ms.min(ibi_ms);
+        let max_ms = self.max_ms.max(ibi_ms);
+        let recent = (0.0..=3_000.0).contains(&(unix_ms - self.last_at_ms));
+        let coherent = u32::from(max_ms) * 100 <= u32::from(min_ms) * 112;
+        (recent && coherent).then_some(Self {
+            min_ms,
+            max_ms,
+            last_at_ms: unix_ms,
+            count: self.count + 1,
+        })
+    }
 }
 
 impl LiveMetrics {
@@ -136,6 +160,7 @@ impl LiveMetrics {
         Self {
             baseline,
             window: VecDeque::with_capacity(WINDOW + 1),
+            rebaseline: None,
             smoothed: None,
             beats: 0,
             rejected: 0,
@@ -150,10 +175,30 @@ impl LiveMetrics {
     /// Feed one interval. Returns the processed beat, or `None` if rejected.
     pub fn push(&mut self, unix_ms: f64, ibi_ms: u16) -> Option<LiveBeat> {
         // Physiological bounds: 30–200 bpm.
-        if !(300..=2000).contains(&ibi_ms) || self.is_artifact(ibi_ms) {
+        if !(300..=2000).contains(&ibi_ms) {
+            self.rebaseline = None;
             self.rejected += 1;
             return None;
         }
+        if self.is_artifact(ibi_ms) {
+            let candidate = self
+                .rebaseline
+                .take()
+                .and_then(|candidate| candidate.advance(unix_ms, ibi_ms))
+                .unwrap_or(PulseCandidate {
+                    min_ms: ibi_ms,
+                    max_ms: ibi_ms,
+                    last_at_ms: unix_ms,
+                    count: 1,
+                });
+            if candidate.count < 4 {
+                self.rebaseline = Some(candidate);
+                self.rejected += 1;
+                return None;
+            }
+            self.reset_signal();
+        }
+        self.rebaseline = None;
         self.window.push_back(ibi_ms);
         if self.window.len() > WINDOW {
             self.window.pop_front();
@@ -188,6 +233,7 @@ impl LiveMetrics {
 
     fn reset_signal(&mut self) {
         self.window.clear();
+        self.rebaseline = None;
         self.smoothed = None;
     }
 
@@ -251,6 +297,57 @@ const REASSERT_EVERY: Duration = Duration::from_secs(90);
 /// No beat for this long → tell the UI the signal is gone (ring off / loose fit).
 const NO_SIGNAL_AFTER: Duration = Duration::from_secs(8);
 const FIRST_SIGNAL_AFTER: Duration = Duration::from_secs(25);
+const WATCHDOG_FRAME_LIMIT: usize = 32;
+
+fn process_live_frame(
+    frame: &[u8],
+    metrics: &mut LiveMetrics,
+    signal: &mut bool,
+    with_motion: bool,
+    listener: &dyn LiveListener,
+) -> bool {
+    let mut accepted = false;
+    for sample in parse_live_hr_frames(frame) {
+        if let Some(beat) = metrics.push(now_ms(), sample.ibi_ms) {
+            accepted = true;
+            if !*signal {
+                *signal = true;
+                listener.on_state("streaming".into());
+            }
+            listener.on_beat(beat);
+        }
+    }
+    if with_motion {
+        for motion in parse_acm_frame(frame) {
+            listener.on_motion(LiveMotion {
+                unix_ms: now_ms(),
+                x: motion.x,
+                y: motion.y,
+                z: motion.z,
+                magnitude: motion.magnitude(),
+            });
+        }
+    }
+    accepted
+}
+
+fn accept_queued_live_beat(
+    rx: &mut tokio::sync::broadcast::Receiver<Vec<u8>>,
+    mut process_frame: impl FnMut(&[u8]) -> bool,
+) -> bool {
+    for _ in 0..WATCHDOG_FRAME_LIMIT {
+        match rx.try_recv() {
+            Ok(frame) => {
+                if process_frame(&frame) {
+                    return true;
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+            Err(_) => break,
+        }
+    }
+    false
+}
 
 #[uniffi::export(async_runtime = "tokio")]
 impl RingSession {
@@ -374,6 +471,17 @@ impl RingSession {
                     keepalive_pending = true;
                 }
                 _ = watchdog.tick() => {
+                    let timeout = if waiting_for_first_beat { FIRST_SIGNAL_AFTER } else { NO_SIGNAL_AFTER };
+                    if (signal || waiting_for_first_beat)
+                        && last_beat.elapsed() >= timeout
+                        && accept_queued_live_beat(&mut rx, |frame| {
+                            process_live_frame(frame, &mut metrics, &mut signal, with_motion, &*listener)
+                        })
+                    {
+                        last_beat = tokio::time::Instant::now();
+                        recovery_requested = false;
+                        waiting_for_first_beat = false;
+                    }
                     if signal && !recovery_requested && last_beat.elapsed() >= Duration::from_secs(6) {
                         recovery_requested = true;
                         keepalive_pending = true;
@@ -385,7 +493,6 @@ impl RingSession {
                             keepalive_pending = false;
                         }
                     }
-                    let timeout = if waiting_for_first_beat { FIRST_SIGNAL_AFTER } else { NO_SIGNAL_AFTER };
                     if (signal || waiting_for_first_beat) && last_beat.elapsed() >= timeout {
                         signal = false;
                         waiting_for_first_beat = false;
@@ -395,26 +502,10 @@ impl RingSession {
                 }
                 frame = rx.recv() => match frame {
                     Ok(frame) => {
-                        for s in parse_live_hr_frames(&frame) {
-                            if let Some(beat) = metrics.push(now_ms(), s.ibi_ms) {
-                                last_beat = tokio::time::Instant::now();
-                                recovery_requested = false;
-                                waiting_for_first_beat = false;
-                                if !signal {
-                                    signal = true;
-                                    listener.on_state("streaming".into());
-                                }
-                                listener.on_beat(beat);
-                            }
-                        }
-                        if with_motion {
-                            for m in parse_acm_frame(&frame) {
-                                listener.on_motion(LiveMotion {
-                                    unix_ms: now_ms(),
-                                    x: m.x, y: m.y, z: m.z,
-                                    magnitude: m.magnitude(),
-                                });
-                            }
+                        if process_live_frame(&frame, &mut metrics, &mut signal, with_motion, &*listener) {
+                            last_beat = tokio::time::Instant::now();
+                            recovery_requested = false;
+                            waiting_for_first_beat = false;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -476,6 +567,72 @@ mod tests {
         assert!(m.push(10.0, 450).is_none()); // doubled beat → artifact
         assert!(m.push(11.0, 920).is_some());
         assert_eq!(m.summary().rejected, 2);
+    }
+
+    #[test]
+    fn reacquires_on_a_sustained_shift_and_restarts_hrv() {
+        let mut metrics = LiveMetrics::new(base());
+        for index in 0..12 {
+            metrics.push(index as f64 * 1_000.0, 1_000).unwrap();
+        }
+        assert_eq!(metrics.summary().rmssd_ms, Some(0.0));
+        for (at, ibi) in [(12_000.0, 665), (12_650.0, 650), (13_320.0, 670)] {
+            assert!(metrics.push(at, ibi).is_none());
+        }
+        let beat = metrics.push(13_980.0, 660).unwrap();
+        assert_eq!(beat.bpm, 91);
+        assert_eq!(beat.smoothed_bpm, 91.0);
+        assert_eq!(beat.rmssd_ms, None);
+        assert_eq!(beat.stress, None);
+        assert_eq!(beat.rejected, 3);
+        assert!(metrics.push(14_640.0, 660).is_some());
+    }
+
+    #[test]
+    fn incoherent_stale_and_interrupted_jumps_do_not_rebaseline() {
+        let mut metrics = LiveMetrics::new(base());
+        for index in 0..12 {
+            metrics.push(index as f64 * 1_000.0, 1_000).unwrap();
+        }
+        for (at, ibi) in [
+            (12_000.0, 650),
+            (12_700.0, 550),
+            (13_400.0, 650),
+            (14_100.0, 1_400),
+            (14_800.0, 650),
+            (15_500.0, 650),
+            (16_200.0, 200),
+            (16_900.0, 650),
+            (17_600.0, 650),
+            (21_000.0, 650),
+            (21_700.0, 650),
+        ] {
+            assert!(metrics.push(at, ibi).is_none(), "accepted {ibi} at {at}");
+        }
+        let normal = metrics.push(22_400.0, 1_000).unwrap();
+        assert_eq!(normal.smoothed_bpm, 60.0);
+        assert_eq!(normal.rmssd_ms, Some(0.0));
+        for at in [23_100.0, 23_800.0, 24_500.0] {
+            assert!(metrics.push(at, 650).is_none());
+        }
+    }
+
+    #[test]
+    fn watchdog_checks_queued_frames_without_draining_an_unbounded_backlog() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(64);
+        for _ in 0..4 {
+            tx.send(vec![0]).unwrap();
+        }
+        tx.send(vec![1]).unwrap();
+        let accepted = |frame: &[u8]| frame == [1];
+        assert!(accept_queued_live_beat(&mut rx, accepted));
+
+        for _ in 0..WATCHDOG_FRAME_LIMIT {
+            tx.send(vec![0]).unwrap();
+        }
+        tx.send(vec![1]).unwrap();
+        assert!(!accept_queued_live_beat(&mut rx, accepted));
+        assert!(accept_queued_live_beat(&mut rx, accepted));
     }
 
     #[test]
