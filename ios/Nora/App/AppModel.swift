@@ -213,6 +213,26 @@ final class AppModel {
 
     // MARK: Live
 
+    var isShowingLiveHeartRate: Bool {
+        live.state == .streaming && (mode != .ring || (connection.liveEnabled && connection.isConnected))
+    }
+
+    var liveStatusLabel: String {
+        if mode == .ring {
+            guard connection.liveEnabled else { return "Live paused" }
+            switch connection.phase {
+            case .retrying: return "Reconnecting"
+            case .off, .connecting: return live.lastReadingAt == nil ? "Connecting to ring" : "Reconnecting"
+            case .live, .paused, .syncing: break
+            }
+        }
+        switch live.state {
+        case .idle, .connecting: return mode == .ring ? "Starting live" : live.state.label
+        case .noSignal: return "No pulse signal"
+        default: return live.state.label
+        }
+    }
+
     func toggleLive() {
         if mode == .ring {
             connection.liveEnabled = !live.isActive

@@ -11,11 +11,11 @@ struct LiveView: View {
     var body: some View {
         let live = model.live
         ZStack(alignment: .top) {
-            Atmosphere(mood: Palette.heart, intensity: live.state == .streaming ? 0.75 : 0.4, height: 0.75)
+            Atmosphere(mood: Palette.heart, intensity: model.isShowingLiveHeartRate ? 0.75 : 0.4, height: 0.75)
 
             ScrollView {
                 VStack(spacing: 28) {
-                    header(live)
+                    header
                     gauge(live)
                     trace(live)
                     stats(live)
@@ -33,13 +33,13 @@ struct LiveView: View {
 
     // MARK: Sections
 
-    private func header(_ live: LiveFeed) -> some View {
+    private var header: some View {
         HStack {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(live.state == .streaming ? Palette.heart : Palette.textTertiary)
+                    .fill(model.isShowingLiveHeartRate ? Palette.heart : Palette.textTertiary)
                     .frame(width: 8, height: 8)
-                Text(live.state.label)
+                Text(model.liveStatusLabel)
                     .font(NoraFont.callout.weight(.medium))
                     .foregroundStyle(Palette.textPrimary)
                     .contentTransition(.opacity)
@@ -68,10 +68,17 @@ struct LiveView: View {
                     .contentTransition(.numericText(value: bpm ?? 0))
                     .animation(Motion.quick, value: bpm.map { Int($0.rounded()) })
                 Text("BPM").sectionLabel()
-                gaugeSubtitle(live, resting: resting)
-                    .font(NoraFont.caption)
-                    .foregroundStyle(Palette.textSecondary)
-                    .padding(.top, 6)
+                if let date = live.lastReadingAt {
+                    LiveReadingAge(date: date)
+                        .font(NoraFont.caption)
+                        .foregroundStyle(Palette.textSecondary)
+                        .padding(.top, 6)
+                }
+                if model.isShowingLiveHeartRate {
+                    Text(zoneName(bpm, resting: resting))
+                        .font(NoraFont.caption)
+                        .foregroundStyle(Palette.textSecondary)
+                }
             }
         }
         .frame(width: 260, height: 260)
@@ -80,16 +87,9 @@ struct LiveView: View {
         .accessibilityLabel(gaugeAccessibilityLabel(live))
     }
 
-    private func gaugeSubtitle(_ live: LiveFeed, resting: Double) -> Text {
-        if live.state != .streaming, let date = live.lastReadingAt {
-            return Text("Last at \(date, format: .dateTime.hour().minute())")
-        }
-        return Text(zoneName(live.bpm, resting: resting))
-    }
-
     private func gaugeAccessibilityLabel(_ live: LiveFeed) -> Text {
         guard let bpm = live.bpm else { return Text("Waiting for heart rate") }
-        if live.state != .streaming, let date = live.lastReadingAt {
+        if !model.isShowingLiveHeartRate, let date = live.lastReadingAt {
             return Text("Last heart rate \(Int(bpm.rounded())) beats per minute at \(date, format: .dateTime.hour().minute())")
         }
         return Text("Heart rate \(Int(bpm.rounded())) beats per minute")

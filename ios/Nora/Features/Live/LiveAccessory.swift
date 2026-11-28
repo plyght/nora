@@ -12,7 +12,7 @@ struct LiveAccessory: View {
         let live = model.live
         Button(action: open) {
             HStack(spacing: 10) {
-                HeartDot(beat: live.beatCount, active: live.state == .streaming)
+                HeartDot(beat: live.beatCount, active: model.isShowingLiveHeartRate)
                 if let bpm = live.bpm {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -21,8 +21,9 @@ struct LiveAccessory: View {
                                 .contentTransition(.numericText())
                             Text("bpm").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                         }
-                        if live.state != .streaming, let date = live.lastReadingAt {
-                            Text("Last at \(date, format: .dateTime.hour().minute())")
+                        if let date = live.lastReadingAt,
+                           placement == .inline || !model.isShowingLiveHeartRate || live.stress == nil {
+                            LiveReadingAge(date: date, compact: true)
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -35,7 +36,8 @@ struct LiveAccessory: View {
                         }
                     }
                 } else {
-                    Text(live.isActive ? live.state.label : "Live heart rate")
+                    Text(model.mode == .ring && model.connection.liveEnabled || live.isActive
+                         ? model.liveStatusLabel : "Live heart rate")
                         .font(.system(size: 15, weight: .medium))
                 }
                 Spacer(minLength: 0)
@@ -54,6 +56,31 @@ struct LiveAccessory: View {
         .buttonStyle(.plain)
         .onChange(of: placement, initial: true) { _, placement in
             onPlacementChange(placement == .inline)
+        }
+    }
+}
+
+struct LiveReadingAge: View {
+    let date: Date
+    var compact = false
+
+    var body: some View {
+        TimelineView(.periodic(from: date, by: 1)) { context in
+            let seconds = max(0, Int(context.date.timeIntervalSince(date)))
+            age(seconds)
+                .accessibilityLabel(Text("Updated \(date.formatted(.relative(presentation: .named, unitsStyle: .wide)))"))
+        }
+    }
+
+    private func age(_ seconds: Int) -> Text {
+        switch seconds {
+        case 0: return compact ? Text("Just now") : Text("Updated just now")
+        case 1..<60: return compact ? Text("\(seconds)s ago") : Text("Updated \(seconds)s ago")
+        case 60..<3_600:
+            return compact ? Text("\(seconds / 60)m ago") : Text("Updated \(seconds / 60)m ago")
+        case 3_600..<86_400:
+            return compact ? Text("\(seconds / 3_600)h ago") : Text("Updated \(seconds / 3_600)h ago")
+        default: return compact ? Text("\(seconds / 86_400)d ago") : Text("Updated \(seconds / 86_400)d ago")
         }
     }
 }
