@@ -59,30 +59,58 @@ struct TodayView: View {
                 .font(NoraFont.callout.weight(.medium))
                 .foregroundStyle(Palette.textSecondary)
 
-            // Score switcher: the three scores as small rings, with a Liquid Glass
-            // lens on the chosen one (tap, or hold and slide).
-            GlassSelector(options: [Metric.readiness, .sleep, .activity], selection: $focus) { m, _ in
-                let s = self.score(for: m, day)
-                HStack(spacing: 8) {
-                    RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 4, compact: true) {
-                        EmptyView()
+            // Score switcher: the three scores as small rings. Apple's own
+            // segmented control carries them, so the selection is the system's
+            // Liquid Glass lens (press, drag, release) like the tab bar.
+            if Self.nativeSelector {
+                NativeSegmentSelector(options: [Metric.readiness, .sleep, .activity], selection: $focus) { m in
+                    let s = self.score(for: m, day)
+                    HStack(spacing: 8) {
+                        RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 4, compact: true) {
+                            EmptyView()
+                        }
+                        .frame(width: 22, height: 22)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(s.value.map(String.init) ?? "–")
+                                .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Palette.textPrimary)
+                            Text(m.title)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Palette.textSecondary)
+                        }
                     }
-                    .frame(width: 22, height: 22)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(s.value.map(String.init) ?? "–")
-                            .font(.system(size: 17, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(Palette.textPrimary)
-                        Text(m.title)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Palette.textSecondary)
-                    }
+                    .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
                 }
-                .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
+                .padding(.horizontal, Layout.gutter)
+            } else {
+                // Fallback: Nora's own glass lens (tap, or slide).
+                GlassSelector(options: [Metric.readiness, .sleep, .activity], selection: $focus) { m, _ in
+                    let s = self.score(for: m, day)
+                    HStack(spacing: 8) {
+                        RingGauge(progress: Double(s.value ?? 0) / 100, tint: m.tint, lineWidth: 4, compact: true) {
+                            EmptyView()
+                        }
+                        .frame(width: 22, height: 22)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(s.value.map(String.init) ?? "–")
+                                .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Palette.textPrimary)
+                            Text(m.title)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Palette.textSecondary)
+                        }
+                    }
+                    .accessibilityLabel("\(m.title) \(s.value.map(String.init) ?? "unavailable")")
+                }
+                .padding(.horizontal, Layout.gutter)
             }
-            .padding(.horizontal, Layout.gutter)
         }
         .padding(.top, 4)
     }
+
+    /// The native segmented control for the score switcher; false falls back to
+    /// Nora's own GlassSelector.
+    static let nativeSelector = true
 
     private func score(for metric: Metric, _ day: DayRecord) -> Score {
         switch metric {
