@@ -350,18 +350,36 @@ pub(crate) fn summaries(path: &Path) -> (Value, Value) {
     if !path.is_file() {
         return (Value::Null, Value::Null);
     }
-    let tz_offset = i64::from(chrono::Local::now().offset().local_minus_utc() / 3600);
+    let tz_offset = local_utc_offset_minutes();
     let file = path.to_string_lossy().into_owned();
-    let summary = serde_json::from_str(&nora_core::summary_json(file.clone(), tz_offset))
+    let summary = serde_json::from_str(&nora_core::summary_json_minutes(file.clone(), tz_offset))
         .unwrap_or(Value::Null);
-    let hourly = serde_json::from_str(&nora_core::hourly_hr_json(file, tz_offset, 30))
+    let hourly = serde_json::from_str(&nora_core::hourly_hr_json_minutes(file, tz_offset, 30))
         .unwrap_or(Value::Null);
     (summary, hourly)
+}
+
+/// The machine's current UTC offset in minutes (exact for half-hour zones). The
+/// summary applies one offset to every night, so nights recorded under a
+/// different DST offset are labelled with today's offset — a core limitation.
+pub(crate) fn local_utc_offset_minutes() -> i32 {
+    utc_offset_minutes(chrono::Local::now().offset().local_minus_utc())
+}
+
+fn utc_offset_minutes(seconds: i32) -> i32 {
+    (f64::from(seconds) / 60.0).round() as i32
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utc_offsets_are_minutes_not_truncated_hours() {
+        assert_eq!(utc_offset_minutes(5 * 3600 + 1800), 330);
+        assert_eq!(utc_offset_minutes(-(3 * 3600 + 1800)), -210);
+        assert_eq!(utc_offset_minutes(3600), 60);
+    }
 
     #[test]
     fn saved_relay_pinning_survives_reload_and_clears_on_replacement() {

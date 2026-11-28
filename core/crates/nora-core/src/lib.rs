@@ -68,11 +68,48 @@ pub fn hourly_hr_json(db_path: String, tz_offset: i64, days: u32) -> String {
     }
 }
 
+/// [`summary_json`] with the UTC offset in **minutes**, so half- and
+/// quarter-hour zones (India, Nepal, parts of Australia, …) keep their exact
+/// offset instead of being truncated to whole hours. Note the summary still
+/// applies one fixed offset to every night; nights on the other side of a DST
+/// change are labelled with the current offset.
+#[uniffi::export]
+pub fn summary_json_minutes(db_path: String, tz_offset_minutes: i32) -> String {
+    match oura_summary::build_summary(
+        std::path::Path::new(&db_path),
+        offset_hours(tz_offset_minutes),
+        &oura_summary::NoModelRunner,
+    ) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
+/// [`hourly_hr_json`] with the UTC offset in minutes (see [`summary_json_minutes`]).
+#[uniffi::export]
+pub fn hourly_hr_json_minutes(db_path: String, tz_offset_minutes: i32, days: u32) -> String {
+    match oura_summary::hourly_hr::hourly_hr(
+        std::path::Path::new(&db_path),
+        offset_hours(tz_offset_minutes),
+        days,
+    ) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
+/// Minutes from UTC → the fractional hours `oura_summary` takes.
+pub fn offset_hours(tz_offset_minutes: i32) -> f64 {
+    f64::from(tz_offset_minutes) / 60.0
+}
+
+/// Read-only summary + hourly HR. `tz_offset_minutes` is minutes from UTC.
 pub fn health_history_read_only(
     db: &std::path::Path,
-    tz_offset: i64,
+    tz_offset_minutes: i32,
     days: u32,
 ) -> Result<(serde_json::Value, serde_json::Value), String> {
+    let tz_offset = offset_hours(tz_offset_minutes);
     let summary = oura_summary::build_summary_read_only(db, tz_offset, &oura_summary::NoModelRunner)
         .map_err(|error| error.to_string())?;
     let hourly =
@@ -1178,6 +1215,14 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn minute_offsets_keep_half_and_quarter_hours() {
+        assert_eq!(offset_hours(330), 5.5);
+        assert_eq!(offset_hours(345), 5.75);
+        assert_eq!(offset_hours(-210), -3.5);
+        assert_eq!(offset_hours(-480), -8.0);
     }
 
     #[test]

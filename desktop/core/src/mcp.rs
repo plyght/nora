@@ -122,9 +122,10 @@ fn provide(directory: &Path, query: Query) -> Result<Value, String> {
                             .then_some(preferences.last_sync)
                             .flatten()
                     });
-                    let tz_offset = i64::from(Local::now().offset().local_minus_utc() / 3600);
                     let (summary, hourly) = nora_core::health_history_read_only(
-                        &path, tz_offset, days,
+                        &path,
+                        storage::local_utc_offset_minutes(),
+                        days,
                     )
                     .map_err(|_| "Nora couldn't read the saved direct-ring history.".to_owned())?;
                     (summary, hourly, updated)
