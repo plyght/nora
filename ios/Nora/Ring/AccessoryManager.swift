@@ -17,6 +17,9 @@ import SwiftUI
 final class AccessoryManager {
     private(set) var isRegistered = false
     private(set) var lastError: String?
+    /// Called once after activation when a paired ring isn't registered yet, so the
+    /// app can offer the one-tap migration sheet without the user hunting for it.
+    var onNeedsRegistration: (() -> Void)?
 
     private let session = ASAccessorySession()
     private var activated = false
@@ -67,6 +70,7 @@ final class AccessoryManager {
             if let id = session.accessories.compactMap(\.bluetoothIdentifier).first, RingService.peripheralID == nil {
                 RingService.peripheralID = id
             }
+            if !isRegistered { onNeedsRegistration?() }
         case .accessoryAdded, .accessoryChanged:
             if let id = event.accessory?.bluetoothIdentifier {
                 isRegistered = true

@@ -147,6 +147,18 @@ final class AppModel {
     /// Foreground: show cached data instantly, then connect, sync and go live.
     func appBecameActive() {
         guard mode == .ring, Keychain.loadKey() != nil else { return }
+        // Default on: register the ring with AccessorySetupKit (one system sheet, once)
+        // so iOS can bring Nora back for the ring even after a swipe-away.
+        accessories.onNeedsRegistration = { [weak self] in
+            guard let self, !UserDefaults.standard.bool(forKey: "ask.prompted") else { return }
+            UserDefaults.standard.set(true, forKey: "ask.prompted")
+            Task {
+                guard (try? await self.accessories.register(knownPeripheral: RingService.peripheralID)) != nil else { return }
+                // Reconnect under the new registration.
+                self.connection.stop()
+                self.appBecameActive()
+            }
+        }
         accessories.activate()
         connection.start(
             feed: live,
