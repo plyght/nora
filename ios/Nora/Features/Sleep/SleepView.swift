@@ -46,7 +46,7 @@ struct SleepView: View {
                         .font(NoraFont.hero(46))
                         .heroTracking(46)
                         .foregroundStyle(Palette.textPrimary)
-                    Text("Asleep").sectionLabel()
+                    Text(night.isEstimated ? "Asleep · estimated" : "Asleep").sectionLabel()
                 }
             }
             .frame(width: 228, height: 228)
@@ -76,7 +76,7 @@ struct SleepView: View {
             Card {
                 VStack(alignment: .leading, spacing: 20) {
                     if night.segments.isEmpty {
-                        Text("Sleep stages are unavailable for this night.")
+                        Text("No sleep stages for this night.")
                             .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                     } else {
                         Hypnogram(night: night, reveal: reduceMotion ? 1 : replay)
@@ -95,6 +95,10 @@ struct SleepView: View {
                             }
                         if night.hasCompleteStaging {
                             StageBreakdown(night: night)
+                        }
+                        if night.isEstimated {
+                            Text("Estimated from heart rate and motion")
+                                .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                         }
                     }
                 }
