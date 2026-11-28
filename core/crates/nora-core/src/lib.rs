@@ -621,7 +621,7 @@ pub const SYNC_CHECKED_FEATURES: [u8; 4] = [
 /// daytime / exercise HR are only reported.
 fn sync_should_enable_feature(feature: u8, mode: u8) -> bool {
     use oura_protocol::protocol::{feature, feature_mode};
-    matches!(feature, feature::RESTING_HR | feature::SPO2) && mode == feature_mode::OFF
+    matches!(feature, feature::RESTING_HR | feature::SPO2 | feature::DAYTIME_HR) && mode == feature_mode::OFF
 }
 
 /// Read (and, per [`sync_should_enable_feature`], repair) `ids`, reporting each
@@ -640,7 +640,7 @@ async fn check_features<T: Transport>(
     use oura_protocol::protocol::{feature, feature_mode};
     let mut features = Vec::new();
     for &id in ids {
-        let status = match client.feature_status(id).await {
+        let mut status = match client.feature_status(id).await {
             Ok(status) => status,
             Err(_) => {
                 progress(format!("feature_status:{id}:unavailable"));
@@ -653,6 +653,9 @@ async fn check_features<T: Transport>(
             match client.set_feature_mode(id, feature_mode::AUTOMATIC).await {
                 Ok(()) => {
                     enabled_by_nora = true;
+                    // The rest record below must remember the ring as enabled, so a
+                    // later live teardown never puts daytime HR back to OFF.
+                    status.mode = feature_mode::AUTOMATIC;
                     progress(format!("feature_enabled:{id}"));
                 }
                 Err(error) => progress(format!("feature_enable_failed:{id}:{error}")),
@@ -1558,15 +1561,15 @@ mod tests {
     }
 
     #[test]
-    fn sync_enables_only_off_resting_hr_and_spo2() {
+    fn sync_enables_only_off_measurement_features() {
         use oura_protocol::protocol::{feature, feature_mode};
-        assert!(sync_should_enable_feature(feature::RESTING_HR, feature_mode::OFF));
-        assert!(sync_should_enable_feature(feature::SPO2, feature_mode::OFF));
-        for mode in [feature_mode::AUTOMATIC, feature_mode::REQUESTED, feature_mode::CONNECTED_LIVE, 7] {
-            assert!(!sync_should_enable_feature(feature::RESTING_HR, mode));
-            assert!(!sync_should_enable_feature(feature::SPO2, mode));
+        for id in [feature::RESTING_HR, feature::SPO2, feature::DAYTIME_HR] {
+            assert!(sync_should_enable_feature(id, feature_mode::OFF));
+            for mode in [feature_mode::AUTOMATIC, feature_mode::REQUESTED, feature_mode::CONNECTED_LIVE, 7] {
+                assert!(!sync_should_enable_feature(id, mode));
+            }
         }
-        for id in [feature::DAYTIME_HR, feature::EXERCISE_HR, feature::RESEARCH_DATA] {
+        for id in [feature::EXERCISE_HR, feature::RESEARCH_DATA] {
             assert!(!sync_should_enable_feature(id, feature_mode::OFF));
         }
     }
@@ -1627,8 +1630,10 @@ mod tests {
             enabled_by_nora,
             rested_by_nora: false,
         };
-        assert_eq!(features, vec![status(8, 0, true), status(4, 1, false), status(2, 0, false)]);
-        assert_eq!(rest, Some(RestState { mode: 0, subscription: 2 }));
+        // OFF features come back AUTOMATIC, and the rest record remembers daytime HR
+        // as enabled so a live teardown can't switch it back off.
+        assert_eq!(features, vec![status(8, 1, true), status(4, 1, false), status(2, 1, true)]);
+        assert_eq!(rest, Some(RestState { mode: 1, subscription: 2 }));
         let log = log.0.into_inner().unwrap();
         assert_eq!(
             log,
@@ -1637,6 +1642,7 @@ mod tests {
                 "feature_enabled:8",
                 "feature_status:4:1:2",
                 "feature_status:2:0:2",
+                "feature_enabled:2",
                 "feature_status:3:unavailable",
             ]
         );
@@ -1650,7 +1656,10 @@ mod tests {
             .collect();
         assert_eq!(
             mode_writes,
-            vec![oura_protocol::protocol::req_set_feature_mode(feature::RESTING_HR, 1)]
+            vec![
+                oura_protocol::protocol::req_set_feature_mode(feature::RESTING_HR, 1),
+                oura_protocol::protocol::req_set_feature_mode(feature::DAYTIME_HR, 1),
+            ]
         );
     }
 
