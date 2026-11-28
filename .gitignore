@@ -13,3 +13,4 @@ xcuserdata/
 key.hex
 
 desktop/relay/__pycache__/
+**/target/
