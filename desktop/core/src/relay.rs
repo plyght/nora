@@ -431,6 +431,9 @@ pub(crate) struct RelayPoller {
     pub paused: bool,
     pub live_pending: bool,
     pub history_pending: bool,
+    /// The last history failure, kept apart so a successful live poll (every
+    /// second) doesn't wipe it before anyone can read it.
+    pub history_error: Option<String>,
     pub next_live: Instant,
     pub next_history: Instant,
 }
@@ -443,6 +446,7 @@ impl RelayPoller {
             paused: false,
             live_pending: false,
             history_pending: false,
+            history_error: None,
             next_live: now,
             next_history: now,
         }

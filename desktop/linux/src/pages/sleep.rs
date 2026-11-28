@@ -125,6 +125,13 @@ impl Nora {
                             )
                     })),
             );
+        page = page.child(super::today::page_sentence(
+            &t,
+            crate::sentences::runs(&crate::sentences::sleep(
+                crate::sentences::Night::from(night),
+                day.date,
+            )),
+        ));
         page = page.child(columns(
             frame,
             vec![
@@ -293,13 +300,27 @@ fn vitals_charts(frame: &Frame<'_>, night: &Value) -> Vec<AnyElement> {
         return Vec::new();
     };
     let mut cards = Vec::new();
+    let units = health::Units::from(&frame.snapshot.summary);
     for (title, key, unit, color, decimals, span) in [
         ("Heart rate", "hr", "bpm", t.heart, 0usize, 12.0),
         ("Heart rate variability", "hrv", "ms", t.readiness, 0, 20.0),
-        ("Skin temperature", "temp", "°C", t.temperature, 1, 1.0),
+        (
+            "Skin temperature",
+            "temp",
+            units.temperature_symbol(),
+            t.temperature,
+            1,
+            units.temperature_delta(1.0),
+        ),
         ("Blood oxygen", "spo2", "%", t.oxygen, 0, 6.0),
     ] {
-        let samples = health::timed_values(&night["series_t"][key]);
+        let mut samples = health::timed_values(&night["series_t"][key]);
+        if key == "temp" {
+            // Absolute skin temperature, so the full conversion (not a difference).
+            for (_, value) in samples.iter_mut().flatten() {
+                *value = units.temperature_absolute(*value);
+            }
+        }
         let values: Vec<f64> = samples.iter().flatten().map(|(_, value)| *value).collect();
         if values.is_empty() {
             continue;

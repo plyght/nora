@@ -2,6 +2,7 @@ mod app;
 mod components;
 mod health;
 mod pages;
+mod sentences;
 mod theme;
 
 use std::{borrow::Cow, env, path::PathBuf, process::ExitCode};

@@ -155,6 +155,27 @@ impl Nora {
                             .child(figure(&t, value, Some(unit), px(17.0), t.text))
                     })),
             );
+        let latest = frame.days.last().map(String::as_str) == Some(day.date);
+        let workout = workouts
+            .first()
+            .and_then(|w| w["name"].as_str().or_else(|| w["label"].as_str()));
+        let energy_phrase = match units.energy {
+            health::Energy::Calories => "calories",
+            health::Energy::Kilocalories => "kcal",
+            health::Energy::Kilojoules => "kJ",
+        };
+        page = page.child(super::today::page_sentence(
+            &t,
+            crate::sentences::runs(&crate::sentences::activity(&crate::sentences::Activity {
+                day: day.date,
+                today: latest,
+                steps: steps.unwrap_or(0.0),
+                energy: units.energy(active.unwrap_or(0.0)),
+                energy_phrase,
+                goal_progress: active.unwrap_or(0.0) / units.calorie_goal,
+                workout,
+            })),
+        ));
         page = page.child(columns(
             frame,
             vec![

@@ -1,4 +1,4 @@
-use chrono::Timelike;
+use crate::sentences;
 use gpui::{
     AnyElement, Context, FontWeight, HighlightStyle, IntoElement, ParentElement, SharedString,
     Styled, StyledText, div, prelude::*, px,
@@ -48,70 +48,33 @@ fn summary_sentence(
     day: health::Day<'_>,
     scores: &DayScores,
 ) -> Vec<(String, bool)> {
+    // The iPhone's own sentence (ported in sentences.rs), so both say the same.
     let latest = frame.days.last().map(String::as_str) == Some(day.date);
-    let mut parts: Vec<(String, bool)> = Vec::new();
-    if latest {
-        let hour = chrono::Local::now().hour();
-        let greeting = match hour {
-            5..12 => "Good morning.",
-            12..18 => "Good afternoon.",
-            _ => "Good evening.",
-        };
-        parts.push((format!("{greeting} "), false));
-    } else {
-        let weekday = chrono::NaiveDate::parse_from_str(day.date, "%Y-%m-%d")
-            .map(|date| date.format("%A").to_string())
-            .unwrap_or_default();
-        parts.push((format!("On {weekday}, "), false));
+    let vitals = &frame.snapshot.summary["vitals"];
+    let markup = sentences::today(&sentences::Today {
+        day: day.date,
+        hour: latest.then(sentences::hour_now),
+        night: day.night.map(sentences::Night::from),
+        readiness: scores.readiness.value,
+        hrv_baseline: health::number(&vitals["hrv"]["baseline"]),
+        sleep_baseline_hours: 7.5,
+    });
+    let mut runs = sentences::runs(&markup);
+    if runs.is_empty() {
+        runs.push(("Wear your ring tonight for a full picture.".into(), false));
     }
-    let asleep = day.night.and_then(health::sleep_time);
-    let readiness = scores.readiness.value;
-    match (asleep, latest) {
-        (Some(seconds), true) => {
-            parts.push(("You slept ".into(), false));
-            parts.push((health::duration(Some(seconds)), true));
-        }
-        (Some(seconds), false) => {
-            parts.push(("you slept ".into(), false));
-            parts.push((health::duration(Some(seconds)), true));
-        }
-        (None, true) => parts.push(("There's no sleep recorded for last night".into(), false)),
-        (None, false) => parts.push(("no sleep was recorded".into(), false)),
-    }
-    if let Some(value) = readiness {
-        // Never "push" in the same breath as HRV below the usual (as on iPhone).
-        let hrv_down = day
-            .night
-            .and_then(|night| health::number(&night["hrv_ms"]))
-            .zip(
-                health::number(&frame.snapshot.summary["vitals"]["hrv"]["baseline"])
-                    .filter(|b| *b > 0.0),
-            )
-            .is_some_and(|(hrv, baseline)| hrv / baseline <= 0.92);
-        let value = if hrv_down { value.min(84.0) } else { value };
-        let (word, advice) = match value {
-            85.0.. => ("strong", "A good day to push."),
-            70.0..85.0 => ("steady", "Train as planned."),
-            60.0..70.0 => ("a little low", "Keep it light today."),
-            _ => ("low", "Rest is the best training today."),
-        };
-        parts.push((
-            if latest {
-                " and recovery is ".into()
-            } else {
-                " and recovery was ".into()
-            },
-            false,
-        ));
-        parts.push((word.into(), true));
-        parts.push((". ".into(), false));
-        if latest {
-            parts.push((advice.into(), true));
-        }
-    } else {
-        parts.push((".".into(), false));
-    }
-    parts
+    runs
+}
+
+/// A page's opening sentence (Sleep, Activity), set like Today's.
+pub(crate) fn page_sentence(t: &Theme, runs: Vec<(String, bool)>) -> gpui::Div {
+    div()
+        .max_w(px(760.0))
+        .font_family(SERIF_FONT)
+        .text_size(text::DISPLAY)
+        .line_height(px(40.0))
+        .text_color(t.text_secondary)
+        .child(sentence_element(t, runs))
 }
 
 fn sentence_element(t: &Theme, parts: Vec<(String, bool)>) -> StyledText {

@@ -863,7 +863,7 @@ impl Worker {
         match result {
             Ok(Some(live)) => {
                 self.state.phase = Phase::Connected;
-                self.state.error = None;
+                self.state.error = relay.history_error.clone();
                 self.state.relay_status = "Connected to relay".into();
                 let age = now_ms().saturating_sub(live.updated_at_ms.max(0) as u64);
                 self.state.live_status = match live.state.as_str() {
@@ -903,7 +903,7 @@ impl Worker {
             }
             Ok(None) => {
                 self.state.phase = Phase::Connected;
-                self.state.error = None;
+                self.state.error = relay.history_error.clone();
                 self.state.relay_status = "Waiting for Nora on iPhone".into();
                 self.state.live_status = "Waiting for live data".into();
             }
@@ -926,6 +926,7 @@ impl Worker {
             Ok(Some(history)) if history.summary.is_object() && history.hourly_hr.is_object() => {
                 self.state.phase = Phase::Connected;
                 self.state.relay_status = "Connected to relay".into();
+                relay.history_error = None;
                 self.state.error = None;
                 let timestamp = u64::try_from(history.updated_at_ms).ok();
                 if timestamp == self.state.last_sync_unix_ms
@@ -953,9 +954,17 @@ impl Worker {
                     self.state.error = Some(error.to_string());
                 }
             }
-            Ok(Some(_)) => self.state.error = Some("The relay history response was invalid".into()),
+            Ok(Some(_)) => {
+                let message =
+                    "Nora on your iPhone sent history this device couldn't read".to_owned();
+                relay.history_error = Some(message.clone());
+                self.state.error = Some(message);
+            }
             Ok(None) => self.state.notice = Some("Waiting for history from Nora on iPhone".into()),
-            Err(error) => self.state.error = Some(error),
+            Err(error) => {
+                relay.history_error = Some(error.clone());
+                self.state.error = Some(error);
+            }
         }
     }
 

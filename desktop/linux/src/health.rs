@@ -484,18 +484,33 @@ fn sleep_from_night(night: Option<&Value>) -> Score {
             0.35,
         );
     }
-    for (label, value, min, target, weight) in [
-        ("Efficiency", night_efficiency(night), 75.0, 96.0, 0.15),
-        ("Deep sleep", number(&night["deep_pct"]), 8.0, 21.0, 0.15),
-        ("REM sleep", number(&night["rem_pct"]), 12.0, 25.0, 0.15),
+    if let Some(value) = night_efficiency(night) {
+        score.add(
+            "Efficiency",
+            format!("{value:.0}%"),
+            ramp(value, 75.0, 96.0),
+            0.15,
+        );
+    }
+    // As on iPhone: the time in each stage, scored by its share of the night.
+    let stage_time = |code: u64| {
+        night["stages_full"].as_array().map(|stages| {
+            stages
+                .iter()
+                .filter(|stage| stage.as_u64() == Some(code))
+                .count() as f64
+                * 30.0
+        })
+    };
+    for (label, code, pct, min, target) in [
+        ("Deep sleep", 1, number(&night["deep_pct"]), 8.0, 21.0),
+        ("REM sleep", 3, number(&night["rem_pct"]), 12.0, 25.0),
     ] {
-        if let Some(value) = value {
-            score.add(
-                label,
-                format!("{value:.0}%"),
-                ramp(value, min, target),
-                weight,
-            );
+        if let Some(pct) = pct {
+            let shown = stage_time(code)
+                .filter(|seconds| *seconds > 0.0)
+                .map_or_else(|| format!("{pct:.0}%"), |seconds| duration(Some(seconds)));
+            score.add(label, shown, ramp(pct, min, target), 0.15);
         }
     }
     if let Some(latency) = number(&night["metrics"]["sol_min"]) {
@@ -591,6 +606,15 @@ impl Units {
     pub fn temperature_delta(&self, celsius: f64) -> f64 {
         if self.fahrenheit {
             celsius * 1.8
+        } else {
+            celsius
+        }
+    }
+
+    /// An absolute temperature (skin temperature through the night).
+    pub fn temperature_absolute(&self, celsius: f64) -> f64 {
+        if self.fahrenheit {
+            celsius * 1.8 + 32.0
         } else {
             celsius
         }

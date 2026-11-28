@@ -403,7 +403,7 @@ impl Nora {
                     .to_owned()
             });
         }
-        Some(raw.clone())
+        Some(friendly(raw))
     }
 
     /// The top bar: wordmark, the page switcher as one segmented control, and the
@@ -915,6 +915,28 @@ fn stepper_arrow(
 }
 
 /// The calm problem line under a page header, if anything is wrong.
+/// Nora's own messages are plain sentences and pass through. Anything that reads
+/// like an internal error (database, OS or parser output) becomes a plain sentence,
+/// so developer text never reaches the banner.
+fn friendly(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    let technical = [
+        "sqlite", "database", "os error", "error:", "errno", "::", "{", "panicked", "json",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+        || raw.len() > 160;
+    if !technical {
+        return raw.to_owned();
+    }
+    if lower.contains("sqlite") || lower.contains("database") || lower.contains("disk") {
+        "Nora couldn't save your readings on this computer. Check that there's free disk space."
+            .to_owned()
+    } else {
+        "Something went wrong. Nora will keep trying.".to_owned()
+    }
+}
+
 pub fn problem_line(nora: &Nora, frame: &Frame<'_>) -> Option<AnyElement> {
     nora.problem()
         .map(|message| notice(&frame.t, message).into_any_element())
