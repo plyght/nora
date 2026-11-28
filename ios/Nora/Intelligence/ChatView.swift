@@ -19,7 +19,10 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var askedInitial = false
     @State private var atBottom = true
-    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var position = ScrollPosition()
+    /// Where the scroll view is, measured once per layout (see `ScrollMetrics`).
+    @State private var metrics = ScrollMetrics()
+    @State private var pinToBottom = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -84,37 +87,40 @@ struct ChatView: View {
             .scrollTargetLayout()
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        // A conversation opens at its latest message; a new chat stays at the top,
-        // so the keyboard rising never pushes the headline out of view.
-        .defaultScrollAnchor(chat.messages.isEmpty ? .top : .bottom, for: .initialOffset)
-        .defaultScrollAnchor(chat.messages.isEmpty ? .top : .bottom, for: .sizeChanges)
+        // Leading anchors (x = 0), never centred: a centred anchor is what used to
+        // shift the column sideways. A conversation opens at its latest message; a
+        // new chat stays at the top, so the keyboard never pushes the headline away.
+        .defaultScrollAnchor(chat.messages.isEmpty ? .topLeading : .bottomLeading, for: .initialOffset)
+        .defaultScrollAnchor(chat.messages.isEmpty ? .topLeading : .bottomLeading, for: .sizeChanges)
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: Bool.self) { geo in
-            geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 48
-        } action: { _, isAtBottom in
-            atBottom = isAtBottom
+        .onScrollGeometryChange(for: ScrollMetrics.self) { ScrollMetrics($0) } action: { old, new in
+            metrics = new
+            // The column has no sideways scroll; if anything ever nudges it off its
+            // resting x, put it straight back (what a drag used to do by hand).
+            if abs(new.offsetX - new.restingX) > 0.5 { position.scrollTo(x: new.restingX) }
+            // Follow a growing answer only while the reader was already at the bottom.
+            if (old.isAtBottom || pinToBottom), new.contentHeight != old.contentHeight, !new.isAtBottom {
+                withAnimation(pinToBottom ? Motion.standard : nil) { position.scrollTo(y: new.bottomY) }
+            }
+            if pinToBottom, new.contentHeight != old.contentHeight { pinToBottom = false }
+            if atBottom != new.isAtBottom { atBottom = new.isAtBottom }
         }
-        // Follow the stream only while the reader is at the bottom.
-        .onChange(of: chat.messages.last.map { $0.text.count + $0.reasoning.count }) { _, _ in
-            if atBottom { position.scrollTo(edge: .bottom) }
-        }
-        .onChange(of: chat.messages.count) { _, _ in
-            withAnimation(Motion.standard) { position.scrollTo(edge: .bottom) }
-        }
+        // A new message: follow it to the bottom once it has been laid out.
+        .onChange(of: chat.messages.count) { _, _ in pinToBottom = true }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 if !atBottom, !chat.messages.isEmpty {
                     Button {
-                        withAnimation(Motion.standard) { position.scrollTo(edge: .bottom) }
+                        withAnimation(Motion.standard) { position.scrollTo(y: metrics.bottomY) }
                     } label: {
                         Image(systemName: "arrow.down")
-                            .font(.system(size: 14, weight: .semibold))
-                            .frame(width: 20, height: 20)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 14, height: 14)
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .controlSize(.large)
+                    .controlSize(.regular)
                     .accessibilityLabel("Jump to latest")
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
@@ -543,5 +549,30 @@ struct ContinueWithChatGPTButton: View {
         NoraPrimaryButton(title: "Continue with ChatGPT", busy: intelligence.status == .signingIn) {
             Task { await intelligence.signIn() }
         }
+    }
+}
+
+/// The chat's scroll state, in content-offset coordinates, with the insets (the
+/// navigation bar, the composer, the keyboard) counted in, so the bottom is
+/// really the bottom.
+struct ScrollMetrics: Equatable {
+    var offsetX: CGFloat = 0
+    var restingX: CGFloat = 0
+    var contentHeight: CGFloat = 0
+    /// The offset at which the last line sits just above the composer.
+    var bottomY: CGFloat = 0
+    var isAtBottom = true
+
+    init() {}
+
+    init(_ geo: ScrollGeometry) {
+        offsetX = geo.contentOffset.x
+        restingX = -geo.contentInsets.leading
+        contentHeight = geo.contentSize.height
+        // The furthest UIKit will scroll: content plus the bottom inset, less the
+        // full height of the view (whichever measure includes the insets).
+        let height = max(geo.containerSize.height, geo.visibleRect.height)
+        bottomY = max(-geo.contentInsets.top, geo.contentSize.height + geo.contentInsets.bottom - height)
+        isAtBottom = bottomY - geo.contentOffset.y <= 24
     }
 }
