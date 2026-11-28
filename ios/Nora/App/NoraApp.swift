@@ -41,18 +41,29 @@ struct NoraApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
+        // Covered from the moment pairing finishes (or a cold launch with nothing
+        // cached) until the first data is in; then the ring lifts the curtain away.
+        let curtained = model.hasOnboarded && model.awaitingFirstData
+        let covered = curtained && !model.revealing
+        ZStack {
             if model.hasOnboarded {
                 MainTabs()
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    .scaleEffect(covered && !reduceMotion ? 0.94 : 1)
+                    .blur(radius: covered && !reduceMotion ? 8 : 0)
+                    .animation(RevealCurtain.content, value: covered)
             } else {
                 OnboardingView()
-                    .transition(.opacity)
+            }
+
+            if curtained {
+                RevealCurtain(lifted: model.revealing,
+                              label: model.mode == .ring ? "Reading your ring" : nil)
+                    .zIndex(1)
             }
         }
-        .animation(Motion.standard, value: model.hasOnboarded)
     }
 }
 

@@ -14,6 +14,13 @@ final class AppModel {
     var banner: String?
     /// Bumped when the user imports/removes a custom 3D ring model.
     var modelRevision = 0
+    /// True from pairing (or a cold launch with nothing cached) until the first data
+    /// is in: the loading curtain covers the app meanwhile, so it never reveals an
+    /// empty screen. Set in the same update as `mode`, so there's no frame without it.
+    private(set) var awaitingFirstData = false
+    /// True while the curtain is lifting away (about 1.3 s).
+    private(set) var revealing = false
+    private var coveredAt = Date.now
 
     let ring = RingService()
     let accessories = AccessoryManager()
@@ -60,6 +67,35 @@ final class AppModel {
         connection.locator = locator
         // Last-known data on the very first frame.
         if mode == .ring { snapshot = SnapshotCache.load() }
+        if mode != nil && (snapshot == nil || args.contains("-NoraHoldCurtain")) { cover() }
+    }
+
+    // MARK: Loading curtain
+
+    private func cover() {
+        awaitingFirstData = true
+        revealing = false
+        coveredAt = .now
+        // Never leave it up: after a while, reveal whatever is there.
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            firstDataArrived()
+        }
+    }
+
+    private func firstDataArrived() {
+        guard awaitingFirstData, !revealing,
+              !ProcessInfo.processInfo.arguments.contains("-NoraHoldCurtain") else { return }
+        // Hold briefly so a fast load still reads as a deliberate reveal, not a flash.
+        let wait = max(0, 0.6 - Date.now.timeIntervalSince(coveredAt))
+        Task {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            guard awaitingFirstData, !revealing else { return }
+            revealing = true
+            try? await Task.sleep(for: RevealCurtain.duration)
+            awaitingFirstData = false
+            revealing = false
+        }
     }
 
     var selectedDay: DayRecord? {
@@ -76,6 +112,7 @@ final class AppModel {
             snapshot = DemoData.snapshot()
             // Demo behaves like a connected ring: live from the moment it opens.
             if mode == .demo && !live.isActive { live.startDemo(baseline: snapshot?.baselines ?? .population) }
+            if mode == .demo { firstDataArrived() }
         case .ring:
             await loadFromDatabase()
             // Also covers a background relaunch by CoreBluetooth state restoration,
@@ -111,6 +148,7 @@ final class AppModel {
         do {
             let fresh = try await Self.buildSnapshot(path: path, tz: tz, device: device)
             snapshot = fresh
+            if !fresh.days.isEmpty { firstDataArrived() }
             Task.detached(priority: .utility) { SnapshotCache.save(fresh) }
         } catch {
             banner = error.localizedDescription
@@ -190,11 +228,13 @@ final class AppModel {
 
     private func reloadAfterSync() async {
         await loadFromDatabase()
+        firstDataArrived()
     }
 
     // MARK: Onboarding
 
     func completeOnboarding(mode: Mode) {
+        cover()
         self.mode = mode
         Task {
             await load()
@@ -209,5 +249,7 @@ final class AppModel {
         SnapshotCache.clear()
         mode = nil
         snapshot = nil
+        awaitingFirstData = false
+        revealing = false
     }
 }
