@@ -21,7 +21,7 @@ nonisolated enum DesktopScore: String, CaseIterable, Identifiable {
     func value(for day: DayRecord) -> Score {
         switch self {
         case .readiness: day.readiness
-        case .sleep: day.sleepScore
+        case .sleep: day.availableSleepScore
         case .activity: day.activityScore
         }
     }
@@ -58,7 +58,7 @@ struct OvernightPanel: View {
 
     var body: some View {
         DataCard("Overnight") {
-            LabeledContent("Heart rate", value: night.lowestHR.map { "Lowest \(Format.number($0)) bpm" } ?? "–")
+            LabeledContent(night.heartRateIsInBedPulse ? "Heart rate in bed" : "Heart rate", value: night.lowestHR.map { "Lowest \(Format.number($0)) bpm" } ?? "–")
             TimeSeries(series: night.heartRate, tint: Palette.heart, unit: "bpm")
             Divider()
             LabeledContent("HRV", value: night.averageHRV.map { "Average \(Format.number($0)) ms" } ?? "–")

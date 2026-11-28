@@ -60,6 +60,8 @@ nonisolated struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     let spo2: Double?
     /// Score straight from the core when it computed one.
     let coreScore: Int?
+    var stagingComplete: Bool? = nil
+    var heartRateSource: String? = nil
     /// Where the stages came from: "ring" (the ring's own analysis) or "signals"
     /// (estimated by Nora from heart rate, HRV and motion). Nil in older caches.
     var stagingSource: String? = nil
@@ -69,16 +71,35 @@ nonisolated struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     /// Stages were estimated from signals rather than scored by the ring.
     var isEstimated: Bool { stagingSource == "signals" }
     /// Whether there's anything to say about sleep time at all (vs. only a bed window).
-    var hasSleepData: Bool { !segments.isEmpty || (asleepHint ?? 0) > 0 }
+    var hasSleepData: Bool { totalSleep != nil }
 
     var timeInBed: TimeInterval { end.timeIntervalSince(start) }
+
+    var hasCompleteStaging: Bool {
+        guard timeInBed > 0, !segments.isEmpty else { return false }
+        if let stagingComplete { return stagingComplete }
+        var cursor = start
+        for segment in segments {
+            guard abs(segment.start.timeIntervalSince(cursor)) <= 1,
+                  segment.end > segment.start else { return false }
+            cursor = segment.end
+        }
+        return abs(end.timeIntervalSince(cursor)) <= 1
+    }
+
+    var heartRateIsInBedPulse: Bool { heartRateSource == "in_bed_pulse" }
 
     func duration(_ stage: SleepStage) -> TimeInterval {
         segments.filter { $0.stage == stage }.reduce(0) { $0 + $1.duration }
     }
 
-    var totalSleep: TimeInterval {
-        guard !segments.isEmpty else { return asleepHint ?? 0 }
+    /// Asleep time: from complete staging, else the core's own estimate when there
+    /// are no stages at all; nil (shown as "–") rather than a misleading 0.
+    var totalSleep: TimeInterval? {
+        guard hasCompleteStaging else {
+            guard segments.isEmpty, let asleepHint, asleepHint > 0 else { return nil }
+            return asleepHint
+        }
         return segments.filter { $0.stage != .awake }.reduce(0) { $0 + $1.duration }
     }
 
@@ -87,11 +108,11 @@ nonisolated struct SleepNight: Codable, Identifiable, Hashable, Sendable {
         return total > 0 ? duration(stage) / total : 0
     }
 
-    var efficiency: Double { timeInBed > 0 ? totalSleep / timeInBed : 0 }
+    var efficiency: Double? { totalSleep.map { $0 / timeInBed } }
 
     /// Time from lights-out to the first non-awake segment.
-    var latency: TimeInterval {
-        guard let first = segments.first(where: { $0.stage != .awake }) else { return 0 }
+    var latency: TimeInterval? {
+        guard hasCompleteStaging, let first = segments.first(where: { $0.stage != .awake }) else { return nil }
         return first.start.timeIntervalSince(start)
     }
 
@@ -270,14 +291,15 @@ nonisolated struct HealthSnapshot: Codable, Hashable, Sendable {
 
 nonisolated extension DayRecord {
     var readinessValue: Double? { readiness.value.map(Double.init) }
-    var sleepValue: Double? { sleepScore.value.map(Double.init) }
+    var availableSleepScore: Score { night?.hasCompleteStaging == true ? sleepScore : .empty }
+    var sleepValue: Double? { availableSleepScore.value.map(Double.init) }
     var activityValue: Double? { activityScore.value.map(Double.init) }
     var restingHR: Double? { night?.restingHR }
     var hrv: Double? { night?.averageHRV }
     var temperatureDelta: Double? { night?.temperatureDelta }
     var spo2: Double? { night?.spo2 }
     var respiratoryRate: Double? { night?.respiratoryRate }
-    var sleepHours: Double? { night.map { $0.totalSleep / 3600 } }
+    var sleepHours: Double? { night?.totalSleep.map { $0 / 3600 } }
     var steps: Double? { activity.map { Double($0.steps) } }
     var averageStress: Double? {
         stress.isEmpty ? nil : stress.map(\.value).reduce(0, +) / Double(stress.count)
@@ -287,7 +309,8 @@ nonisolated extension DayRecord {
 // MARK: - Formatting
 
 nonisolated enum Format {
-    static func duration(_ t: TimeInterval) -> String {
+    static func duration(_ t: TimeInterval?) -> String {
+        guard let t, t.isFinite else { return "–" }
         let minutes = Int((t / 60).rounded())
         let h = minutes / 60, m = minutes % 60
         return h > 0 ? "\(h)h \(m)m" : "\(m)m"

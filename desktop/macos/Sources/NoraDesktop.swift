@@ -214,22 +214,24 @@ private struct DesktopWindow: View {
                 HStack(spacing: 12) {
                     MetricNumber(value: Format.duration(night.totalSleep), unit: nil, title: "Asleep")
                     MetricNumber(value: Format.duration(night.timeInBed), unit: nil, title: "In bed")
-                    MetricNumber(value: night.efficiency.formatted(.percent.precision(.fractionLength(0))), unit: nil, title: "Efficiency")
+                    MetricNumber(value: night.efficiency?.formatted(.percent.precision(.fractionLength(0))) ?? "–", unit: nil, title: "Efficiency")
                 }
                 DataCard("Sleep stages") {
                     LabeledContent("Bedtime", value: night.start.formatted(.dateTime.hour().minute()))
                     LabeledContent("Wake time", value: night.end.formatted(.dateTime.hour().minute()))
                     if night.segments.isEmpty {
-                        Text("Sleep stages will appear after the ring analyzes the night.").foregroundStyle(.secondary)
+                        Text("Sleep stages are unavailable for this night.").foregroundStyle(.secondary)
                     } else {
                         SleepChart(night: night)
-                        SleepBreakdown(night: night)
+                        if night.hasCompleteStaging {
+                            SleepBreakdown(night: night)
+                        }
                     }
                 }
                 OvernightPanel(night: night)
                 DataCard("Sleep details") {
                     HStack(spacing: 12) {
-                        MetricNumber(value: night.segments.isEmpty ? "–" : Format.number(night.latency / 60), unit: "min", title: "Time to fall asleep")
+                        MetricNumber(value: Format.number(night.latency.map { $0 / 60 }), unit: "min", title: "Time to fall asleep")
                         MetricNumber(value: Format.number(night.respiratoryRate, digits: 1), unit: "br/min", title: "Breathing")
                     }
                     HStack(spacing: 12) {
@@ -237,7 +239,7 @@ private struct DesktopWindow: View {
                         MetricNumber(value: Format.signed(night.temperatureDelta), unit: "°C", title: "Temperature change")
                     }
                 }
-                Contributors(values: model.record?.sleepScore.contributors ?? [], title: "Sleep contributors")
+                Contributors(values: model.record?.availableSleepScore.contributors ?? [], title: "Sleep contributors")
             } else {
                 empty("No sleep data for this day", symbol: "moon")
             }

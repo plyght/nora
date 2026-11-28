@@ -64,14 +64,16 @@ nonisolated enum SummaryAdapter {
             if let b = num((vitals["rhr"] as? JSON)?["baseline"]) { baselines.restingHR = b }
             if let b = num((vitals["hrv"] as? JSON)?["baseline"]) { baselines.hrv = b }
         }
-        let sleepHours = nights.suffix(14).map { $0.totalSleep / 3600 }.filter { $0 > 3 }
+        let sleepHours = nights.suffix(14).compactMap(\.totalSleep).map { $0 / 3600 }.filter { $0 > 3 }
         if !sleepHours.isEmpty { baselines.sleepHours = sleepHours.reduce(0, +) / Double(sleepHours.count) }
 
         days = Scoring.apply(to: days, baselines: baselines).map { day in
             guard let scores = publishedScores[day.id] else { return day }
             var updated = day
             updated.readiness = scores["readiness"] ?? day.readiness
-            updated.sleepScore = scores["sleep"] ?? day.sleepScore
+            if day.night?.hasCompleteStaging == true {
+                updated.sleepScore = scores["sleep"] ?? day.sleepScore
+            }
             updated.activityScore = scores["activity"] ?? day.activityScore
             return updated
         }
@@ -138,6 +140,8 @@ nonisolated enum SummaryAdapter {
             respiratoryRate: num(j["breath_rate"]),
             spo2: num(j["spo2_mean"]) ?? num(j["spo2_pct"]) ?? num(j["spo2"]),
             coreScore: score.map { Int($0) },
+            stagingComplete: j["staging_complete"] as? Bool,
+            heartRateSource: j["heart_rate_source"] as? String,
             stagingSource: j["staging_source"] as? String,
             asleepHint: num((j["metrics"] as? JSON)?["asleep_min"]).flatMap { $0 > 0 ? $0 * 60 : nil }
         )

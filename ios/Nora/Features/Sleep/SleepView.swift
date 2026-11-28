@@ -22,8 +22,8 @@ struct SleepView: View {
                         DayStrip(days: snapshot.days, selectedID: $model.selectedDayID)
                             .padding(.horizontal, 16)
                         if let night = day.night {
-                            hero(night, score: day.sleepScore).staggered(0)
-                            sections(night, score: day.sleepScore, snapshot: snapshot)
+                            hero(night, score: day.availableSleepScore).staggered(0)
+                            sections(night, score: day.availableSleepScore, snapshot: snapshot)
                         } else {
                             EmptyState()
                         }
@@ -55,7 +55,7 @@ struct SleepView: View {
             HStack(spacing: 28) {
                 stat("Score", score.value.map(String.init) ?? "–")
                 stat("In bed", Format.duration(night.timeInBed))
-                stat("Efficiency", "\(Int((night.efficiency * 100).rounded()))%")
+                stat("Efficiency", night.efficiency?.formatted(.percent.precision(.fractionLength(0))) ?? "–")
             }
         }
     }
@@ -75,7 +75,7 @@ struct SleepView: View {
             Card {
                 VStack(alignment: .leading, spacing: 20) {
                     if night.segments.isEmpty {
-                        Text("Stages appear once the ring finishes analysing the night.")
+                        Text("Sleep stages are unavailable for this night.")
                             .font(NoraFont.callout).foregroundStyle(Palette.textSecondary)
                     } else {
                         Hypnogram(night: night, reveal: reduceMotion ? 1 : replay)
@@ -91,7 +91,9 @@ struct SleepView: View {
                                 try? await Task.sleep(for: .seconds(4))
                                 if replay < 1 { replay = 1 }
                             }
-                        StageBreakdown(night: night)
+                        if night.hasCompleteStaging {
+                            StageBreakdown(night: night)
+                        }
                     }
                 }
             }
@@ -103,7 +105,8 @@ struct SleepView: View {
             SectionHeader(title: "Overnight")
             Card {
                 VStack(alignment: .leading, spacing: 22) {
-                    NightSignal(title: "Heart rate", unit: "bpm", values: night.heartRate, tint: Palette.heart,
+                    NightSignal(title: night.heartRateIsInBedPulse ? "Heart rate in bed" : "Heart rate",
+                                unit: "bpm", values: night.heartRate, tint: Palette.heart,
                                 highlight: night.lowestHR.map { "Lowest \(Int($0)) bpm" })
                     Divider().overlay(Palette.hairline)
                     NightSignal(title: "HRV", unit: "ms", values: night.hrv, tint: Palette.readiness,
@@ -118,14 +121,15 @@ struct SleepView: View {
             SectionHeader(title: "Details")
             Grid(horizontalSpacing: 12, verticalSpacing: 12) {
                 GridRow {
-                    MetricTile(metric: .sleep, label: "Latency", value: "\(Int(night.latency / 60))", unit: "min",
+                    MetricTile(metric: .sleep, label: "Latency", value: Format.number(night.latency.map { ($0 / 60).rounded(.down) }), unit: "min",
                                footnote: "Time to fall asleep")
                     MetricTile(metric: .oxygen, label: "Breathing", value: Format.number(night.respiratoryRate, digits: 1),
                                unit: "/min", series: snapshot.trend(\.respiratoryRate))
                 }
                 GridRow {
-                    MetricTile(metric: .heart, label: "Lowest HR", value: Format.number(night.lowestHR), unit: "bpm",
-                               series: snapshot.trend(\.restingHR))
+                    MetricTile(metric: .heart, label: night.heartRateIsInBedPulse ? "Lowest HR in bed" : "Lowest HR",
+                               value: Format.number(night.lowestHR), unit: "bpm",
+                               series: night.heartRateIsInBedPulse ? [] : snapshot.trend(\.restingHR))
                     MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(night.temperatureDelta),
                                unit: "°C", series: snapshot.trend(\.temperatureDelta))
                 }

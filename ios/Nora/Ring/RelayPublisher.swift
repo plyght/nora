@@ -180,7 +180,7 @@ final class RelayPublisher {
             summaryObject["device"] = device
         }
         let scores = Dictionary(uniqueKeysWithValues: days.map { day in
-            (day.id, ["readiness": day.readiness, "sleep": day.sleepScore, "activity": day.activityScore])
+            (day.id, ["readiness": day.readiness, "sleep": day.availableSleepScore, "activity": day.activityScore])
         })
         if let encoded = try? JSONEncoder().encode(scores),
            let scoreObject = try? JSONSerialization.jsonObject(with: encoded) {

@@ -14,7 +14,8 @@ struct DemoDataTests {
         let snap = DemoData.snapshot(now: Date(timeIntervalSince1970: 1_790_000_000))
         for day in snap.days {
             let night = try #require(day.night)
-            #expect((5...10).contains(night.totalSleep / 3600))
+            let totalSleep = try #require(night.totalSleep)
+            #expect((5...10).contains(totalSleep / 3600))
             let r = try #require(day.readiness.value)
             #expect((35...100).contains(r))
             #expect(day.sleepScore.value != nil)
@@ -39,10 +40,10 @@ struct SummaryAdapterTests {
         let json = """
         {
           "nights": [{
-            "wake_ymd": "2026-11-20", "start_unix": 1795129200, "end_unix": 1795156200,
+            "wake_ymd": "2026-11-20", "start_unix": 1795129200, "end_unix": 1795129530,
             "rhr": 52, "hrv_ms": 61, "breath_rate": 14.1,
             "stages_full": [4,4,2,2,1,1,1,2,3,3,4],
-            "series_t": { "hr": [[1795129200, 60], [1795132800, 52]], "hrv": [[1795129200, 50]] },
+            "series_t": { "hr": [[1795129200, 60], [1795129500, 52]], "hrv": [[1795129200, 50]] },
             "sleep_score": { "score": 82 }
           }],
           "activity_daily": { "2026-11-20": { "steps": 8400, "active_kcal": 410, "total_kcal": 2200, "distance_m": 6400 } },
@@ -81,8 +82,8 @@ struct SummaryAdapterTests {
         let night = try #require(snap.days.first?.night)
         #expect(night.segments.isEmpty)
         #expect(night.hasSleepData)
-        #expect(night.totalSleep == 371 * 60)
-        #expect(night.efficiency > 0.8)
+        #expect(abs((night.totalSleep ?? 0) - 371 * 60) < 1)
+        #expect((night.efficiency ?? 0) > 0.8)
     }
 
     @Test func `staged nights win over longer unstaged ones`() throws {
@@ -100,6 +101,32 @@ struct SummaryAdapterTests {
         let night = try #require(snap.days.first?.night)
         #expect(!night.segments.isEmpty)
         #expect(night.isEstimated)
+    }
+
+    @Test(arguments: ["null", "[0, 2, 0]"])
+    func `unknown stages do not report zero sleep or lose pulse data`(stages: String) throws {
+        let json = """
+        {
+          "nights": [{
+            "wake_ymd": "2026-11-20", "start_unix": 1795129200, "end_unix": 1795156200,
+            "staging_complete": false, "stages_full": \(stages),
+            "heart_rate_source": "in_bed_pulse", "series_t": { "hr": [[1795129200, 60]] },
+            "sleep_score": { "score": 92 }
+          }]
+        }
+        """
+        let snap = try SummaryAdapter.snapshot(summary: Data(json.utf8), hourlyHR: nil,
+                                               device: DeviceStatus(name: "Ring"))
+        let day = try #require(snap.days.first)
+        let night = try #require(day.night)
+        #expect(night.timeInBed == 27000)
+        #expect(night.totalSleep == nil)
+        #expect(night.efficiency == nil)
+        #expect(night.latency == nil)
+        #expect(day.sleepScore.value == nil)
+        #expect(night.restingHR == nil)
+        #expect(night.heartRateIsInBedPulse)
+        #expect(night.heartRate.first?.value == 60)
     }
 
     @Test func `surfaces core errors`() {

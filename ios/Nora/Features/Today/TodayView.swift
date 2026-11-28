@@ -45,7 +45,7 @@ struct TodayView: View {
         return VStack(spacing: 22) {
             ScoreRings(
                 rings: [.init(metric: .readiness, value: day.readiness.value),
-                        .init(metric: .sleep, value: day.sleepScore.value),
+                        .init(metric: .sleep, value: day.availableSleepScore.value),
                         .init(metric: .activity, value: day.activityScore.value)],
                 focus: focus, size: 236,
                 onSelect: { m in withAnimation(Motion.standard) { focus = m } })
@@ -96,7 +96,7 @@ struct TodayView: View {
 
     private func score(for metric: Metric, _ day: DayRecord) -> Score {
         switch metric {
-        case .sleep: day.sleepScore
+        case .sleep: day.availableSleepScore
         case .activity: day.activityScore
         default: day.readiness
         }
@@ -169,10 +169,10 @@ struct Digest: View {
         let grey = Palette.textSecondary
         let hi = Palette.textPrimary
         var parts: [Text] = [Text("\(greeting). ").foregroundStyle(grey)]
-        if let n = day.night {
+        if let n = day.night, let totalSleep = n.totalSleep {
             parts.append(Text("You slept ").foregroundStyle(grey))
             parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
-            parts.append(Text(" \(Format.duration(n.totalSleep))").foregroundStyle(hi))
+            parts.append(Text(" \(Format.duration(totalSleep))").foregroundStyle(hi))
             if let hrv = n.averageHRV {
                 parts.append(Text(", HRV ").foregroundStyle(grey))
                 parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
