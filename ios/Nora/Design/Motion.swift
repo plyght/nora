@@ -36,26 +36,59 @@ extension ButtonStyle where Self == PressableStyle {
     static var pressable: PressableStyle { PressableStyle() }
 }
 
+extension EnvironmentValues {
+    /// Names the screen (e.g. a tab) entrance animations belong to. A scope's
+    /// entrances play on its first visit each launch; once the user has left it,
+    /// coming back is a clean cut with everything already in place.
+    @Entry var entranceScope: String? = nil
+}
+
+/// Remembers which screens have already played their entrances this launch.
+enum Entrance {
+    private static var settled: Set<String> = []
+
+    /// Whether `scope` has been visited and left. Unscoped content always animates.
+    static func isSettled(_ scope: String?) -> Bool {
+        guard let scope else { return false }
+        return settled.contains(scope)
+    }
+
+    static func settle(_ scope: String) { settled.insert(scope) }
+
+    /// Applies `change` with `animation` on a scope's first visit, instantly after.
+    static func play(in scope: String?, _ animation: Animation, _ change: () -> Void) {
+        if isSettled(scope) {
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant, change)
+        } else {
+            withAnimation(animation, change)
+        }
+    }
+}
+
 /// Staggered entrance: content sharpens into place (blur → clear, fade in) rather
-/// than sliding — nothing on screen moves sideways to arrive. 50 ms apart.
+/// than sliding — nothing on screen moves sideways to arrive. 60 ms apart.
 struct StaggeredAppear: ViewModifier {
     let index: Int
     @State private var shown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var scope
 
     func body(content: Content) -> some View {
+        let visible = shown || Entrance.isSettled(scope)
         content
-            .opacity(shown ? 1 : 0)
-            .blur(radius: shown || reduceMotion ? 0 : 6)
+            .opacity(visible ? 1 : 0)
+            .blur(radius: visible || reduceMotion ? 0 : 6)
             // Resolve the first time it scrolls into view, not all at once on load.
-            .onScrollVisibilityChange(threshold: 0.1) { visible in
-                guard visible, !shown else { return }
-                withAnimation(Motion.resolve.delay(Double(index) * 0.06)) { shown = true }
+            .onScrollVisibilityChange(threshold: 0.1) { isVisible in
+                guard isVisible, !shown else { return }
+                Entrance.play(in: scope, Motion.resolve.delay(Double(index) * 0.06)) { shown = true }
             }
             // Safety net: never leave content hidden if visibility isn't reported.
             .task {
                 try? await Task.sleep(for: .seconds(1.2))
-                if !shown { withAnimation(Motion.resolve) { shown = true } }
+                if !shown { Entrance.play(in: scope, Motion.resolve) { shown = true } }
             }
     }
 }

@@ -147,12 +147,13 @@ struct Digest: View {
     let baselines: Baselines
     @State private var resolved: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
 
     var body: some View {
         sentence
             .textRenderer(LineResolveRenderer(progress: reduceMotion ? 1 : resolved))
             .onAppear {
-                withAnimation(.timingCurve(0.23, 1, 0.32, 1, duration: 1.4)) { resolved = 1 }
+                Entrance.play(in: entranceScope, .timingCurve(0.23, 1, 0.32, 1, duration: 1.4)) { resolved = 1 }
             }
             .onChange(of: day.id) { _, _ in
                 resolved = 0
@@ -169,15 +170,21 @@ struct Digest: View {
         let grey = Palette.textSecondary
         let hi = Palette.textPrimary
         var parts: [Text] = [Text("\(greeting). ").foregroundStyle(grey)]
-        if let n = day.night, let totalSleep = n.totalSleep {
-            parts.append(Text("You slept ").foregroundStyle(grey))
+        if let n = day.night, let slept = n.totalSleep, slept >= 60 {
+            parts.append(Text(n.isEstimated ? "You slept about " : "You slept ").foregroundStyle(grey))
             parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
-            parts.append(Text(" \(Format.duration(totalSleep))").foregroundStyle(hi))
+            parts.append(Text(" \(Format.duration(slept))").foregroundStyle(hi))
             if let hrv = n.averageHRV {
                 parts.append(Text(", HRV ").foregroundStyle(grey))
                 parts.append(Text(hrv >= baselines.hrv ? "above" : "below").foregroundStyle(hi))
                 parts.append(Text(" your usual").foregroundStyle(grey))
             }
+            parts.append(Text(". ").foregroundStyle(grey))
+        } else if let n = day.night, n.totalSleep == nil, n.timeInBed >= 30 * 60 {
+            // Asleep time unknown: talk about time in bed rather than a "0m" night.
+            parts.append(Text("You were in bed ").foregroundStyle(grey))
+            parts.append(Text(Image(systemName: "moon.fill")).foregroundStyle(Palette.sleep))
+            parts.append(Text(" \(Format.duration(n.timeInBed))").foregroundStyle(hi))
             parts.append(Text(". ").foregroundStyle(grey))
         }
         if let r = day.readiness.value {
@@ -217,7 +224,7 @@ struct VitalsGrid: View {
             }
             GridRow {
                 MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(day.temperatureDelta), unit: "°C",
-                           series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Needs a night and three prior nights" : "vs. your baseline")
+                           series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Ready after 4 nights" : "vs. your baseline")
                 MetricTile(metric: .oxygen, label: "Blood oxygen", value: Format.number(day.spo2), unit: "%",
                            series: snapshot.trend(\.spo2), footnote: "Average overnight")
             }

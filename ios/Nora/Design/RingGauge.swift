@@ -19,6 +19,7 @@ struct RingGauge<Center: View>: View {
     @ViewBuilder var center: Center
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.entranceScope) private var entranceScope
     @State private var shown: Double = 0
     @State private var pulse = false
 
@@ -32,17 +33,19 @@ struct RingGauge<Center: View>: View {
             ArcBand(start: 0, end: Self.sweep, thickness: lineWidth, origin: Self.start)
                 .fill(tint.opacity(0.16))
             // Value.
-            ArcBand(start: 0, end: Self.sweep * max(shown, 0.004), thickness: lineWidth, origin: Self.start)
-                .fill(tint)
+            if progress > 0 {
+                ArcBand(start: 0, end: Self.sweep * shown, thickness: lineWidth, origin: Self.start)
+                    .fill(tint)
+            }
             if !compact {
                 ticks
-                if showsKnob { knob }
+                if showsKnob && progress > 0 { knob }
             }
             center
         }
         .scaleEffect(pulse ? 1.02 : 1)
         .onAppear {
-            withAnimation(Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = progress }
+            Entrance.play(in: entranceScope, Motion.adaptive(Motion.reveal, reduceMotion: reduceMotion)) { shown = progress }
         }
         .onChange(of: progress) { _, new in
             withAnimation(Motion.standard) { shown = new }

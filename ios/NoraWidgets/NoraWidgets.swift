@@ -10,7 +10,7 @@ struct NoraWidgetsBundle: WidgetBundle {
 }
 
 private let heart = Color(red: 0.92, green: 0.64, blue: 0.68)
-private let stressTint = Color(red: 0.91, green: 0.80, blue: 0.57)
+private let stressTint = Color(red: 0.93, green: 0.55, blue: 0.49) // Palette.stress (coral)
 
 private func accent(_ hex: UInt32) -> Color {
     Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
