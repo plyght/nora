@@ -42,7 +42,7 @@ struct ActivityView: View {
                         .heroTracking(48)
                         .foregroundStyle(Palette.textPrimary)
                         .minimumScaleFactor(0.6)
-                    Text("Steps").sectionLabel()
+                    Text("Estimated steps").sectionLabel()
                 }
                 .padding(.horizontal, 24)
             }
@@ -93,10 +93,10 @@ struct ActivityView: View {
         .staggered(2)
 
         VStack(spacing: 14) {
-            SectionHeader(title: "Steps", detail: "Last 14 days")
+            SectionHeader(title: "Estimated steps", detail: "Last 14 days")
             Card {
                 Chart(snapshot.days.suffix(14)) { d in
-                    BarMark(x: .value("day", d.date, unit: .day), y: .value("steps", d.activity?.steps ?? 0))
+                    BarMark(x: .value("day", d.date, unit: .day), y: .value("estimated steps", d.activity?.steps ?? 0))
                         .foregroundStyle(d.id == day.id ? Palette.activity : Palette.activity.opacity(0.35))
                         .clipShape(.rect(cornerRadius: 3))
                 }

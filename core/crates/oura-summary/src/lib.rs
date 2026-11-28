@@ -2490,6 +2490,7 @@ fn build_summary_from_store(
     let mut incomplete_sleep_days = std::collections::BTreeSet::new();
     // (wake date, biomarkers) per night, oldest first — the Symptom Radar input.
     let mut nightly_biomarkers: Vec<(String, symptoms::NightBiomarkers)> = Vec::new();
+    let mut prior_skin_temperatures = std::collections::BTreeMap::<String, f64>::new();
     // Causal personal baselines for the sleep score's physiology component: for each
     // main sleep (>= MIN_BASELINE_SLEEP_DS), only strictly preceding main-sleep nights
     // (`end_unix <= start_unix`) in resolved chronological order may contribute. Naps
@@ -2615,6 +2616,23 @@ fn build_summary_from_store(
             None
         };
         let wake_ymd = Some(ymd_label(end_unix, tz));
+        let skin_temperature = nightly_skin_temp(&nt.temp);
+        let temperature_delta = wake_ymd.as_ref().and_then(|day| {
+            let temperature = skin_temperature?;
+            let prior: Vec<f64> = prior_skin_temperatures
+                .range(..day.clone())
+                .rev()
+                .take(14)
+                .map(|(_, value)| *value)
+                .collect();
+            let (baseline, _) = sleep_score::causal_baseline(&prior)?;
+            Some(((temperature - baseline) * 10.0).round() / 10.0)
+        });
+        if nt.end_ds - nt.start_ds >= sleep_score::MIN_BASELINE_SLEEP_DS {
+            if let (Some(day), Some(temperature)) = (&wake_ymd, skin_temperature) {
+                prior_skin_temperatures.entry(day.clone()).or_insert(temperature);
+            }
+        }
         // The official app's main hypnogram: the 30 s stages folded into 5-minute
         // blocks (Android `SleepPhaseConverter.aggregate30SecTo5Min`).
         let stages_5min = (oura_stages && !full_stages.is_empty())
@@ -2646,7 +2664,8 @@ fn build_summary_from_store(
             "in_bed_h": ((nt.end_ds - nt.start_ds) as f64 / 10.0 / 3600.0 * 10.0).round() / 10.0,
             "hrv_ms": night_hrv,
             "rhr": night_rhr,
-            "skin_temp": nightly_skin_temp(&nt.temp).map(|x| (x * 10.0).round() / 10.0),
+            "skin_temp": skin_temperature.map(|x| (x * 10.0).round() / 10.0),
+            "temp_delta": temperature_delta,
             "spo2_mean": mean(&nt.spo2).map(|x| x.round()),
             "deep_pct": deep_pct_val,
             "light_pct": light_pct_val,
@@ -2717,7 +2736,7 @@ fn build_summary_from_store(
             nightly_biomarkers.push((
                 day,
                 symptoms::NightBiomarkers {
-                    skin_temp: nightly_skin_temp(&nt.temp),
+                    skin_temp: skin_temperature,
                     lowest_hr: night_rhr,
                     hrv_ms: night_hrv,
                     breath_rate: night_breath,
@@ -2763,6 +2782,7 @@ fn build_summary_from_store(
     // Anthropometric VO2max (Jackson non-exercise estimate), ecore's own formula.
     let vo2max =
         oura_analysis::ported::metabolic::vo2max_jackson(demo.age, demo.sex == 'F', weight);
+    let mut movement_by_minute = std::collections::BTreeMap::<i64, f64>::new();
     for (ds, tag, jstr, cu) in &events {
         if name_of(*tag) != "activity_information" || !jstr.contains("\"met\"") {
             continue;
@@ -2773,32 +2793,32 @@ fn build_summary_from_store(
         if let Ok(v) = serde_json::from_str::<Value>(jstr) {
             if let Some(met) = v["met"].as_array() {
                 for (i, m) in met.iter().enumerate() {
-                    let mv = m.as_f64().unwrap_or(1.0);
                     let unix = unix_s_at(*ds, *cu) + i as f64 * 60.0;
-                    let local = unix + tz * 3600.0;
-                    let day_idx = (local / 86400.0).floor() as i64;
-                    let (y, mo, dd) = civil(day_idx);
-                    let key = format!("{y:04}-{mo:02}-{dd:02}");
-                    let bucket = (((local - day_idx as f64 * 86400.0) / 86400.0) * 96.0)
-                        .floor()
-                        .clamp(0.0, 95.0) as usize;
-                    prof_sum.entry(key.clone()).or_insert([0.0; 96])[bucket] += (mv - 1.0).max(0.0);
-                    prof_cnt.entry(key.clone()).or_insert([0; 96])[bucket] += 1;
-                    let step_rate = if mv >= 7.0 {
-                        150.0
-                    } else if mv >= 2.5 {
-                        105.0
-                    } else {
-                        0.0
-                    };
-                    let e = daily.entry(key).or_insert((0.0, 0.0));
-                    e.0 += (mv - 1.0).max(0.0) * weight / 60.0;
-                    e.1 += step_rate;
-                    *met_min.entry((local / 60.0).floor() as i64).or_insert(0.0) +=
-                        (mv - 1.0).max(0.0);
+                    let minute = ((unix + tz * 3600.0) / 60.0).floor() as i64;
+                    movement_by_minute.insert(minute, m.as_f64().unwrap_or(1.0));
                 }
             }
         }
+    }
+    for (minute, met) in movement_by_minute {
+        let day_idx = minute.div_euclid(1440);
+        let (y, mo, dd) = civil(day_idx);
+        let key = format!("{y:04}-{mo:02}-{dd:02}");
+        let bucket = (minute.rem_euclid(1440) / 15) as usize;
+        let active_met = (met - 1.0).max(0.0);
+        prof_sum.entry(key.clone()).or_insert([0.0; 96])[bucket] += active_met;
+        prof_cnt.entry(key.clone()).or_insert([0; 96])[bucket] += 1;
+        let step_rate = if met >= 7.0 {
+            150.0
+        } else if met >= 2.5 {
+            105.0
+        } else {
+            0.0
+        };
+        let totals = daily.entry(key).or_insert((0.0, 0.0));
+        totals.0 += active_met * weight / 60.0;
+        totals.1 += step_rate;
+        met_min.insert(minute, active_met);
     }
     for sess in activity.iter_mut() {
         let (Some(start), Some(dur)) = (sess["start"].as_str(), sess["duration_min"].as_f64())
@@ -3626,6 +3646,31 @@ mod tests {
     }
 
     #[test]
+    fn activity_keeps_only_the_latest_record_for_each_minute() {
+        let path = std::env::temp_dir().join(format!("oura-stepped-minutes-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).unwrap());
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let unix = 1_790_000_040;
+        for (tag, name, timestamp, body, data) in [
+            (0x42, "time_sync", 1000, 1u8, json!({ "unix_time": unix })),
+            (0x50, "activity_information", 1600, 2, json!({ "met": [3, 3, 3] })),
+            (0x50, "activity_information", 2200, 3, json!({ "met": [8, 1] })),
+        ] {
+            connection.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('test', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, timestamp, vec![body], data.to_string(), unix],
+            ).unwrap();
+        }
+        drop(connection);
+        let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
+        let day = ymd_label(unix as f64, 0.0);
+        assert_eq!(summary["activity_daily"][day]["steps"].as_f64(), Some(300.0));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn daytime_gap_remains_a_separate_sleep() {
         let periods = vec![bed(0, 30 * 60 * 10), bed(4 * 3600 * 10, 11 * 3600 * 10)];
         let got = normalize_bed_periods(periods.clone(), &[], &[], &[], |ds, _| ds as f64 / 10.0);
@@ -3885,6 +3930,22 @@ mod tests {
                               rmssd: u8| {
             let end_ds = start_ds + dur_ds;
             let cap = base_unix + (idx + 1) * 86_400;
+            let temperature: i16 = if dur_ds < sleep_score::MIN_BASELINE_SLEEP_DS {
+                3900
+            } else {
+                [3400, 3440, 3480, 3520, 3600][idx as usize]
+            };
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', 117, 'sleep_temp_event', ?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    start_ds + 3000,
+                    temperature.to_le_bytes().to_vec(),
+                    json!({ "temps_c": [f64::from(temperature) / 100.0] }).to_string(),
+                    cap,
+                ],
+            )
+            .unwrap();
             let mut bed_body = (start_ds as u32).to_le_bytes().to_vec();
             bed_body.extend_from_slice(&(end_ds as u32).to_le_bytes());
             conn.execute(
@@ -3937,6 +3998,8 @@ mod tests {
         // index 1 = Night 2 (3rd main night, has only 2 prior main nights because nap is excluded -> NO physiology component!)
         let nights_before = sum_before["nights"].as_array().unwrap();
         assert_eq!(nights_before.len(), 5);
+        assert_eq!(nights_before[0]["temp_delta"], json!(0.8));
+        assert!(nights_before[1]["temp_delta"].is_null());
         let night3_before = &nights_before[0]["sleep_score"];
         let night2_before = &nights_before[1]["sleep_score"];
 
@@ -3967,6 +4030,7 @@ mod tests {
         assert_eq!(nights_after.len(), 6);
         // nights_after[1..] correspond to nights_before[0..]
         for i in 0..nights_before.len() {
+            assert_eq!(nights_after[i + 1]["temp_delta"], nights_before[i]["temp_delta"]);
             assert_eq!(
                 nights_after[i + 1]["sleep_score"],
                 nights_before[i]["sleep_score"],

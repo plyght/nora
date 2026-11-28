@@ -217,7 +217,7 @@ struct VitalsGrid: View {
             }
             GridRow {
                 MetricTile(metric: .temperature, label: "Temperature", value: Format.signed(day.temperatureDelta), unit: "°C",
-                           series: snapshot.trend(\.temperatureDelta), footnote: "vs. your baseline")
+                           series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Needs a night and three prior nights" : "vs. your baseline")
                 MetricTile(metric: .oxygen, label: "Blood oxygen", value: Format.number(day.spo2), unit: "%",
                            series: snapshot.trend(\.spo2), footnote: "Average overnight")
             }

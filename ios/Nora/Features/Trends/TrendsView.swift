@@ -34,7 +34,7 @@ struct TrendsView: View {
                                   value: \.temperatureDelta, baseline: 0, digits: 1, signed: true).staggered(4)
                         TrendCard(metric: .stress, title: "Daytime stress", unit: nil, days: days,
                                   value: \.averageStress, baseline: nil, higherIsBetter: false).staggered(5)
-                        TrendCard(metric: .activity, title: "Steps", unit: nil, days: days,
+                        TrendCard(metric: .activity, title: "Estimated steps", unit: nil, days: days,
                                   value: \.steps, baseline: nil, bars: true).staggered(6)
                     }
                 }

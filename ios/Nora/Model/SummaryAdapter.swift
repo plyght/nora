@@ -120,20 +120,15 @@ nonisolated enum SummaryAdapter {
 
         let series = j["series_t"] as? JSON
         let score = num((j["sleep_score"] as? JSON)?["score"])
-        let skin = num(j["skin_temp"])
-        let temps = (series?["temp"] as? [Any]).map(timed) ?? []
-        let tempDelta: Double? = skin.flatMap { s in
-            temps.isEmpty ? nil : ((s - temps.map(\.value).reduce(0, +) / Double(temps.count)) * 10).rounded() / 10
-        }
 
         return SleepNight(
             id: ymd, start: start, end: end, segments: segments,
             heartRate: (series?["hr"] as? [Any]).map(timed) ?? [],
             hrv: (series?["hrv"] as? [Any]).map(timed) ?? [],
             restingHR: num(j["rhr"]), averageHRV: num(j["hrv_ms"]),
-            temperatureDelta: num(j["temp_delta"]) ?? tempDelta,
+            temperatureDelta: num(j["temp_delta"]),
             respiratoryRate: num(j["breath_rate"]),
-            spo2: num(j["spo2_pct"]) ?? num(j["spo2"]),
+            spo2: num(j["spo2_mean"]) ?? num(j["spo2_pct"]) ?? num(j["spo2"]),
             coreScore: score.map { Int($0) }
         )
     }
