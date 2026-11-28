@@ -31,6 +31,16 @@ nonisolated enum NoraPrompt {
 
     // MARK: Daily summary
 
+    /// How summaries mark what Nora highlights: bright figures and inline icons.
+    static let summaryMarkup = """
+    - Wrap the one to three key figures or short phrases in **double asterisks** \
+    (durations, scores, bpm, ms, steps) — they're shown bright against muted text.
+    - Put an icon token directly before a figure it names, at most two per summary: \
+    {sleep} sleep time, {heart} heart rate, {hrv} HRV, {readiness} readiness, \
+    {activity} active calories, {steps} steps, {temp} temperature, {stress} stress, \
+    {oxygen} blood oxygen. No other tokens, no emoji.
+    """
+
     static func summaryInstructions(topic: AskTopic = .general) -> String {
         switch topic {
         case .sleep, .activity, .readiness, .heart:
@@ -41,7 +51,8 @@ nonisolated enum NoraPrompt {
             - ONE sentence, at most about 25 words. No greeting.
             - \(topic.summaryFocus)
             - Name one or two real numbers; past tense for a finished night or day.
-            - Plain text only: no markdown, no lists, no quotes, no preamble.
+            \(summaryMarkup)
+            - Otherwise plain text: no other markdown, lists, quotes or preamble.
             """
         case .general:
             break
@@ -55,10 +66,11 @@ nonisolated enum NoraPrompt {
         describe that day in the past tense.
         - Lead with what matters most today (usually sleep and recovery), name one \
         or two real numbers, and end with a light, practical steer for the day.
-        - Plain text only: no markdown, no lists, no quotes, no preamble.
+        \(summaryMarkup)
+        - Otherwise plain text: no other markdown, lists, quotes or preamble.
 
         Example of the style (numbers are illustrative only):
-        Good afternoon. You slept 6h 12m — a little short, and HRV is under your usual, so keep today easy.
+        Good afternoon. You slept {sleep} **6h 12m**, a little short, and {hrv} **HRV is under your usual**, so keep today easy.
         """
     }
 
@@ -104,8 +116,8 @@ nonisolated enum NoraPrompt {
     /// Tidies a model summary for display: no wrapping quotes or markdown, single
     /// spaces, at most two sentences. Nil when nothing usable is left.
     static func cleanSummary(_ raw: String) -> String? {
-        var s = raw.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
-            .replacingOccurrences(of: "`", with: "")
+        // Keep **figures** and {icon} tokens (Nora renders them); drop other markup.
+        var s = raw.replacingOccurrences(of: "__", with: "").replacingOccurrences(of: "`", with: "")
         s = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let quotes: Set<Character> = ["\"", "“", "”", "'"]
         while let f = s.first, quotes.contains(f) { s.removeFirst() }

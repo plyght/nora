@@ -22,11 +22,10 @@ struct LiveView: View {
                     stressCard(live)
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 96)
+                .padding(.bottom, 32)
             }
             .scrollIndicators(.hidden)
         }
-        .safeAreaInset(edge: .bottom) { controls(live) }
         .onAppear { model.ensureLive() }
         .sensoryFeedback(.impact(weight: .light), trigger: zone(live.bpm))
     }
@@ -175,19 +174,6 @@ struct LiveView: View {
         }
     }
 
-    private func controls(_ live: LiveFeed) -> some View {
-        Button {
-            model.toggleLive()
-        } label: {
-            Label(model.liveSwitchedOn ? "Pause live" : "Resume live",
-                  systemImage: model.liveSwitchedOn ? "pause.fill" : "play.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .padding(.horizontal, 8)
-        }
-        .buttonStyle(.glass)
-        .controlSize(.large)
-        .padding(.bottom, 8)
-    }
 
     // MARK: Helpers
 

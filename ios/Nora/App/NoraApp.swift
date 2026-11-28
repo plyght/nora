@@ -131,9 +131,7 @@ struct MainTabs: View {
         // The tab bar stays put: minimising it on scroll moved the live accessory
         // inline and changed the bottom inset mid-scroll, which made pages jump.
         .tabBarMinimizeBehavior(.never)
-        .tabViewBottomAccessory {
-            LiveAccessory { showLive = true }
-        }
+        .environment(\.openLive, { showLive = true })
         .fullScreenCover(isPresented: $showLive) {
             LiveView()
         }
@@ -165,6 +163,11 @@ struct MainTabs: View {
         default: .today
         }
     }
+}
+
+extension EnvironmentValues {
+    /// Opens the Live screen (the header's heart reading uses it).
+    @Entry var openLive: (() -> Void)? = nil
 }
 
 private extension View {
@@ -224,6 +227,7 @@ struct ScreenHeader: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 .accessibilityHint("Shows the latest day")
             }
+            HeaderHeartRate()
             Button { showRing = true } label: {
                 RingAvatar(finish: model.finish, model: model.shape, size: 40)
             }
@@ -316,5 +320,36 @@ struct DayCalendarSheet: View {
         let start = cal.startOfDay(for: first)
         let end = cal.date(byAdding: DateComponents(day: 1, second: -1), to: cal.startOfDay(for: max(first, last))) ?? last
         return start...max(start, end)
+    }
+}
+
+/// Live heart rate where it belongs: a beating heart and the number, in the
+/// header next to the ring. No bar, no controls; tap it for the Live screen.
+private struct HeaderHeartRate: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openLive) private var openLive
+
+    var body: some View {
+        let live = model.live
+        if let bpm = live.bpm, let openLive {
+            let fresh = model.isShowingLiveHeartRate
+            Button(action: openLive) {
+                HStack(spacing: 5) {
+                    HeartDot(beat: live.beatCount, active: fresh)
+                    Text("\(Int(bpm.rounded()))")
+                        .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(fresh ? Palette.textPrimary : Palette.textSecondary)
+                        .contentTransition(.numericText(value: bpm))
+                        .animation(Motion.quick, value: Int(bpm.rounded()))
+                }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.pressable)
+            .transition(.opacity)
+            .accessibilityLabel(fresh ? "Heart rate \(Int(bpm.rounded())) beats per minute, live" : "Last heart rate \(Int(bpm.rounded())) beats per minute")
+            .accessibilityHint("Opens Live")
+        }
     }
 }

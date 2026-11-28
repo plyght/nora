@@ -11,6 +11,17 @@ nonisolated enum AskTopic: String, CaseIterable, Codable, Identifiable, Sendable
 
     var id: String { rawValue }
 
+    /// "Ask Nora about sleep".
+    var subject: String {
+        switch self {
+        case .general: "your day"
+        case .sleep: "sleep"
+        case .readiness: "recovery"
+        case .activity: "activity"
+        case .heart: "your heart"
+        }
+    }
+
     /// The screen a tab summary sits on.
     var screenName: String {
         switch self {
@@ -47,9 +58,9 @@ nonisolated enum AskTopic: String, CaseIterable, Codable, Identifiable, Sendable
     var suggestions: [String] {
         switch self {
         case .general: ["How am I doing today?", "What should I focus on?", "How was this week?"]
-        case .sleep: ["How did I sleep?", "Why was my sleep short?", "How can I sleep better tonight?"]
+        case .sleep: ["How deep did I sleep last night?", "Why did I wake up tired?", "How can I sleep better tonight?"]
         case .readiness: ["Why is my readiness this score?", "Should I train today?", "What's dragging it down?"]
-        case .activity: ["How active was I?", "Am I moving enough this week?", "What's a good goal today?"]
+        case .activity: ["How active was I today?", "Am I moving enough this week?", "What's a good goal for today?"]
         case .heart: ["Is my resting heart rate normal for me?", "What does my HRV say?", "How's my heart trending?"]
         }
     }

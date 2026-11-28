@@ -351,6 +351,8 @@ final class AppModel {
     /// and go live; a due history sync runs alongside.
     func appBecameActive() {
         guard mode == .ring else { return }
+        // Live has no off switch any more: on screen means live.
+        if !connection.liveEnabled { connection.liveEnabled = true }
         linkState.reduce(.scene(.active, at: .now))
         connection.setForeground(true)
         applyLinkMode()

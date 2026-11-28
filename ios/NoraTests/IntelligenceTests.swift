@@ -403,7 +403,8 @@ struct PromptTests {
         let s = NoraPrompt.summaryInstructions()
         #expect(s.contains("ONE or TWO"))
         #expect(s.contains("Never diagnose"))
-        #expect(s.contains("Good afternoon. You slept 6h 12m"))
+        #expect(s.contains("Good afternoon. You slept {sleep} **6h 12m**"))
+        #expect(NoraPrompt.summaryInstructions(topic: .sleep).contains("{hrv} HRV"))
         let input = NoraPrompt.summaryInput(context: "CTX", greeting: "Good morning")
         #expect(input.contains("CTX") && input.contains("Start with \"Good morning.\""))
         #expect(NoraPrompt.summaryInput(context: "CTX", greeting: nil).contains("no greeting"))
@@ -426,10 +427,16 @@ struct PromptTests {
     }
 
     @Test func `summaries are tidied to two sentences`() {
-        #expect(NoraPrompt.cleanSummary("  \"Good morning. You slept **7h 2m**.\"  ") == "Good morning. You slept 7h 2m.")
+        #expect(NoraPrompt.cleanSummary("  \"Good morning. You slept {sleep} **7h 2m**.\"  ") == "Good morning. You slept {sleep} **7h 2m**.")
         #expect(NoraPrompt.cleanSummary("One. Two at 6.4 km! Three.") == "One. Two at 6.4 km!")
         #expect(NoraPrompt.cleanSummary("ok") == nil)
         #expect(NoraPrompt.cleanSummary("Good evening.\n\nRest   well tonight.") == "Good evening. Rest well tonight.")
+    }
+
+    @Test func `summary markup splits figures and icons`() {
+        let s = SummaryMarkup.segments("You slept {sleep} **6h 12m**, {nope} ok.")
+        #expect(s == [.plain("You slept "), .icon("sleep"), .plain(" "), .strong("6h 12m"), .plain(", {nope} ok.")])
+        #expect(SummaryMarkup.plain("You slept {sleep} **6h 12m**.") == "You slept 6h 12m.")
     }
 
     @Test func `no lone last word`() {

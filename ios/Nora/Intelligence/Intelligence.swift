@@ -342,9 +342,9 @@ final class Intelligence {
         guard status == .signedIn else { return nil }
         if Self.isDemo {
             switch topic {
-            case .sleep: return "You slept 7h 38m and fell asleep fast; most of your 1h 42m of deep sleep came before 2 am."
-            case .activity: return "A steady day: 8,400 steps and a 32-minute run put you past your goal by early evening."
-            default: return "Good evening. You slept 7h 38m with plenty of deep sleep early on, and your HRV is up on last week — a good day to push a little harder."
+            case .sleep: return "You slept {sleep} **7h 38m** and fell asleep fast; most of your **1h 42m of deep sleep** came before 2 am."
+            case .activity: return "A steady day: {steps} **8,400 steps** and a 32-minute run put you **past your goal** by early evening."
+            default: return "Good evening. You slept {sleep} **7h 38m** with plenty of deep sleep, and {hrv} **HRV is up on last week**, so it's a good day to push."
             }
         }
         return summaries[Self.summaryID(day, topic)]?.text

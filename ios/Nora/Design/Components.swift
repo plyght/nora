@@ -58,8 +58,8 @@ struct Card<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.surface, in: .rect(cornerRadius: Layout.cardRadius, style: .continuous))
-            .contentShape(.contextMenuPreview, .rect(cornerRadius: Layout.cardRadius, style: .continuous))
-            .askNoraMenu(askNora)
+            .contentShape(.rect(cornerRadius: Layout.cardRadius, style: .continuous))
+            .askNoraOnTap(askNora)
     }
 }
 

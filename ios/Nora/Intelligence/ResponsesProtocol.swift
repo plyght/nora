@@ -193,6 +193,61 @@ nonisolated struct ResponsesError: Error, Equatable, Sendable {
 
 // MARK: - Typesetting
 
+/// A summary sentence as Nora draws it: muted text, **bright figures**, and
+/// {icon} tokens for metrics. Unknown tokens are dropped; stray markers stay text.
+nonisolated enum SummaryMarkup {
+    enum Segment: Equatable, Sendable {
+        case plain(String)
+        case strong(String)
+        case icon(String)
+    }
+
+    static let icons: Set<String> = ["sleep", "heart", "hrv", "readiness", "activity", "steps", "temp", "stress", "oxygen"]
+
+    static func segments(_ text: String) -> [Segment] {
+        var out: [Segment] = []
+        var buffer = ""
+        var strong = false
+        var i = text.startIndex
+        func flush() {
+            guard !buffer.isEmpty else { return }
+            out.append(strong ? .strong(buffer) : .plain(buffer))
+            buffer = ""
+        }
+        while i < text.endIndex {
+            if text[i...].hasPrefix("**") {
+                flush()
+                strong.toggle()
+                i = text.index(i, offsetBy: 2)
+                continue
+            }
+            if text[i] == "{", let close = text[i...].firstIndex(of: "}") {
+                let name = String(text[text.index(after: i)..<close]).lowercased()
+                if icons.contains(name) {
+                    flush()
+                    out.append(.icon(name))
+                    i = text.index(after: close)
+                    continue
+                }
+            }
+            buffer.append(text[i])
+            i = text.index(after: i)
+        }
+        flush()
+        return out
+    }
+
+    /// The text with markup removed (for accessibility and plain contexts).
+    static func plain(_ text: String) -> String {
+        segments(text).map { seg -> String in
+            switch seg {
+            case .plain(let s), .strong(let s): s
+            case .icon: ""
+            }
+        }.joined().replacingOccurrences(of: "  ", with: " ")
+    }
+}
+
 nonisolated enum Typesetting {
     /// Joins the last two words with a no-break space so a short sentence never
     /// ends on a lone word (SwiftUI has no `text-wrap: pretty`).

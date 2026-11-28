@@ -9,6 +9,8 @@ struct ChatView: View {
     let topic: AskTopic
     /// The day the chat was opened about (defaults to the selected day).
     var day: DayRecord? = nil
+    /// A question picked from "Ask Nora about …", asked as soon as the chat opens.
+    var initialQuestion: String? = nil
 
     @Environment(Intelligence.self) private var intelligence
     @Environment(AppModel.self) private var model
@@ -40,7 +42,13 @@ struct ChatView: View {
             }
         }
         .presentationDragIndicator(.visible)
-        .onAppear { if chat == nil { chat = intelligence.chat(for: topic) } }
+        .onAppear {
+            if chat == nil { chat = intelligence.chat(for: topic) }
+            if let question = initialQuestion, let chat, intelligence.isReady, !chat.isStreaming,
+               chat.messages.last(where: { $0.role == .user })?.text != question {
+                send(question, in: chat)
+            }
+        }
     }
 
     // MARK: Conversation
