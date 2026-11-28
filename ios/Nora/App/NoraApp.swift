@@ -1,4 +1,5 @@
 import BackgroundTasks
+import GlurBackdrop
 import SwiftUI
 import UIKit
 
@@ -175,6 +176,22 @@ private extension View {
     /// entrance plays on its first visit only — switching back is a clean cut.
     func tabPage(_ scope: String, clearance: CGFloat) -> some View {
         contentMargins(.bottom, clearance, for: .scrollContent)
+            // Content melts away as it scrolls under the status bar and the tab
+            // bar: progressive blurs, strongest at the very edge.
+            .overlay(alignment: .top) {
+                GlurView(radius: 10, offset: 0, interpolation: 1, direction: .up)
+                    .frame(height: 64)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .overlay(alignment: .bottom) {
+                GlurView(radius: 10, offset: 0, interpolation: 1, direction: .down)
+                    .frame(height: 96)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .environment(\.entranceScope, scope)
             .onDisappear { Entrance.settle(scope) }
     }

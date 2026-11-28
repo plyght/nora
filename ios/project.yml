@@ -22,7 +22,13 @@ settings:
 schemes:
   Nora:
     build:
-      targets:
+      packages:
+  # Progressive blurs (the soft edges under the status bar and tab bar).
+  Glur:
+    url: https://github.com/joogps/Glur
+    from: 2.1.2
+
+targets:
         Nora: all
     test:
       targets: [NoraTests]
@@ -62,6 +68,8 @@ targets:
     dependencies:
       - target: NoraCore
       - target: NoraWidgets
+      - package: Glur
+        product: GlurBackdrop
     settings:
       base:
         SWIFT_VERSION: "6.0"
