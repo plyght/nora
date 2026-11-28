@@ -432,7 +432,17 @@ pub fn add_research_marker(db_path: String, label: String) -> Result<f64, SyncEr
 /// feeds inbound BLE frames via `push_frame`, then awaits `sync`.
 #[derive(uniffi::Object)]
 pub struct RingSession {
+    /// Serialises ring command sequences (auth, app-stream setup, live setup and
+    /// recovery checks, live teardown). Held only briefly — never across a history
+    /// drain — so stopping live during a long sync does not wait for the drain.
     commands: tokio::sync::Mutex<SessionCommands>,
+    /// Held for the whole of `sync` (and briefly by live setup): serialises
+    /// history drains against each other and keeps live setup / recovery feature
+    /// writes from interleaving with a drain's batches. Lock order: `drain`, then
+    /// `commands`.
+    drain: tokio::sync::Mutex<()>,
+    /// Set by the app from its sleep evidence (see [`RingSession::set_wearer_asleep`]).
+    wearer_asleep: std::sync::atomic::AtomicBool,
     stop: watch::Sender<Option<String>>,
     tx: broadcast::Sender<Vec<u8>>,
     writer: Arc<dyn BleWriter>,
@@ -554,6 +564,13 @@ fn is_rejected_history_cursor(error: &str) -> bool {
     error.contains("extended history request failed with result code 0xff")
 }
 
+impl RingSession {
+    /// Whether a history drain currently holds the session.
+    pub(crate) fn drain_active(&self) -> bool {
+        self.drain.try_lock().is_err()
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl RingSession {
     #[uniffi::constructor]
@@ -562,6 +579,8 @@ impl RingSession {
         let (stop, _) = watch::channel(None);
         Arc::new(Self {
             commands: tokio::sync::Mutex::new(SessionCommands::default()),
+            drain: tokio::sync::Mutex::new(()),
+            wearer_asleep: std::sync::atomic::AtomicBool::new(false),
             stop,
             tx,
             writer: Arc::from(writer),
@@ -571,6 +590,16 @@ impl RingSession {
     /// Interrupts even an idle Rust receive; a finished Swift AsyncStream cannot do this.
     pub fn cancel(&self, reason: String) {
         self.stop.send_replace(Some(reason));
+    }
+
+    /// Tell a running (or future) `live` call whether the wearer is asleep, from
+    /// the app's sleep evidence (the summary's `sleep_live_evidence`, e.g. iOS
+    /// `SleepLivePolicy`). While `true`, live never *forces* the ring back into
+    /// CONNECTED_LIVE when beats stop: overnight the ring may pause daytime HR on
+    /// purpose, and continuous forced live mode can stop it recording the night.
+    /// Defaults to `false` (the previous behaviour); safe to call at any time.
+    pub fn set_wearer_asleep(&self, asleep: bool) {
+        self.wearer_asleep.store(asleep, Ordering::Relaxed);
     }
 
     /// Swift pushes each inbound BLE notification frame here.
@@ -760,6 +789,12 @@ impl RingSession {
         };
         let client = OuraClient::new(transport);
 
+        // `drain` for the whole sync; `commands` only for the setup sequence below.
+        // After setup the drain only issues history requests whose responses
+        // (0x29 / 0x11 / ext 0x42) cannot be confused with live's feature replies
+        // (ext 0x21 / 0x23 / 0x27), and SessionCommands is not touched again, so a
+        // live teardown may safely write its restore frames mid-drain.
+        let _drain = self.drain.lock().await;
         let mut commands = self.commands.lock().await;
         progress.on_progress("auth".into(), 0, 0);
         commands.authenticate(&client, &key).await.map_err(|e| fail(e.to_string()))?;
@@ -790,6 +825,7 @@ impl RingSession {
         progress.on_progress(sleep_check, 0, 0);
         let serial = client.serial().await.unwrap_or_else(|_| "unknown".into());
         let info = client.firmware().await.ok();
+        drop(commands);
 
         // Mutex<Store> keeps the future Send across the drain's awaits (rusqlite's
         // Connection is !Sync), while still writing incrementally (no buffering).

@@ -9,8 +9,9 @@
 //!   a smoothed BPM and a 0–100 stress index relative to the user's baselines.
 //!   Pure so it is unit-tested here and reused by the demo data generator.
 //! * [`RingSession::live`] — authenticates, switches daytime HR to
-//!   `CONNECTED_LIVE`, streams until [`RingSession::cancel`], and always restores
-//!   `AUTOMATIC` on the way out so the ring keeps logging in the background.
+//!   `CONNECTED_LIVE`, streams until [`RingSession::cancel`], and on the way out
+//!   restores exactly the mode and subscription the ring had before (only what Nora
+//!   changed), so the user's own ring configuration survives a live session.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -293,7 +294,13 @@ fn now_ms() -> f64 {
 
 /// How often the live mode is re-asserted. The ring drops CONNECTED_LIVE on its own
 /// after a while on some firmware; re-sending the mode is idempotent and cheap.
+/// This is the *first* retry interval: consecutive attempts that bring back no beat
+/// back off exponentially up to [`REASSERT_MAX`] (see [`recovery_backoff`]).
 const REASSERT_EVERY: Duration = Duration::from_secs(90);
+/// Ceiling for the recovery backoff. A ring that stays silent after several forced
+/// re-asserts is most likely off the finger or deliberately pausing its sensor;
+/// hammering it every 90 s only costs battery.
+const REASSERT_MAX: Duration = Duration::from_secs(10 * 60);
 /// No beat for this long → tell the UI the signal is gone (ring off / loose fit).
 const NO_SIGNAL_AFTER: Duration = Duration::from_secs(8);
 const FIRST_SIGNAL_AFTER: Duration = Duration::from_secs(25);
@@ -360,19 +367,92 @@ fn live_recovery_due(
     now >= next_recovery && now.duration_since(last_hr_notification) >= LIVE_NOTIFICATION_TIMEOUT
 }
 
-async fn restore_live_feature<T: Transport>(client: &OuraClient<T>) -> oura_link::Result<bool> {
-    let status = client.feature_status(feature::DAYTIME_HR).await?;
-    if status.mode > feature_mode::CONNECTED_LIVE
-        || status.subscription
+/// Delay before the next forced recovery after `attempts` consecutive recoveries
+/// that brought back no beat: 90 s, 3 min, 6 min, then 10 min from there on.
+fn recovery_backoff(attempts: u32) -> Duration {
+    REASSERT_EVERY
+        .saturating_mul(1u32 << attempts.min(8))
+        .min(REASSERT_MAX)
+}
+
+/// What a live session changed on the ring's daytime-HR feature, holding the value
+/// each setting had *before* Nora touched it. `None` means Nora never changed that
+/// setting, so teardown leaves it alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LiveRestore {
+    mode: Option<u8>,
+    subscription: Option<u8>,
+}
+
+impl LiveRestore {
+    /// Record the mode the ring had before Nora (is about to) set CONNECTED_LIVE.
+    /// Recorded *before* the write: a write whose response is lost may still have
+    /// been applied, and restoring the original value is a no-op otherwise. Only
+    /// the first observation counts — later ones see Nora's own changes.
+    ///
+    /// A ring that is *already* CONNECTED_LIVE when Nora first looks is a leftover
+    /// of an earlier session that never reached teardown (app killed, link lost):
+    /// nobody configures that mode on purpose and it is battery-hungry, so it is
+    /// put back to the ring's default `AUTOMATIC`.
+    fn note_mode(&mut self, original: u8) {
+        if self.mode.is_none() {
+            self.mode = Some(if original == feature_mode::CONNECTED_LIVE {
+                feature_mode::AUTOMATIC
+            } else {
+                original
+            });
+        }
+    }
+
+    /// Record the subscription the ring had before Nora set it to LATEST.
+    fn note_subscription(&mut self, original: u8) {
+        if self.subscription.is_none() && original != subscription_mode::LATEST {
+            self.subscription = Some(original);
+        }
+    }
+
+    /// The frames teardown sends, in order: subscription first (it was changed
+    /// last), then mode.
+    fn frames(&self) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        if let Some(subscription) = self.subscription {
+            frames.push(protocol::req_set_feature_subscription(
+                feature::DAYTIME_HR,
+                subscription,
+            ));
+        }
+        if let Some(mode) = self.mode {
+            frames.push(protocol::req_set_feature_mode(feature::DAYTIME_HR, mode));
+        }
+        frames
+    }
+}
+
+fn valid_hr_status(status: &oura_link::client::FeatureStatus) -> bool {
+    status.mode <= feature_mode::CONNECTED_LIVE
+        && status.subscription
             & !(subscription_mode::STATE | subscription_mode::LATEST | subscription_mode::FEATURE_DATA)
-            != 0
-    {
+            == 0
+}
+
+/// One recovery check: re-assert CONNECTED_LIVE + LATEST if the ring dropped
+/// either. Returns whether anything had to be repaired. Every value the ring held
+/// before a repair is recorded into `restore` *before* the write, so teardown can
+/// undo it even when this check fails halfway.
+async fn restore_live_feature<T: Transport>(
+    client: &OuraClient<T>,
+    restore: &std::sync::Mutex<LiveRestore>,
+) -> oura_link::Result<bool> {
+    let note = |f: &dyn Fn(&mut LiveRestore)| f(&mut restore.lock().unwrap_or_else(|e| e.into_inner()));
+    let status = client.feature_status(feature::DAYTIME_HR).await?;
+    if !valid_hr_status(&status) {
         return Err(oura_link::Error::Protocol(
             "unexpected heart rate feature status".into(),
         ));
     }
     let repair_mode = status.mode != feature_mode::CONNECTED_LIVE;
     let subscription = if repair_mode {
+        note(&|r| r.note_mode(status.mode));
         client
             .set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE)
             .await?;
@@ -382,6 +462,12 @@ async fn restore_live_feature<T: Transport>(client: &OuraClient<T>) -> oura_link
     };
     let repair_subscription = subscription != subscription_mode::LATEST;
     if repair_subscription {
+        // The pre-repair subscription is what the ring had before this check
+        // touched anything (a mode change can reset it on some firmware).
+        note(&|r| {
+            r.note_subscription(status.subscription);
+            r.note_subscription(subscription);
+        });
         let result = client
             .set_feature_subscription(feature::DAYTIME_HR, subscription_mode::LATEST)
             .await?;
@@ -399,9 +485,15 @@ impl RingSession {
     /// Stream live heart rate (and optionally motion) until [`RingSession::cancel`].
     ///
     /// Unlike `sync`, cancellation is not abrupt: the loop notices the stop signal,
-    /// then restores daytime HR to `AUTOMATIC` and turns realtime motion off before
-    /// returning, so a closed live screen never leaves the ring in a battery-hungry
-    /// streaming mode.
+    /// then puts daytime HR back to the mode and subscription it had before this
+    /// call (only the settings Nora changed; a leftover `CONNECTED_LIVE` from an
+    /// interrupted earlier session goes back to `AUTOMATIC`) and turns realtime
+    /// motion off before returning, so a closed live screen never leaves the ring in
+    /// a battery-hungry streaming mode nor rewrites the user's own configuration.
+    ///
+    /// When the ring goes silent, the loop periodically re-asserts live mode, backing
+    /// off from 90 s to 10 min while attempts bring back no beat. It does not do so
+    /// at all while [`RingSession::set_wearer_asleep`] says the wearer is asleep.
     pub async fn live(
         &self,
         key_hex: String,
@@ -421,10 +513,16 @@ impl RingSession {
             return Err(SyncError::Interrupted { reason });
         }
 
-        let mut commands = tokio::select! {
+        // Setup waits for any running history drain (both apps start live before
+        // syncing, so this is normally free) so feature writes never interleave
+        // with a drain's batches. Teardown below needs only `commands`.
+        let (drain, mut commands) = tokio::select! {
             biased;
             _ = stop.changed() => return Err(SyncError::Interrupted { reason: "cancelled before live setup".into() }),
-            commands = self.commands.lock() => commands,
+            locks = async {
+                let drain = self.drain.lock().await;
+                (drain, self.commands.lock().await)
+            } => locks,
         };
         listener.on_state("auth".into());
         tokio::select! {
@@ -439,26 +537,25 @@ impl RingSession {
         let transport = client.transport();
         let mut rx = transport.subscribe();
         while rx.try_recv().is_ok() {}
-        let mut restore_subscription = None;
-        let mut restore_mode = false;
+        let restore = std::sync::Mutex::new(LiveRestore::default());
+        let note = |f: &dyn Fn(&mut LiveRestore)| f(&mut restore.lock().unwrap_or_else(|e| e.into_inner()));
         let setup = tokio::select! {
             biased;
             _ = stop.changed() => Err(SyncError::Interrupted { reason: "cancelled during live setup".into() }),
             result = tokio::time::timeout(Duration::from_secs(6), async {
                 let status = client.feature_status(feature::DAYTIME_HR).await
                     .map_err(|e| SyncError::Failed(e.to_string()))?;
-                if status.mode > feature_mode::CONNECTED_LIVE
-                    || status.subscription & !(subscription_mode::STATE | subscription_mode::LATEST | subscription_mode::FEATURE_DATA) != 0
-                {
+                if !valid_hr_status(&status) {
                     return Err(SyncError::Failed("unexpected heart rate feature status".into()));
                 }
-                restore_mode = true;
+                // Record originals *before* each write (see `LiveRestore`).
+                note(&|r| r.note_mode(status.mode));
                 if status.mode != feature_mode::CONNECTED_LIVE {
                     client.set_feature_mode(feature::DAYTIME_HR, feature_mode::CONNECTED_LIVE).await
                         .map_err(|e| SyncError::Failed(e.to_string()))?;
                 }
                 if status.subscription != subscription_mode::LATEST {
-                    restore_subscription = Some(status.subscription);
+                    note(&|r| r.note_subscription(status.subscription));
                     let code = client.set_feature_subscription(feature::DAYTIME_HR, subscription_mode::LATEST).await
                         .map_err(|e| SyncError::Failed(e.to_string()))?;
                     if code != 0 {
@@ -469,21 +566,9 @@ impl RingSession {
             }) => result.unwrap_or_else(|_| Err(SyncError::Failed("live heart rate setup timed out".into()))),
         };
         if let Err(error) = setup {
-            if let Some(subscription) = restore_subscription {
-                let _ = transport
-                    .write(&protocol::req_set_feature_subscription(
-                        feature::DAYTIME_HR,
-                        subscription,
-                    ))
-                    .await;
-            }
-            if restore_mode {
-                let _ = transport
-                    .write(&protocol::req_set_feature_mode(
-                        feature::DAYTIME_HR,
-                        feature_mode::AUTOMATIC,
-                    ))
-                    .await;
+            let frames = restore.lock().unwrap_or_else(|e| e.into_inner()).frames();
+            for frame in frames {
+                let _ = transport.write(&frame).await;
             }
             return Err(error);
         }
@@ -495,11 +580,13 @@ impl RingSession {
         }
 
         drop(commands);
+        drop(drain);
         listener.on_state("ready".into());
         let mut metrics = LiveMetrics::new(baseline);
         let mut last_beat = tokio::time::Instant::now();
         let mut last_hr_notification = last_beat;
         let mut next_recovery = last_beat;
+        let mut recovery_attempts = 0u32;
         let mut recovery = None;
         let mut signal = false;
         let mut waiting_for_first_beat = true;
@@ -533,6 +620,7 @@ impl RingSession {
                     {
                         last_beat = tokio::time::Instant::now();
                         waiting_for_first_beat = false;
+                        recovery_attempts = 0;
                     }
                     if (signal || waiting_for_first_beat) && last_beat.elapsed() >= timeout {
                         signal = false;
@@ -544,12 +632,25 @@ impl RingSession {
                     if recovery.is_some() || !live_recovery_due(now, last_hr_notification, next_recovery) {
                         continue;
                     }
+                    // The wearer is asleep (per the app's sleep evidence): the ring may
+                    // be pausing daytime HR on purpose, and forcing CONNECTED_LIVE all
+                    // night can keep it from recording the night itself. Stay quiet and
+                    // look again on the normal schedule.
+                    if self.wearer_asleep.load(std::sync::atomic::Ordering::Relaxed) {
+                        next_recovery = now + REASSERT_EVERY;
+                        continue;
+                    }
+                    // Never interleave feature writes with a history drain or another
+                    // command sequence; recovery is not urgent and simply waits.
+                    if self.drain_active() { continue }
                     let Ok(commands) = self.commands.try_lock() else { continue };
-                    next_recovery = now + REASSERT_EVERY;
+                    next_recovery = now + recovery_backoff(recovery_attempts);
+                    recovery_attempts = recovery_attempts.saturating_add(1);
                     let client = &client;
+                    let restore = &restore;
                     recovery = Some(Box::pin(async move {
                         let _commands = commands;
-                        tokio::time::timeout(Duration::from_secs(3), restore_live_feature(client)).await
+                        tokio::time::timeout(Duration::from_secs(3), restore_live_feature(client, restore)).await
                     }));
                 }
                 frame = rx.recv() => match frame {
@@ -557,6 +658,7 @@ impl RingSession {
                         if process_live_frame(&frame, &mut metrics, &mut signal, &mut last_hr_notification, with_motion, &*listener) {
                             last_beat = tokio::time::Instant::now();
                             waiting_for_first_beat = false;
+                            recovery_attempts = 0;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -567,21 +669,14 @@ impl RingSession {
 
         drop(recovery);
         // Teardown — always, even when cancelled.
+        // The commands lock is only ever held briefly (auth / stream setup / a
+        // recovery check), never across a history drain, so this does not wait
+        // behind a long sync.
         let _commands = self.commands.lock().await;
-        if let Some(subscription) = restore_subscription {
-            let _ = transport
-                .write(&protocol::req_set_feature_subscription(
-                    feature::DAYTIME_HR,
-                    subscription,
-                ))
-                .await;
+        let frames = restore.lock().unwrap_or_else(|e| e.into_inner()).frames();
+        for frame in frames {
+            let _ = transport.write(&frame).await;
         }
-        let _ = transport
-            .write(&protocol::req_set_feature_mode(
-                feature::DAYTIME_HR,
-                feature_mode::AUTOMATIC,
-            ))
-            .await;
         if with_motion {
             let _ = transport.write(&protocol::req_realtime_off()).await;
         }
@@ -677,6 +772,63 @@ mod tests {
         assert!(live_recovery_due(elapsed, last, last));
         assert!(!live_recovery_due(elapsed, elapsed, last));
         assert!(!live_recovery_due(elapsed, last, elapsed + REASSERT_EVERY));
+    }
+
+    #[test]
+    fn recovery_backs_off_exponentially_to_ten_minutes() {
+        let secs: Vec<u64> = (0..6).map(|n| recovery_backoff(n).as_secs()).collect();
+        assert_eq!(secs, [90, 180, 360, 600, 600, 600]);
+        assert_eq!(recovery_backoff(u32::MAX), REASSERT_MAX);
+    }
+
+    #[test]
+    fn teardown_restores_only_what_nora_changed_to_its_original_value() {
+        // A user who turned daytime HR OFF gets OFF back, not AUTOMATIC; a
+        // subscription that was already LATEST is left alone.
+        let mut restore = LiveRestore::default();
+        restore.note_mode(feature_mode::OFF);
+        restore.note_subscription(subscription_mode::LATEST);
+        assert_eq!(restore, LiveRestore { mode: Some(feature_mode::OFF), subscription: None });
+        assert_eq!(
+            restore.frames(),
+            vec![protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::OFF)]
+        );
+
+        // REQUESTED stays REQUESTED; a later observation (Nora's own change, or a
+        // recovery that saw the ring drop live) never overwrites the original.
+        let mut restore = LiveRestore::default();
+        restore.note_mode(feature_mode::REQUESTED);
+        restore.note_subscription(subscription_mode::STATE);
+        restore.note_mode(feature_mode::AUTOMATIC);
+        restore.note_subscription(subscription_mode::OFF);
+        assert_eq!(
+            restore.frames(),
+            vec![
+                protocol::req_set_feature_subscription(feature::DAYTIME_HR, subscription_mode::STATE),
+                protocol::req_set_feature_mode(feature::DAYTIME_HR, feature_mode::REQUESTED),
+            ]
+        );
+
+        // A leftover live mode from an interrupted session goes back to AUTOMATIC.
+        let mut restore = LiveRestore::default();
+        restore.note_mode(feature_mode::CONNECTED_LIVE);
+        assert_eq!(restore.mode, Some(feature_mode::AUTOMATIC));
+
+        // Setup failed before reading status: nothing is written back.
+        assert!(LiveRestore::default().frames().is_empty());
+    }
+
+    #[test]
+    fn wearer_asleep_flag_defaults_off_and_is_settable() {
+        struct Silent;
+        impl crate::BleWriter for Silent {
+            fn write(&self, _: Vec<u8>) {}
+        }
+        let session = RingSession::new(Box::new(Silent));
+        assert!(!session.wearer_asleep.load(std::sync::atomic::Ordering::Relaxed));
+        session.set_wearer_asleep(true);
+        assert!(session.wearer_asleep.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!session.drain_active());
     }
 
     #[test]
