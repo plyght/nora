@@ -362,6 +362,8 @@ impl RingSession {
         let mut last_beat = tokio::time::Instant::now();
         let mut signal = false;
         let mut waiting_for_first_beat = true;
+        let mut keepalive_pending = false;
+        let mut recovery_requested = false;
         let mut watchdog = tokio::time::interval(Duration::from_secs(2));
 
         loop {
@@ -369,11 +371,20 @@ impl RingSession {
                 biased;
                 _ = stop.changed() => break,
                 _ = reassert.tick() => {
-                    if let Ok(_commands) = self.commands.try_lock() {
-                        let _ = transport.write(&live_on).await;
-                    }
+                    keepalive_pending = true;
                 }
                 _ = watchdog.tick() => {
+                    if signal && !recovery_requested && last_beat.elapsed() >= Duration::from_secs(6) {
+                        recovery_requested = true;
+                        keepalive_pending = true;
+                    }
+                    if keepalive_pending {
+                        if let Ok(_commands) = self.commands.try_lock() {
+                            let _ = transport.write(&live_on).await;
+                            listener.on_state("keeping_sensor_warm".into());
+                            keepalive_pending = false;
+                        }
+                    }
                     let timeout = if waiting_for_first_beat { FIRST_SIGNAL_AFTER } else { NO_SIGNAL_AFTER };
                     if (signal || waiting_for_first_beat) && last_beat.elapsed() >= timeout {
                         signal = false;
@@ -387,6 +398,7 @@ impl RingSession {
                         for s in parse_live_hr_frames(&frame) {
                             if let Some(beat) = metrics.push(now_ms(), s.ibi_ms) {
                                 last_beat = tokio::time::Instant::now();
+                                recovery_requested = false;
                                 waiting_for_first_beat = false;
                                 if !signal {
                                     signal = true;

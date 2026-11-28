@@ -55,6 +55,8 @@ struct Figure: View {
     var unit: String?
     var size: CGFloat = 34
     var color: Color = Palette.textPrimary
+    var animatesValue = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -62,7 +64,8 @@ struct Figure: View {
                 .font(NoraFont.figure(size))
                 .heroTracking(size)
                 .foregroundStyle(color)
-                .contentTransition(.numericText())
+                .contentTransition(animatesValue && !reduceMotion ? .numericText() : .identity)
+                .animation(animatesValue && !reduceMotion ? Motion.quick : nil, value: value)
             if let unit {
                 Text(unit).font(NoraFont.unit).foregroundStyle(Palette.textSecondary)
             }

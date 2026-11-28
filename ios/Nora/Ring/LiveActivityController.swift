@@ -16,13 +16,14 @@ final class LiveActivityController {
     private var lastPush = Date.distantPast
     private var lastState: LiveHeartAttributes.ContentState?
 
-    func update(bpm: Double?, stress: Double?, hrv: Double?, streaming: Bool, finish: RingFinish) {
-        guard enabled, let bpm, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+    func update(bpm: Double?, stress: Double?, hrv: Double?, readingAt: Date?, streaming: Bool, finish: RingFinish) {
+        guard enabled, let bpm, let readingAt, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let state = LiveHeartAttributes.ContentState(
             bpm: Int(bpm.rounded()), stress: stress.map { Int($0.rounded()) },
-            hrv: hrv.map { Int($0.rounded()) }, streaming: streaming, updated: .now)
+            hrv: hrv.map { Int($0.rounded()) }, streaming: streaming, updated: readingAt)
 
         guard let activity else {
+            guard streaming else { return }
             let attrs = LiveHeartAttributes(accentHex: finish.accentHex, startedAt: .now)
             self.activity = try? Activity.request(
                 attributes: attrs, content: .init(state: state, staleDate: .now.addingTimeInterval(120)))
@@ -30,7 +31,8 @@ final class LiveActivityController {
             lastState = state
             return
         }
-        let changed = state.bpm != lastState?.bpm || state.streaming != lastState?.streaming
+        let changed = state.bpm != lastState?.bpm || state.hrv != lastState?.hrv
+            || state.stress != lastState?.stress || state.streaming != lastState?.streaming
         guard changed, Date.now.timeIntervalSince(lastPush) >= (state.streaming ? 1 : 0) else {
             if Date.now.timeIntervalSince(lastPush) < 5 { return }
             return push(state, to: activity)

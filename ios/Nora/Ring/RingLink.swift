@@ -96,6 +96,12 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private let preferredID: UUID?
     private let preferFreshAdvertisement: Bool
     private var cachedRingFallback: DispatchWorkItem?
+    private var foregroundRecoveryEnabled = false
+    private var foregroundScanStarted = false
+    private var foregroundScanActive = false
+    private var foregroundRecoveryTimer: DispatchWorkItem?
+    private var freshRecoveryTarget: CBPeripheral?
+    private var freshRecoveryDeadline: DispatchWorkItem?
     /// The always-on connection opts into CoreBluetooth state restoration, so iOS
     /// relaunches Nora in the background for ring events even if it was terminated.
     private let restorable: Bool
@@ -172,6 +178,19 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     }
 
     func disconnect() { queue.async { self.close(RingLinkError.disconnected) } }
+
+    func setForegroundRecoveryEnabled(_ enabled: Bool) {
+        queue.async {
+            guard !self.closed, self.foregroundRecoveryEnabled != enabled else { return }
+            self.foregroundRecoveryEnabled = enabled
+            if enabled {
+                self.scheduleForegroundRecovery()
+            } else {
+                self.stopForegroundScan()
+                self.foregroundScanStarted = false
+            }
+        }
+    }
 
     // MARK: Write
 
@@ -254,6 +273,8 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
                 central.scanForPeripherals(withServices: [RingGATT.service])
             }
         case .poweredOff:
+            stopForegroundScan()
+            foregroundScanStarted = false
             cachedRingFallback?.cancel()
             cachedRingFallback = nil
             queue.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -268,7 +289,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard !closed, self.peripheral == nil else { return }
+        guard !closed else { return }
         let approved = preferredID == nil || peripheral.identifier == preferredID
         let hasRingService = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.contains(RingGATT.service) == true
         let connectable = advertisementData[CBAdvertisementDataIsConnectable] as? Bool
@@ -279,6 +300,21 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
             }
             return
         }
+        if foregroundScanActive, let cached = self.peripheral {
+            guard peripheral.identifier == preferredID, connectable == true, cached.state == .connecting else { return }
+            stopForegroundScan()
+            freshRecoveryTarget = peripheral
+            RingTrace.record("BLE restarting a stalled connection after seeing the approved ring")
+            central.cancelPeripheralConnection(cached)
+            let deadline = DispatchWorkItem { [weak self] in
+                guard let self, self.freshRecoveryTarget != nil else { return }
+                self.close(RingLinkError.disconnected)
+            }
+            freshRecoveryDeadline = deadline
+            queue.asyncAfter(deadline: .now() + 3, execute: deadline)
+            return
+        }
+        guard self.peripheral == nil else { return }
         RingTrace.record("BLE approved ring advertisement connectable=\(connectable != false) RSSI=\(RSSI.intValue)")
         guard !preferFreshAdvertisement || connectable != false else { return }
         Self.logger.notice("Discovered the selected ring")
@@ -302,7 +338,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         return false
     }
 
-    private func attach(_ p: CBPeripheral) {
+    private func attach(_ p: CBPeripheral, allowSystemAutoReconnect: Bool = true) {
         cachedRingFallback?.cancel()
         cachedRingFallback = nil
         if central.isScanning { central.stopScan() }
@@ -312,8 +348,9 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         // Ask iOS to transparently reconnect if the ring drops (range, charger),
         // so the link comes back without Nora having to scan again.
         RingTrace.record("BLE connect requested peripheralState=\(p.state)")
-        requestedSystemAutoReconnect = restorable
+        requestedSystemAutoReconnect = restorable && allowSystemAutoReconnect
         central.connect(p, options: requestedSystemAutoReconnect ? [CBConnectPeripheralOptionEnableAutoReconnect: true] : nil)
+        scheduleForegroundRecovery()
         #if NORA_RING_TRACE
         let peripheralID = p.identifier
         for delay in [3, 12, 24] {
@@ -327,8 +364,46 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         #endif
     }
 
+    private func scheduleForegroundRecovery() {
+        guard restorable, preferredID != nil, foregroundRecoveryEnabled, !closed,
+              central?.state == .poweredOn, peripheral != nil, freshRecoveryTarget == nil,
+              !foregroundScanStarted, foregroundRecoveryTimer == nil else { return }
+        let start = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.foregroundRecoveryTimer = nil
+            guard !self.closed, self.foregroundRecoveryEnabled, self.central.state == .poweredOn,
+                  self.peripheral?.state == .connecting else { return }
+            self.foregroundScanStarted = true
+            self.foregroundScanActive = true
+            RingTrace.record("BLE checking a stalled foreground connection for a fresh ring advertisement")
+            self.central.scanForPeripherals(withServices: nil, options: nil)
+            let stop = DispatchWorkItem { [weak self] in self?.stopForegroundScan() }
+            self.foregroundRecoveryTimer = stop
+            self.queue.asyncAfter(deadline: .now() + 6, execute: stop)
+        }
+        foregroundRecoveryTimer = start
+        queue.asyncAfter(deadline: .now() + 6, execute: start)
+    }
+
+    private func stopForegroundScan() {
+        foregroundRecoveryTimer?.cancel()
+        foregroundRecoveryTimer = nil
+        if foregroundScanActive { central?.stopScan() }
+        foregroundScanActive = false
+    }
+
+    private func resumeFreshRecovery() -> Bool {
+        guard let fresh = freshRecoveryTarget else { return false }
+        freshRecoveryDeadline?.cancel()
+        freshRecoveryDeadline = nil
+        freshRecoveryTarget = nil
+        attach(fresh, allowSystemAutoReconnect: false)
+        return true
+    }
+
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard !closed, self.peripheral === peripheral else { return }
+        guard !closed, self.peripheral === peripheral, freshRecoveryTarget == nil else { return }
+        stopForegroundScan()
         RingTrace.record("BLE didConnect")
         Self.logger.notice("Opened a local connection to the ring")
         discoverRingServices(peripheral)
@@ -342,6 +417,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         guard !closed, self.peripheral === peripheral else { return }
         RingTrace.record("BLE didFailToConnect error=\(RingTrace.error(error))")
+        if resumeFreshRecovery() { return }
         let code = (error as NSError?)?.code ?? 0
         Self.logger.notice("Bluetooth connection failed, error code: \(code, privacy: .public)")
         if requestedSystemAutoReconnect, (error as? CBError)?.code == .invalidParameters {
@@ -356,6 +432,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard !closed, self.peripheral === peripheral else { return }
         RingTrace.record("BLE didDisconnect error=\(RingTrace.error(error))")
+        if resumeFreshRecovery() { return }
         close(error ?? RingLinkError.disconnected)
     }
 
@@ -454,6 +531,10 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     private func close(_ error: Error) {
         guard !closed else { return }
         closed = true
+        stopForegroundScan()
+        freshRecoveryDeadline?.cancel()
+        freshRecoveryDeadline = nil
+        freshRecoveryTarget = nil
         cachedRingFallback?.cancel()
         cachedRingFallback = nil
         flushHistory()

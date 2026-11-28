@@ -176,7 +176,7 @@ nonisolated final class LiveBridge: LiveListener, @unchecked Sendable {
 
     func onState(state: String) {
         switch state {
-        case "auth", "starting", "ready", "streaming", "no_signal", "stopped":
+        case "auth", "starting", "ready", "streaming", "no_signal", "keeping_sensor_warm", "stopped":
             RingTrace.record("Live stream state=\(state)")
         default:
             break

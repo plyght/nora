@@ -259,6 +259,7 @@ final class AppModel {
     /// Foreground: show cached data instantly, then connect, sync and go live.
     func appBecameActive() {
         guard mode == .ring else { return }
+        connection.setForeground(true)
         live.refreshSignalState()
         let reusedLink = connection.isConnected
         let queuedRefresh = connection.requestForegroundSync()
@@ -301,9 +302,13 @@ final class AppModel {
         // "Stay live" keeps the link: iOS keeps BLE apps running and wakes Nora for
         // every beat the ring sends, so live data and syncs continue in the background.
         guard mode == .ring else { return }
+        connection.setForeground(false)
         let keepLink = connection.backgroundMode == .stayLive
         RingTrace.record("Background ring keepLink=\(keepLink) connected=\(connection.isConnected)")
-        guard !keepLink else { return }
+        if keepLink {
+            if connection.liveEnabled, accessories.isRegistered { ensureRingConnection() }
+            return
+        }
         connection.stop()
         live.detach()
     }

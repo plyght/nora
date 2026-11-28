@@ -83,6 +83,8 @@ final class RingConnection {
     /// RSSI of the connected link, if any.
     func rssi() async -> Double? { await activeLink?.readRSSI() }
 
+    private var isForeground = false
+    private var connectingLink: RingLink?
     private var loop: Task<Void, Never>?
     private var pendingStart: (() -> Void)?
     private var syncSession: RingSession?
@@ -112,6 +114,11 @@ final class RingConnection {
             pendingStart = nil
             restart?()
         }
+    }
+
+    func setForeground(_ foreground: Bool) {
+        isForeground = foreground
+        connectingLink?.setForegroundRecoveryEnabled(foreground)
     }
 
     func stop() {
@@ -161,9 +168,13 @@ final class RingConnection {
             phase = .connecting
             let link = RingLink(preferredID: RingService.peripheralID, restorable: true)
             let slot = SessionSlot()
+            connectingLink = link
+            link.setForegroundRecoveryEnabled(isForeground)
+            defer { connectingLink = nil }
             do {
                 // Known ring: wait for it indefinitely (pending connect survives suspension).
                 let connected = try await link.connect(timeout: RingService.peripheralID == nil ? 20 : nil)
+                connectingLink = nil
                 wasConnected = true
                 RingService.peripheralID = connected.id
                 activeLink = link

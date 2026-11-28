@@ -75,12 +75,17 @@ final class LiveFeed {
     /// The live session paused (for a sync); keep the numbers on screen.
     func detach() {
         ringSessionID = nil
-        liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, streaming: false, finish: finish)
+        liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, readingAt: lastReadingAt, streaming: false, finish: finish)
         stopper = nil
         if isActive { state = .idle }
     }
 
-    func update(state new: State) { state = new }
+    func update(state new: State) {
+        state = new
+        if new == .noSignal {
+            liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, readingAt: lastReadingAt, streaming: false, finish: finish)
+        }
+    }
 
     func ingestRingBeat(_ beat: LiveBeat, sessionID: UUID) {
         guard ringSessionID == sessionID else { return }
@@ -133,7 +138,7 @@ final class LiveFeed {
         if trace.count > 900 { trace.removeFirst(trace.count - 900) }
         if stressTrace.count > 900 { stressTrace.removeFirst(stressTrace.count - 900) }
         if state != .streaming { state = .streaming }
-        liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, streaming: true, finish: finish)
+        liveActivity.update(bpm: bpm, stress: stress, hrv: rmssd, readingAt: lastReadingAt, streaming: true, finish: finish)
     }
 
     func stop() {

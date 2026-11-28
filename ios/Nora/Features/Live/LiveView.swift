@@ -56,20 +56,20 @@ struct LiveView: View {
 
     private func gauge(_ live: LiveFeed) -> some View {
         let bpm = live.bpm
+        let reading = bpm.map { Int($0.rounded()) }
         let resting = model.snapshot?.baselines.restingHR ?? 60
         // Fill tracks effort: resting → 0.15, ~180 → full.
         let progress = bpm.map { 0.15 + 0.85 * (($0 - resting) / (180 - resting)).clamped(to: 0...1) } ?? 0
         return RingGauge(progress: progress, tint: Palette.heart, lineWidth: 20, beat: live.beatCount, showsKnob: false) {
             VStack(spacing: 0) {
-                Text(bpm.map { "\(Int($0.rounded()))" } ?? "––")
+                Text(reading.map(String.init) ?? "––")
                     .font(NoraFont.hero(88))
                     .heroTracking(88)
                     .foregroundStyle(Palette.textPrimary)
-                    .contentTransition(.numericText(value: bpm ?? 0))
-                    .animation(Motion.quick, value: bpm.map { Int($0.rounded()) })
+                    .liveMetricAnimation(reading)
                 Text("BPM").sectionLabel()
                 if let date = live.lastReadingAt {
-                    LiveReadingAge(date: date)
+                    LiveReadingAge(date: date, isLive: model.isShowingLiveHeartRate)
                         .font(NoraFont.caption)
                         .foregroundStyle(Palette.textSecondary)
                         .padding(.top, 6)
@@ -117,7 +117,8 @@ struct LiveView: View {
         Grid(horizontalSpacing: 12, verticalSpacing: 12) {
             GridRow {
                 liveTile("HRV", value: live.rmssd.map { "\(Int($0.rounded()))" } ?? "–", unit: "ms",
-                         note: hrvNote(live.rmssd), tint: Palette.readiness, symbol: "waveform.path")
+                         note: hrvNote(live.rmssd), tint: Palette.readiness, symbol: "waveform.path",
+                         animatesValue: true)
                 liveTile("Session", value: duration(live.startedAt), unit: nil,
                          note: "\(live.beatCount) beats", tint: Palette.textSecondary, symbol: "timer")
             }
@@ -125,14 +126,14 @@ struct LiveView: View {
     }
 
     private func liveTile(_ title: String, value: String, unit: String?, note: String,
-                          tint: Color, symbol: String) -> some View {
+                          tint: Color, symbol: String, animatesValue: Bool = false) -> some View {
         Card(padding: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint)
                     Text(title).sectionLabel()
                 }
-                Figure(value: value, unit: unit, size: 30)
+                Figure(value: value, unit: unit, size: 30, animatesValue: animatesValue)
                 Text(note).font(NoraFont.caption).foregroundStyle(Palette.textTertiary)
             }
         }
@@ -144,6 +145,13 @@ struct LiveView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Stress").sectionLabel()
                     Spacer()
+                    if let stress = live.stress {
+                        let reading = Int(stress.rounded())
+                        Text("\(reading)")
+                            .font(NoraFont.callout.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Palette.stress)
+                            .liveMetricAnimation(reading)
+                    }
                     Text(stressLabel(live.stress))
                         .font(NoraFont.callout.weight(.medium))
                         .foregroundStyle(Palette.stress)
