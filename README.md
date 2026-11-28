@@ -74,9 +74,19 @@ On macOS, install Brisk, Xcode, and Rust, then run `./script/build_and_run.sh`. 
 
 On Linux, install Rust 1.95+, the BlueZ service, D-Bus development headers, and the system libraries for OpenGL and Wayland or X11. Run `./script/build_and_run.sh` from a graphical session. BlueZ needs a local Bluetooth adapter and a running system D-Bus service.
 
-## Private desktop relay
+## Share from your iPhone
 
-Keep the ring connected to the iPhone when using the relay. The Mac and Linux apps read live heart rate, HRV, estimated stress, and synced history over an authenticated HTTPS connection.
+Keep the ring connected to the iPhone. On the same Tailscale account, the Mac and Linux apps can read live heart rate, HRV, estimated stress, and synced history directly from Nora on the iPhone.
+
+1. On iPhone, open **Ring → Share with your desktop → Start sharing from iPhone**, then copy the pairing link.
+2. On your Mac or Linux device, paste the link into Nora’s relay settings and connect. Keep the link private. **Stop sharing from iPhone** revokes it.
+3. Keep Nora open on the iPhone while you want fresh readings. When iOS suspends Nora, desktop apps can show previously cached readings until the phone is reachable again.
+
+Phone sharing uses the iPhone’s Tailscale IPv4 address on port 8743. It works independently of Tailscale DNS.
+
+## Optional separate relay
+
+A separate relay accepts updates from the iPhone and serves them to the Mac and Linux apps over authenticated HTTPS.
 
 1. On a dedicated tailnet host, run `python3 desktop/relay/nora_relay.py init --data ~/.nora-relay` once. Then run `python3 desktop/relay/nora_relay.py serve --data ~/.nora-relay --endpoint https://<host>.ts.net:8443 --owner <Tailscale-login>`. Serve it privately with `tailscale serve --bg --https=8443 http://127.0.0.1:8732`. `~/.nora-relay` is the folder the desktop apps look in for the pairing code. Any private (0700) folder works.
 2. When the relay starts, it opens pairing for 10 minutes (`--pair MINUTES`, or `--pair 0` for none) and prints a one-time code such as `ABCD-EFGH`, a `nora-relay://pair?endpoint=…&ipv4=…&code=…` QR payload, and the relay fingerprint. To pair later, run `python3 desktop/relay/nora_relay.py pair --data ~/.nora-relay --minutes 10` for a new code. The relay takes its Tailscale IPv4 for the QR payload from `tailscale ip -4`. Pass `--ipv4 <host-Tailscale-IPv4>` to set it yourself. On the same Mac, Nora shows the code and a QR code in **Settings → Pair your iPhone**. Desktop apps built on `desktop/core` can read the code with `local_relay_pairing()`.

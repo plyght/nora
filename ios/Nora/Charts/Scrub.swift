@@ -23,7 +23,7 @@ struct ScrubCallout: View {
     var tint: Color = Palette.textPrimary
 
     var body: some View {
-        VStack(spacing: 1) {
+        let content = VStack(spacing: 1) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
                     .font(.system(size: 15, weight: .semibold).monospacedDigit())
@@ -40,7 +40,14 @@ struct ScrubCallout: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 12))
+
+        Group {
+            if #available(macOS 26, iOS 26, *) {
+                content.glassEffect(.regular, in: .rect(cornerRadius: 12))
+            } else {
+                content.background(.regularMaterial, in: .rect(cornerRadius: 12))
+            }
+        }
         .fixedSize()
         .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
     }

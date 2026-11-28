@@ -205,6 +205,10 @@ final class AppModel {
         }
     }
 
+    func prepareDesktopSharing() {
+        Task { await loadFromDatabase() }
+    }
+
     func refresh() async {
         guard mode == .ring else {
             snapshot = DemoData.snapshot()
@@ -372,6 +376,7 @@ final class AppModel {
     /// and go live; a due history sync runs alongside.
     func appBecameActive() {
         guard mode == .ring else { return }
+        PhoneRelayHost.shared.resume()
         // Live has no off switch any more: on screen means live.
         if !connection.liveEnabled { connection.liveEnabled = true }
         linkState.reduce(.scene(.active, at: .now))
@@ -465,6 +470,7 @@ final class AppModel {
     /// battery" lets the ring go.
     func appWentBackground() {
         guard mode == .ring else { return }
+        PhoneRelayHost.shared.suspend()
         linkState.reduce(.scene(.background, at: .now))
         applyLinkMode()
         connection.setForeground(false)
@@ -510,6 +516,7 @@ final class AppModel {
         live.stop()
         live.clearRingHistory()
         RelayPublisher.shared.disable()
+        PhoneRelayHost.shared.stop()
         restoredLiveHistory = false
         ring.forget()
         SnapshotCache.clear()

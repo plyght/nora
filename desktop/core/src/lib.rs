@@ -24,7 +24,9 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use discovery::DiscoveredRelay;
-use relay::{tailnet_origin, RelayClient, RelayHistory, RelayLive, RelayPoller};
+use relay::{
+    parse_phone_pairing, tailnet_origin, RelayClient, RelayHistory, RelayLive, RelayPoller,
+};
 use storage::{Preferences, Storage};
 
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +112,7 @@ pub enum Command {
     FactoryReset(String),
     Forget,
     ConfigureRelay { url: String, token: String },
+    PairPhone(String),
     FindRelay,
     SelectRelay(String),
     UseDirectBluetooth,
@@ -475,6 +478,19 @@ impl Worker {
                 self.configure_relay(&url, &token, ipv4).await?;
                 return Ok(());
             }
+            Command::PairPhone(link) => {
+                let (ip, token) = parse_phone_pairing(&link).ok_or_else(|| {
+                    DesktopError::State("Paste the pairing link from Nora on your iPhone".into())
+                })?;
+                let client = RelayClient::phone(ip, &token)?;
+                let probe = client.clone();
+                tokio::task::spawn_blocking(move || probe.check_phone())
+                    .await
+                    .map_err(|_| DesktopError::State("Could not verify the iPhone relay".into()))?
+                    .map_err(DesktopError::State)?;
+                self.save_relay(client, &token).await?;
+                return Ok(());
+            }
             Command::FindRelay => {
                 self.find_relay();
                 return Ok(());
@@ -581,6 +597,7 @@ impl Worker {
             }
             Command::FactoryReset(serial) => self.reset(serial)?,
             Command::ConfigureRelay { .. }
+            | Command::PairPhone(_)
             | Command::FindRelay
             | Command::SelectRelay(_)
             | Command::UseDirectBluetooth => unreachable!(),
@@ -606,6 +623,10 @@ impl Worker {
         ipv4: Option<Ipv4Addr>,
     ) -> Result<(), DesktopError> {
         let client = RelayClient::new(url, token, ipv4)?;
+        self.save_relay(client, token).await
+    }
+
+    async fn save_relay(&mut self, client: RelayClient, token: &str) -> Result<(), DesktopError> {
         self.store
             .configure_relay(&mut self.preferences, &client, token)?;
         self.clear_discovery();

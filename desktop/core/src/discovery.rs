@@ -111,6 +111,45 @@ fn matched_client(origin: &Url, setup: &RelaySetup, ipv4: Option<Ipv4Addr>) -> O
     RelayClient::new(&setup.url, &setup.read_token, ipv4).ok()
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) async fn local_phone_address(phone: Ipv4Addr) -> Option<Ipv4Addr> {
+    phone_address(&local_status().await.ok()?, phone)
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn phone_address(status: &[u8], phone: Ipv4Addr) -> Option<Ipv4Addr> {
+    if !tailnet_ipv4(phone) {
+        return None;
+    }
+    let status: TailnetStatus = serde_json::from_slice(status).ok()?;
+    let local = status
+        .local
+        .filter(|node| status.backend_state == "Running" && node.user_id != 0)?;
+    let local_ip = local
+        .addresses
+        .as_ref()?
+        .iter()
+        .filter_map(|address| address.parse().ok())
+        .find(|address| tailnet_ipv4(*address))?;
+    if local_ip == phone {
+        return None;
+    }
+    status
+        .peers?
+        .values()
+        .any(|peer| {
+            peer.user_id == local.user_id
+                && peer.online
+                && peer.os.eq_ignore_ascii_case("iOS")
+                && peer
+                    .addresses
+                    .iter()
+                    .flatten()
+                    .any(|address| address.parse() == Ok(phone))
+        })
+        .then_some(local_ip)
+}
+
 #[derive(Deserialize)]
 struct TailnetStatus {
     #[serde(rename = "BackendState")]
@@ -129,6 +168,9 @@ struct NodeStatus {
     user_id: u64,
     #[serde(rename = "Online", default)]
     online: bool,
+    #[cfg(any(test, target_os = "linux"))]
+    #[serde(rename = "OS", default)]
+    os: String,
     #[serde(rename = "TailscaleIPs")]
     addresses: Option<Vec<String>>,
 }
@@ -201,6 +243,33 @@ mod tests {
             "https://nora.tailnet.ts.net:8443/"
         );
         assert_eq!(candidates[1].ipv4, Some("100.111.4.5".parse().unwrap()));
+    }
+
+    #[test]
+    fn phone_address_requires_online_ios_peer_with_same_owner() {
+        let status = br#"{
+            "BackendState":"Running",
+            "Self":{"UserID":8,"TailscaleIPs":["100.64.1.1"]},
+            "Peer":{
+                "a":{"UserID":8,"Online":true,"OS":"iOS","TailscaleIPs":["100.64.1.2"]},
+                "b":{"UserID":7,"Online":true,"OS":"iOS","TailscaleIPs":["100.64.1.3"]},
+                "c":{"UserID":8,"Online":false,"OS":"iOS","TailscaleIPs":["100.64.1.4"]},
+                "d":{"UserID":8,"Online":true,"OS":"linux","TailscaleIPs":["100.64.1.5"]}
+            }
+        }"#;
+        assert_eq!(
+            phone_address(status, "100.64.1.2".parse().unwrap()),
+            Some("100.64.1.1".parse().unwrap())
+        );
+        for endpoint in [
+            "100.64.1.1",
+            "100.64.1.3",
+            "100.64.1.4",
+            "100.64.1.5",
+            "192.168.1.7",
+        ] {
+            assert_eq!(phone_address(status, endpoint.parse().unwrap()), None);
+        }
     }
 
     #[test]

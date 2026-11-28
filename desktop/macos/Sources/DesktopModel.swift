@@ -22,6 +22,7 @@ final class DesktopModel {
     private(set) var relayConnected = false
     private(set) var relayHistoryDate: Date?
     private(set) var findingRelays = false
+    private(set) var connectingPhone = false
     private(set) var discoveredRelays: [DiscoveredRelay] = []
     private(set) var relaySearchMessage: String?
     private var relayReadToken: String?
@@ -395,12 +396,55 @@ final class DesktopModel {
         do {
             let candidates = try await DesktopRelayDiscovery.find()
             switch candidates.count {
-            case 0: relaySearchMessage = "No iPhone found. Open Nora on your iPhone and turn on Desktop relay."
+            case 0: relaySearchMessage = "No separate relay is open for pairing."
             case 1: connectRelay(candidates[0])
             default: discoveredRelays = candidates
             }
         } catch {
             relaySearchMessage = error.localizedDescription
+        }
+    }
+
+    func findPhone() async {
+        guard !busy, !connectingPhone, !findingRelays else { return }
+        findingRelays = true
+        relaySearchMessage = nil
+        relaySetupError = nil
+        discoveredRelays = []
+        defer { findingRelays = false }
+        do {
+            let phones = try await DesktopRelayDiscovery.findPhones()
+            if phones.isEmpty {
+                relaySearchMessage = "No iPhone found. Open Nora on your iPhone and turn on sharing in Desktop."
+            } else {
+                let names = phones.formatted(.list(type: .and))
+                relaySearchMessage = "Found \(names). Paste the pairing link from Nora on your iPhone."
+            }
+        } catch {
+            relaySearchMessage = Self.relayMessage(error)
+        }
+    }
+
+    func connectPhone(_ link: String) async -> Bool {
+        guard !busy, !connectingPhone, !findingRelays else { return false }
+        relaySetupError = nil
+        relaySearchMessage = nil
+        guard let setup = DesktopRelaySetup.phoneLink(link),
+              let endpoint = DesktopRelayEndpoint(setup.url), endpoint.isPhone else {
+            relaySetupError = DesktopRelayError.invalidPhoneLink.localizedDescription
+            return false
+        }
+        connectingPhone = true
+        defer { connectingPhone = false }
+        do {
+            _ = try await DesktopRelayClient.shared.fetch("live", endpoint: endpoint, token: setup.readToken)
+            guard !Task.isCancelled, !busy else { return false }
+            return configureRelay(url: setup.url, token: setup.readToken)
+        } catch is CancellationError {
+            return false
+        } catch {
+            relaySetupError = Self.relayMessage(error)
+            return false
         }
     }
 
@@ -460,7 +504,7 @@ final class DesktopModel {
     func configureRelay(url: String, token: String) -> Bool {
         relaySetupError = nil
         guard let endpoint = DesktopRelayEndpoint(url) else {
-            relaySetupError = "Enter the relay's https:// address from your iPhone."
+            relaySetupError = "Enter the separate relay's HTTPS address."
             return false
         }
         let readToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -469,6 +513,10 @@ final class DesktopModel {
               !readToken.contains(where: \.isWhitespace)
         else {
             relaySetupError = "Enter the relay's read token."
+            return false
+        }
+        if endpoint.isPhone, !DesktopRelayEndpoint.isPhoneToken(readToken.isEmpty ? relayReadToken ?? "" : readToken) {
+            relaySetupError = DesktopRelayError.invalidPhoneLink.localizedDescription
             return false
         }
         do {

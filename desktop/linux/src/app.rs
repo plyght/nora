@@ -239,7 +239,7 @@ impl Nora {
         let inputs = Inputs {
             relay_url: cx.new(|cx| {
                 let mut input =
-                    TextInput::new(cx, "https://your-iphone.your-tailnet.ts.net", false);
+                    TextInput::new(cx, "https://your-relay.your-tailnet.ts.net:8443", false);
                 if let Some(url) = &snapshot.relay_url {
                     input.set_text(url, cx);
                 }

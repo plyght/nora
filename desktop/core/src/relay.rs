@@ -63,6 +63,9 @@ fn history_response(
 
 impl RelayClient {
     pub fn new(url: &str, token: &str, ipv4: Option<Ipv4Addr>) -> Result<Self, DesktopError> {
+        if let Some(phone) = Url::parse(url.trim()).ok().as_ref().and_then(phone_origin) {
+            return Self::phone(phone, token);
+        }
         let url = url::Url::parse(url.trim())
             .ok()
             .filter(|url| {
@@ -94,6 +97,63 @@ impl RelayClient {
         })
     }
 
+    pub fn phone(ip: Ipv4Addr, token: &str) -> Result<Self, DesktopError> {
+        if !tailnet_ipv4(ip) || !phone_token(token) {
+            return Err(DesktopError::State("Invalid iPhone pairing link".into()));
+        }
+        Ok(Self {
+            url: format!("http://{ip}:{PHONE_PORT}"),
+            token: token.to_owned(),
+            ipv4: None,
+            agent: phone_agent(ip)?,
+            history_cache: Arc::default(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn check_phone(&self) -> Result<(), String> {
+        let mut response = self
+            .agent
+            .get(&format!("{}/health", self.url))
+            .call()
+            .map_err(|_| phone_unreachable().to_owned())?;
+        if response.status().as_u16() != 200 {
+            return Err(phone_unreachable().to_owned());
+        }
+        let identity: Value = response
+            .body_mut()
+            .with_config()
+            .limit(4096)
+            .read_json()
+            .map_err(|_| phone_unreachable().to_owned())?;
+        if identity.get("service").and_then(Value::as_str) != Some("nora-phone") {
+            return Err(phone_unreachable().to_owned());
+        }
+        let response = self
+            .agent
+            .get(&format!("{}/v1/live", self.url))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .call()
+            .map_err(|_| phone_unreachable().to_owned())?;
+        match response.status().as_u16() {
+            200 | 404 => Ok(()),
+            401 | 403 => Err("Nora rejected the pairing link. Copy it again from your iPhone.".into()),
+            _ => Err(phone_unreachable().to_owned()),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn check_phone(&self) -> Result<(), String> {
+        Err(phone_unreachable().to_owned())
+    }
+
+    fn unavailable(&self) -> String {
+        if self.url.starts_with("http://") {
+            return phone_unreachable().to_owned();
+        }
+        "Could not reach the HTTPS relay".to_owned()
+    }
+
     pub fn with_ipv4(&self, ipv4: Ipv4Addr) -> Result<Self, DesktopError> {
         Self::new(&self.url, &self.token, Some(ipv4))
     }
@@ -117,9 +177,7 @@ impl RelayClient {
         if let Some(tag) = &cached {
             request = request.header("If-None-Match", tag);
         }
-        let mut response = request
-            .call()
-            .map_err(|_| "Could not reach the HTTPS relay".to_owned())?;
+        let mut response = request.call().map_err(|_| self.unavailable())?;
         let status = response.status().as_u16();
         let etag = response
             .headers()
@@ -148,7 +206,7 @@ impl RelayClient {
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("Accept", "application/json")
             .call()
-            .map_err(|_| "Could not reach the HTTPS relay".to_owned())?;
+            .map_err(|_| self.unavailable())?;
         match response.status().as_u16() {
             200 => response
                 .body_mut()
@@ -178,7 +236,92 @@ pub(crate) fn https_agent(timeout: Duration, resolver: Option<RelayResolver>) ->
     }
 }
 
+const PHONE_PORT: u16 = 8743;
 pub(crate) const RELAY_PORT: u16 = 8443;
+
+fn phone_unreachable() -> &'static str {
+    "Could not reach Nora on your iPhone. Keep the app open and check Tailscale on both devices."
+}
+
+fn phone_token(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn parse_phone_pairing(value: &str) -> Option<(Ipv4Addr, String)> {
+    let url = Url::parse(value.trim()).ok()?;
+    if url.scheme() != "nora-phone"
+        || url.host_str() != Some("pair")
+        || !url.path().is_empty()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let mut ipv4 = None;
+    let mut token = None;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "ipv4" if ipv4.is_none() => {
+                ipv4 = Some(
+                    value
+                        .parse::<Ipv4Addr>()
+                        .ok()
+                        .filter(|ip| tailnet_ipv4(*ip))?,
+                );
+            }
+            "token" if token.is_none() && phone_token(&value) => token = Some(value.into_owned()),
+            _ => return None,
+        }
+    }
+    Some((ipv4?, token?))
+}
+
+fn phone_origin(url: &Url) -> Option<Ipv4Addr> {
+    if url.scheme() != "http"
+        || url.port() != Some(PHONE_PORT)
+        || url.path() != "/"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) if tailnet_ipv4(ip) => Some(ip),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn phone_agent(ip: Ipv4Addr) -> Result<ureq::Agent, DesktopError> {
+    Ok(ureq::Agent::with_parts(
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .max_idle_connections(0)
+            .http_status_as_error(false)
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build(),
+        phone::TailnetConnector(ip),
+        ureq::unversioned::resolver::DefaultResolver::default(),
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn phone_agent(_: Ipv4Addr) -> Result<ureq::Agent, DesktopError> {
+    Err(DesktopError::State(
+        "This relay connection requires Linux".into(),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+mod phone;
 
 pub(crate) fn tailnet_ipv4(address: Ipv4Addr) -> bool {
     let [a, b, ..] = address.octets();
@@ -372,6 +515,39 @@ mod tests {
         assert!(cache.lock().unwrap().is_none());
         history_response(200, None, body, &cache).unwrap();
         assert!(cache.lock().unwrap().is_none(), "no ETag, nothing cached");
+    }
+
+    #[test]
+    fn requires_a_tailnet_address_and_one_secret_in_a_phone_pairing_link() {
+        let token = "a1".repeat(32);
+        let link = format!("nora-phone://pair?ipv4=100.64.10.20&token={token}");
+        let ip = "100.64.10.20".parse().unwrap();
+        assert_eq!(parse_phone_pairing(&link), Some((ip, token.clone())));
+        for invalid in [
+            link.replace("100.64.10.20", "192.168.1.20"),
+            link.replace("100.64.10.20", "100.63.10.20"),
+            link.replace("://pair?", "://other?"),
+            link.replace("://pair?", "://pair/?"),
+            link.replace(&token, &token.to_uppercase()),
+            format!("{link}&ipv4=100.64.10.21"),
+            format!("{link}&token={token}"),
+            format!("{link}#fragment"),
+        ] {
+            assert!(parse_phone_pairing(&invalid).is_none());
+        }
+        assert_eq!(
+            phone_origin(&Url::parse("http://100.64.10.20:8743").unwrap()),
+            Some(ip)
+        );
+        for invalid in [
+            "http://100.64.10.20:8443",
+            "http://100.64.10.20:8743/v1",
+            "http://100.64.10.20:8743?extra=1",
+            "http://100.64.10.20.example:8743",
+            "http://192.168.1.20:8743",
+        ] {
+            assert!(phone_origin(&Url::parse(invalid).unwrap()).is_none());
+        }
     }
 
     #[test]

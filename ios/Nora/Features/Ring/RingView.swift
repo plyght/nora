@@ -225,10 +225,14 @@ struct RingView: View {
                 DesktopSharingView()
             } label: {
                 SettingsRow(icon: "desktopcomputer", title: "Share with your desktop",
-                            value: RelayPublisher.shared.configuration == nil ? "Off" : "On")
+                            value: sharingWithDesktop ? "On" : "Off")
             }
         }
         .listRowBackground(Palette.surface)
+    }
+
+    private var sharingWithDesktop: Bool {
+        PhoneRelayHost.shared.isEnabled || RelayPublisher.shared.configuration != nil
     }
 
     // MARK: Data
@@ -239,7 +243,7 @@ struct RingView: View {
         } header: {
             Text("Data")
         } footer: {
-            Text(RelayPublisher.shared.configuration == nil
+            Text(!sharingWithDesktop
                  ? "Stored on this iPhone only. Nora never uploads your health data."
                  : "Stored on this iPhone. Also shared with your desktop. Nora never uploads your health data.")
         }

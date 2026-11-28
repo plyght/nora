@@ -1,5 +1,6 @@
 import Network
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// "Share with your desktop": sends live readings and synced history to Nora on the
@@ -18,6 +19,8 @@ struct DesktopSharingView: View {
     @State private var importing = false
     @State private var scanning = false
     @State private var showManual = false
+    @State private var showExternal = RelayPublisher.shared.configuration != nil
+    @State private var copiedPhoneLink = false
     @State private var confirmStop = false
     @State private var endpoint = RelayPublisher.shared.configuration?.endpoint ?? ""
     @State private var token = ""
@@ -34,50 +37,14 @@ struct DesktopSharingView: View {
     }
 
     private var relay: RelayPublisher { RelayPublisher.shared }
+    private var phoneRelay: PhoneRelayHost { PhoneRelayHost.shared }
 
     var body: some View {
         List {
-            Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(headline).font(NoraFont.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
-                    Text(detail).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
-                }
-                .padding(.vertical, 4)
-                .accessibilityElement(children: .combine)
-                if let error {
-                    Text(error).font(NoraFont.caption).foregroundStyle(Palette.attention)
-                }
-            } footer: {
-                Text("Shares live readings and synced history with Nora on your computer, over your private Tailscale network.")
-            }
-            .listRowBackground(Palette.surface)
-
-            if let configuration = relay.configuration {
-                Section {
-                    LabeledContent("Relay fingerprint") {
-                        Text(configuration.fingerprint)
-                            .font(.system(.body, design: .monospaced))
-                            .foregroundStyle(Palette.textPrimary)
-                            .textSelection(.enabled)
-                    }
-                    .accessibilityElement(children: .combine)
-                    Button("Set up again") {
-                        relay.disable()
-                        target = nil
-                        startDiscovery()
-                    }
-                    .foregroundStyle(Palette.textPrimary)
-                    Button("Stop sharing", role: .destructive) { confirmStop = true }
-                } footer: {
-                    Text("This should match the fingerprint your desktop showed when you paired.")
-                }
+            phoneSection
+            Toggle("Use a separate relay", isOn: $showExternal)
                 .listRowBackground(Palette.surface)
-            } else if let target {
-                pairSection(target)
-            } else {
-                setupSection
-                manualSection
-            }
+            if showExternal { externalRelaySections }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -85,12 +52,16 @@ struct DesktopSharingView: View {
         .font(NoraFont.body)
         .navigationTitle("Desktop")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { if relay.configuration == nil { startDiscovery() } }
+        .onAppear { if showExternal && relay.configuration == nil { startDiscovery() } }
+        .onChange(of: showExternal) { _, enabled in
+            if enabled, relay.configuration == nil { startDiscovery() }
+            if !enabled { browser?.cancel(); browser = nil }
+        }
         .onDisappear { browser?.cancel(); browser = nil }
         .confirmationDialog("Stop sharing with your desktop?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop sharing", role: .destructive) {
                 relay.disable()
-                startDiscovery()
+                if showExternal { startDiscovery() }
             }
         }
         .sheet(isPresented: $scanning) { scannerSheet }
@@ -105,6 +76,91 @@ struct DesktopSharingView: View {
             } catch {
                 self.error = "That setup file couldn't be read."
             }
+        }
+    }
+
+    private var phoneSection: some View {
+        Section {
+            if let link = phoneRelay.pairingLink {
+                Button(copiedPhoneLink ? "Pairing link copied" : "Copy pairing link") {
+                    UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: link]],
+                                                  options: [.expirationDate: Date.now.addingTimeInterval(600)])
+                    copiedPhoneLink = true
+                }
+                Button("Stop sharing from iPhone", role: .destructive) {
+                    phoneRelay.stop()
+                    copiedPhoneLink = false
+                }
+            } else {
+                if let problem = phoneRelay.problem {
+                    Text(problem).foregroundStyle(Palette.attention)
+                }
+                if !phoneRelay.isEnabled || phoneRelay.problem != nil {
+                    Button(phoneRelay.isEnabled ? "Retry sharing" : "Start sharing from iPhone") {
+                        phoneRelay.start()
+                        if phoneRelay.isEnabled { model.prepareDesktopSharing() }
+                    }
+                    .disabled(model.mode != .ring)
+                } else {
+                    ProgressView("Starting sharing…")
+                }
+                if phoneRelay.isEnabled {
+                    Button("Stop sharing from iPhone", role: .destructive) { phoneRelay.stop() }
+                }
+            }
+        } header: {
+            Text("Share from this iPhone")
+        } footer: {
+            Text(phoneRelay.pairingLink == nil
+                 ? "Your ring stays paired to this iPhone. Turn on Tailscale on both devices and keep Nora open here while sharing."
+                 : "Paste the pairing link into Nora on your Mac or Linux device. Keep Nora open on this iPhone. Share the link only with devices you trust.")
+        }
+        .listRowBackground(Palette.surface)
+        .onChange(of: phoneRelay.pairingLink) { _, _ in copiedPhoneLink = false }
+    }
+
+    @ViewBuilder
+    private var externalRelaySections: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headline).font(NoraFont.body.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+                Text(detail).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+            if let error {
+                Text(error).font(NoraFont.caption).foregroundStyle(Palette.attention)
+            }
+        } footer: {
+            Text("Shares live readings and synced history with Nora on your computer, over your private Tailscale network.")
+        }
+        .listRowBackground(Palette.surface)
+
+        if let configuration = relay.configuration {
+            Section {
+                LabeledContent("Relay fingerprint") {
+                    Text(configuration.fingerprint)
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundStyle(Palette.textPrimary)
+                        .textSelection(.enabled)
+                }
+                .accessibilityElement(children: .combine)
+                Button("Set up again") {
+                    relay.disable()
+                    target = nil
+                    startDiscovery()
+                }
+                .foregroundStyle(Palette.textPrimary)
+                Button("Stop sharing", role: .destructive) { confirmStop = true }
+            } footer: {
+                Text("This should match the fingerprint your desktop showed when you paired.")
+            }
+            .listRowBackground(Palette.surface)
+        } else if let target {
+            pairSection(target)
+        } else {
+            setupSection
+            manualSection
         }
     }
 

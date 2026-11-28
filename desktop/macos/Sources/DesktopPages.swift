@@ -1,3 +1,4 @@
+import AppKit
 import Charts
 import SwiftUI
 
@@ -307,7 +308,7 @@ struct LivePage: View {
                     }
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: last?.bpm)
                     .frame(width: 168, height: 168)
-                    .keyframeAnimator(initialValue: 1.0, trigger: model.feed.beatCount) { content, scale in
+                    .keyframeAnimator(initialValue: 1.0, trigger: model.feed.beatCount) { [reduceMotion] content, scale in
                         content.scaleEffect(reduceMotion ? 1 : scale)
                     } keyframes: { _ in
                         CubicKeyframe(1.02, duration: 0.12)
@@ -519,8 +520,8 @@ struct RingPage: View {
     private var signalQuality: String {
         guard let signal = model.signal else { return "–" }
         switch signal {
-        case -60...: return "Strong"
-        case -75 ..< -60: return "Good"
+        case (-60.0)...: return "Strong"
+        case -75.0 ..< -60.0: return "Good"
         default: return "Weak"
         }
     }
@@ -540,6 +541,7 @@ struct RingPage: View {
 @MainActor
 struct DesktopSettings: View {
     @Bindable var model: DesktopModel
+    @State private var phoneLink = ""
     @State private var relayURL = ""
     @State private var relayToken = ""
     @State private var manualSetup = false
@@ -549,10 +551,6 @@ struct DesktopSettings: View {
 
     var body: some View {
         Form {
-            if let relayPairing {
-                DesktopRelayPairingSection(pairing: relayPairing)
-            }
-
             Section {
                 HStack(spacing: 10) {
                     Circle().fill(statusColor).frame(width: 8, height: 8)
@@ -563,23 +561,40 @@ struct DesktopSettings: View {
                         }
                     }
                     Spacer()
-                    if model.findingRelays { ProgressView().controlSize(.small) }
+                    if model.findingRelays || model.connectingPhone { ProgressView().controlSize(.small) }
                     relayButton
                 }
-                ForEach(model.discoveredRelays) { candidate in
+                if !connected || DesktopRelayEndpoint(model.relayURL)?.isPhone != true {
+                    Text("On your iPhone, open Nora’s Desktop settings, start sharing, then copy its pairing link.")
+                        .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                     HStack {
-                        Text(candidate.label)
-                        Spacer()
-                        Button("Connect") { model.connectRelay(candidate) }
+                        SecureField("Pairing link", text: $phoneLink, prompt: Text("Link from Nora on your iPhone"))
+                            .onSubmit { if !phoneLink.isEmpty { connectPhone(phoneLink) } }
+                        if phoneLink.isEmpty {
+                            Button("Paste and connect") {
+                                connectPhone(NSPasteboard.general.string(forType: .string) ?? "")
+                            }
+                        } else {
+                            Button("Connect") { connectPhone(phoneLink) }
+                        }
                     }
+                    .disabled(relaySetupBusy)
                 }
                 if let message = model.relaySetupError ?? model.relaySearchMessage {
                     Text(message).font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
                 }
-                DisclosureGroup("Enter details manually", isExpanded: $manualSetup) {
-                    TextField("Address", text: $relayURL, prompt: Text("https://iphone.example.ts.net"))
+                DisclosureGroup("Use a separate relay", isExpanded: $manualSetup) {
+                    Button("Find relay") { Task { await model.findRelay() } }
+                    ForEach(model.discoveredRelays) { candidate in
+                        HStack {
+                            Text(candidate.label)
+                            Spacer()
+                            Button("Connect") { model.connectRelay(candidate) }
+                        }
+                    }
+                    TextField("Address", text: $relayURL, prompt: Text("https://relay.example.ts.net"))
                     SecureField("Read token", text: $relayToken,
-                                prompt: Text(model.hasSavedRelay ? "Saved" : "From your iPhone"))
+                                prompt: Text(model.hasSavedRelay ? "Saved" : "From your relay"))
                     HStack {
                         Button("Import settings file…", action: model.importRelaySettings)
                         Spacer()
@@ -588,16 +603,21 @@ struct DesktopSettings: View {
                         }
                         .disabled(relayURL.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    if !model.relayURL.isEmpty {
-                        Button("Forget this iPhone…", role: .destructive) { confirmForget = true }
-                    }
                 }
-                .disabled(model.busy)
+                .disabled(relaySetupBusy)
+                if !model.relayURL.isEmpty {
+                    Button("Forget this connection…", role: .destructive) { confirmForget = true }
+                        .disabled(relaySetupBusy)
+                }
             } header: {
-                Text("iPhone relay")
+                Text("iPhone sharing")
             } footer: {
-                Text("Get readings from Nora on your iPhone over Tailscale, instead of connecting to the ring here.")
+                Text("Your iPhone stays connected to the ring. This Mac gets its readings over Tailscale.")
                     .font(NoraFont.caption).foregroundStyle(Palette.textSecondary)
+            }
+
+            if let relayPairing {
+                DesktopRelayPairingSection(pairing: relayPairing)
             }
 
             DesktopMCPSettings()
@@ -614,8 +634,8 @@ struct DesktopSettings: View {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        .confirmationDialog("Forget this iPhone?", isPresented: $confirmForget) {
-            Button("Forget iPhone", role: .destructive, action: model.forgetRelay)
+        .confirmationDialog("Forget this connection?", isPresented: $confirmForget) {
+            Button("Forget connection", role: .destructive, action: model.forgetRelay)
         } message: {
             Text("Nora removes the relay's address and token from this Mac, along with readings it received.")
         }
@@ -623,6 +643,15 @@ struct DesktopSettings: View {
 
     private var connected: Bool {
         model.source == .relay
+    }
+
+    private var relaySetupBusy: Bool {
+        model.busy || model.findingRelays || model.connectingPhone
+    }
+
+    private func connectPhone(_ link: String) {
+        phoneLink = ""
+        Task { _ = await model.connectPhone(link) }
     }
 
     private var statusColor: Color {
@@ -646,12 +675,12 @@ struct DesktopSettings: View {
     @ViewBuilder
     private var relayButton: some View {
         if connected {
-            Button("Disconnect", action: model.disconnectRelay).disabled(model.busy)
+            Button("Disconnect", action: model.disconnectRelay).disabled(relaySetupBusy)
         } else if model.hasSavedRelay {
-            Button("Connect", action: model.connectSavedRelay).disabled(model.busy)
+            Button("Connect", action: model.connectSavedRelay).disabled(relaySetupBusy)
         } else {
-            Button("Find iPhone") { Task { await model.findRelay() } }
-                .disabled(model.busy || model.findingRelays)
+            Button("Find iPhone") { Task { await model.findPhone() } }
+                .disabled(relaySetupBusy)
         }
     }
 }

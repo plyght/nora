@@ -229,11 +229,15 @@ final class RelayPublisher {
     }
 
     func offerLive(bpm: Double?, hrv: Double?, stress: Double?, at date: Date?, state: String) {
-        guard configuration != nil else { return }
+        let host = PhoneRelayHost.shared
+        guard configuration != nil || host.isEnabled else { return }
         // While live is slowed for sleep, only state changes (e.g. "idle") go out.
         if liveSuspended && state == "streaming" { return }
-        pendingLive = LivePayload(bpm: bpm, hrv: hrv, stress: stress,
+        let payload = LivePayload(bpm: bpm, hrv: hrv, stress: stress,
                                   updatedAtMs: Self.milliseconds(date ?? .now), state: state)
+        if host.isEnabled { host.live = try? JSONEncoder().encode(payload) }
+        guard configuration != nil else { return }
+        pendingLive = payload
         sendPendingLiveIfPossible()
         sendPendingHistoryIfPossible()
     }
@@ -266,15 +270,18 @@ final class RelayPublisher {
     /// Queues the synced history for the relay. Called after a successful load with
     /// at least one day; only uploads when the content actually changed.
     func offerHistory(summary: Data, hourlyHR: Data, days: [DayRecord]) async {
-        guard configuration != nil,
-              let payload = await Self.historyPayload(summary: summary, hourlyHR: hourlyHR, days: days),
-              configuration != nil,
-              ![sentHistoryDigest, sendingHistoryDigest, rejectedHistoryDigest, pendingHistory?.digest]
-                .contains(payload.digest) else { return }
+        let host = PhoneRelayHost.shared
+        guard configuration != nil || host.isEnabled,
+              let payload = await Self.historyPayload(summary: summary, hourlyHR: hourlyHR, days: days)
+        else { return }
         guard payload.body.count <= Self.maxHistoryBytes else {
             RingTrace.record("Desktop relay history too large bytes=\(payload.body.count)")
             return
         }
+        if host.isEnabled { host.history = payload.body }
+        guard configuration != nil,
+              ![sentHistoryDigest, sendingHistoryDigest, rejectedHistoryDigest, pendingHistory?.digest]
+                .contains(payload.digest) else { return }
         pendingHistory = payload
         sendPendingHistoryIfPossible()
     }

@@ -397,7 +397,7 @@ impl Nora {
                 } else if relay {
                     "Readings refresh automatically.".into()
                 } else {
-                    "Turn on Desktop sharing in Nora on your iPhone, then find it here.".into()
+                    "In Nora on your iPhone, turn on Desktop sharing and copy its pairing link.".into()
                 }),
             )
             .child(status_value(&t, status.0, status.1)),
@@ -436,15 +436,22 @@ impl Nora {
             buttons.push(
                 button(
                     &t,
-                    "relay-find",
-                    if snapshot.relay_discovering {
-                        "Looking…"
-                    } else {
-                        "Find my iPhone"
-                    },
+                    "relay-paste",
+                    "Paste iPhone pairing link",
                     ButtonKind::Primary,
-                    !snapshot.relay_discovering,
-                    self.click(cx, |this, _, cx| this.command(Command::FindRelay, cx)),
+                    true,
+                    self.click(cx, |this, _, cx| {
+                        match cx.read_from_clipboard().and_then(|item| item.text()) {
+                            Some(link) if !link.trim().is_empty() => {
+                                this.command(Command::PairPhone(link), cx)
+                            }
+                            _ => {
+                                this.message =
+                                    Some("Copy the pairing link from Nora on your iPhone.".into());
+                                cx.notify();
+                            }
+                        }
+                    }),
                 )
                 .into_any_element(),
             );
@@ -479,7 +486,7 @@ impl Nora {
         section = section.child(disclosure(
             &t,
             "relay-manual",
-            "Enter details manually",
+            "Use an external relay",
             open,
             frame.reduce_motion,
             self.click(cx, |this, _, cx| {
@@ -504,8 +511,20 @@ impl Nora {
                     .pb(px(8.0))
                     .child(caption(
                         &t,
-                        "Address and read token from Nora on your iPhone.",
+                        "Connect to a separate HTTPS relay using its address and read token.",
                     ))
+                    .child(div().flex().child(button(
+                        &t,
+                        "relay-find",
+                        if snapshot.relay_discovering {
+                            "Looking…"
+                        } else {
+                            "Find external relay"
+                        },
+                        ButtonKind::Secondary,
+                        !snapshot.relay_discovering,
+                        self.click(cx, |this, _, cx| this.command(Command::FindRelay, cx)),
+                    )))
                     .child(self.inputs.relay_url.clone())
                     .child(self.inputs.relay_token.clone())
                     .child(div().flex().child(button(

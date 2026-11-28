@@ -233,21 +233,32 @@ final class LiveFeed {
         ingest(reading)
     }
 
+    func ingestPassiveReading(bpm value: Double, at date: Date) {
+        guard value.isFinite, (25...230).contains(value), date > (lastReadingAt ?? .distantPast),
+              date <= .now.addingTimeInterval(60) else { return }
+        storeReading(LiveHeartRateReading(date: date, bpm: value, hrv: nil, stress: nil))
+    }
+
     func ingest(_ reading: LiveHeartRateReading) {
         guard last.map({ $0.date < reading.date }) ?? true else { return }
-        store?.record(reading)
-        last = reading
-        readings.append(reading)
-        if readings.count > 900 { readings.removeFirst(readings.count - 900) }
+        storeReading(reading)
         beatCount += 1
         state = .streaming
         guard let staleAfter else { return }
         staleCheck?.cancel()
+        let currentBeatCount = beatCount
         staleCheck = Task { [weak self] in
             do { try await Task.sleep(for: staleAfter) } catch { return }
-            guard let self, self.state == .streaming, self.last?.date == reading.date else { return }
+            guard let self, self.state == .streaming, self.beatCount == currentBeatCount else { return }
             self.state = .waitingForSignal
         }
+    }
+
+    private func storeReading(_ reading: LiveHeartRateReading) {
+        store?.record(reading)
+        last = reading
+        readings.append(reading)
+        if readings.count > 900 { readings.removeFirst(readings.count - 900) }
     }
 }
 
