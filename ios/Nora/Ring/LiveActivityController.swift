@@ -24,6 +24,10 @@ final class LiveActivityController {
             bpm: Int(bpm.rounded()), stress: stress.map { Int($0.rounded()) },
             hrv: hrv.map { Int($0.rounded()) }, streaming: streaming, updated: readingAt)
 
+        // Live Activities outlive the process: after a relaunch (iOS ending Nora in
+        // the background, a restore by the ring) the one already on screen is
+        // adopted rather than joined by a second.
+        if activity == nil || activity?.activityState != .active { adoptRunning() }
         guard let activity else {
             guard streaming else { return }
             let attrs = LiveHeartAttributes(accentHex: finish.accentHex, startedAt: .now)
@@ -63,11 +67,28 @@ final class LiveActivityController {
         Task { await activity.update(.init(state: state, staleDate: .now.addingTimeInterval(120))) }
     }
 
+    /// Keeps exactly one: the newest running activity becomes ours, any others end.
+    private func adoptRunning() {
+        let running = Activity<LiveHeartAttributes>.activities.filter { $0.activityState == .active }
+        let keep = running.max { $0.attributes.startedAt < $1.attributes.startedAt }
+        for extra in running where extra.id != keep?.id {
+            Task { await extra.end(nil, dismissalPolicy: .immediate) }
+        }
+        if activity?.id != keep?.id {
+            activity = keep
+            lastState = keep?.content.state
+            lastPush = .distantPast
+        }
+    }
+
+    /// Ends ours and any others left from an earlier launch.
     func end() {
-        guard let activity else { return }
-        self.activity = nil
+        let all = Activity<LiveHeartAttributes>.activities
+        activity = nil
         lastState = nil
-        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        for activity in all {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 }
 
