@@ -1211,8 +1211,9 @@ fn deviation_from(prior: &[f64], value: f64) -> Option<(f64, usize)> {
 }
 
 /// The ring estimate's share counted as steps until the wearer's own phone hours
-/// calibrate it (see the activity summary).
-const DEFAULT_RING_STEP_SCALE: f64 = 0.5;
+/// calibrate it (see the activity summary): Health's count over the raw estimate
+/// on the first wearer's two full comparable days (3,427 / 8,532 and 1,706 / 3,250).
+const DEFAULT_RING_STEP_SCALE: f64 = 0.44;
 
 /// An hour with at least this many phone steps counts as one the phone was carried.
 const PHONE_CARRIED_STEPS_PER_HOUR: f64 = 50.0;
@@ -3406,7 +3407,7 @@ fn build_summary_from_store(
     // The ring's intensity rises for any movement, not only walking (chores,
     // gestures), so read straight as treadmill cadence it overcounts. Hours with
     // both a carried phone and ring movement calibrate it to the wearer; before 8
-    // such hours exist it is halved (what the first wearer's phone counts showed).
+    // such hours exist DEFAULT_RING_STEP_SCALE applies.
     let (num, den, overlap) = phone_steps_by_hour.iter().fold((0.0, 0.0, 0usize), |acc, (hour, &phone)| {
         match ring_steps_by_hour.get(hour) {
             Some(&ring) if phone >= PHONE_CARRIED_STEPS_PER_HOUR && ring >= 100.0 => {
