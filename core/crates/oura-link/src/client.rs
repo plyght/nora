@@ -105,7 +105,7 @@ const EXT_BATCH_MAX_EVENTS: u16 = 4096;
 /// fresh events on every pass (7 per pass, ~0.2 s apart, bytes_left=0) so "until a
 /// pass is empty" never ends. Stopping here loses nothing: the cursor is persisted
 /// and the next sync resumes from it.
-const MAX_TAIL_PASSES: u32 = 3;
+const MAX_TAIL_PASSES: u32 = 2;
 /// A batch this small after bytes_left=0 is the ring's live tail, not a backlog
 /// (a real backlog comes back in full 255-event legacy batches).
 const TAIL_BATCH_EVENTS: usize = 32;
@@ -138,6 +138,12 @@ impl FeatureStatus {
 pub struct OuraClient<T: Transport> {
     transport: T,
     quiet: Duration,
+    /// Try the extended event drain first. Cleared when the ring reports it
+    /// unsupported, so later drains on this client skip the refused request.
+    extended_history: std::sync::atomic::AtomicBool,
+    /// A `28 01 00` went out since the last drain (the sleep-analysis check is the
+    /// same bytes as the data flush), so the next drain needn't send its own.
+    flushed: std::sync::atomic::AtomicBool,
 }
 
 impl<T: Transport> OuraClient<T> {
@@ -146,7 +152,20 @@ impl<T: Transport> OuraClient<T> {
         Self {
             transport,
             quiet: DEFAULT_QUIET,
+            extended_history: std::sync::atomic::AtomicBool::new(true),
+            flushed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Whether drains start with the extended event request. Callers that know
+    /// the ring refuses it (from an earlier sync) can turn it off up front.
+    pub fn set_extended_history(&self, on: bool) {
+        self.extended_history.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// False once a drain found the extended event request unsupported.
+    pub fn extended_history(&self) -> bool {
+        self.extended_history.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Override the per-request quiet window.
@@ -376,7 +395,8 @@ impl<T: Transport> OuraClient<T> {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let token = (now as u8).wrapping_mul(37).wrapping_add(0xa5);
-        self.request(&protocol::req_sync_time_counter(now, token))
+        // Ends on the ring's `13` reply instead of the 1.5 s quiet window.
+        self.request_tag(&protocol::req_sync_time_counter(now, token), 0x13)
             .await?;
         Ok(())
     }
@@ -460,7 +480,7 @@ impl<T: Transport> OuraClient<T> {
         // Prefer Ring 5's Android-style extended event drain. It falls back to
         // legacy GetEvent if the ring explicitly reports the extended API as
         // unsupported.
-        let mut use_extended = true;
+        let mut use_extended = self.extended_history();
         // A batch is over when the ring's summary packet arrives (0x11 legacy /
         // ext 0x42) — the same terminator the official app waits for. An ext
         // status packet (payload[0]=0x00, "unsupported") also ends the request.
@@ -468,9 +488,18 @@ impl<T: Transport> OuraClient<T> {
             p.tag == 0x11 || (p.tag == 0x2f && matches!(p.payload.first(), Some(0x42) | Some(0x00)))
         };
         // Safety bound against a misbehaving ring that never reports drained.
-        for _ in 0..100_000 {
+        for pass in 0..100_000u32 {
             let batch_started = std::time::Instant::now();
-            let mut packets = self.request_tag(&protocol::req_data_flush(), 0x29).await?;
+            // One flush per drain: it moves the ring's buffered events to flash
+            // before the first read. Repeating it before every batch only added a
+            // round trip (and it is the same `28 01 00` as the sleep-analysis check).
+            let already_flushed =
+                pass == 0 && self.flushed.swap(false, std::sync::atomic::Ordering::Relaxed);
+            let mut packets = if pass == 0 && !already_flushed {
+                self.request_tag(&protocol::req_data_flush(), 0x29).await?
+            } else {
+                Vec::new()
+            };
             if use_extended {
                 let ext = self
                     .request_batch(
@@ -483,6 +512,7 @@ impl<T: Transport> OuraClient<T> {
                     .any(|p| p.tag == 0x2f && p.payload.first().copied() == Some(0x00));
                 if unsupported {
                     use_extended = false;
+                    self.set_extended_history(false);
                     packets.extend(
                         self.request_batch(
                             &protocol::req_get_event(start, 255, -1),
@@ -670,9 +700,13 @@ impl<T: Transport> OuraClient<T> {
 
     /// Trigger the ring's sleep analysis. Returns the `0x29` status byte.
     pub async fn check_sleep_analysis(&self, force: bool) -> Result<u8> {
+        // Ends on the `29` reply instead of the 1.5 s quiet window.
         let packets = self
-            .request(&protocol::req_check_sleep_analysis(force))
+            .request_tag(&protocol::req_check_sleep_analysis(force), 0x29)
             .await?;
+        if !force && protocol::req_check_sleep_analysis(false) == protocol::req_data_flush() {
+            self.flushed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         Self::find(&packets, 0x29)
             .and_then(|p| p.payload.first().copied())
             .ok_or_else(|| Error::Protocol("no sleep-analysis response".into()))

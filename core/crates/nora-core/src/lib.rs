@@ -925,6 +925,10 @@ fn should_rebase_cursor(cursor: u32, events_synced: u32, marker_present: bool) -
     cursor > 0 && events_synced == 0 && !marker_present
 }
 
+/// Serials of rings that answered the extended event request "unsupported".
+static LEGACY_HISTORY_RINGS: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
 fn is_rejected_history_cursor(error: &str) -> bool {
     error.contains("extended history request failed with result code 0xff")
 }
@@ -1222,6 +1226,12 @@ impl RingSession {
         .await;
         drop(commands);
 
+        // A ring that refused the extended event request once refuses it every
+        // time: skip straight to the legacy one for the rest of this app run.
+        if LEGACY_HISTORY_RINGS.lock().unwrap().contains(&serial) {
+            client.set_extended_history(false);
+        }
+
         let inserted = AtomicU32::new(0);
         let db_err: Mutex<Option<SyncError>> = Mutex::new(None);
         progress.on_progress(
@@ -1271,6 +1281,10 @@ impl RingSession {
             }
             Err(error) => return Err(error),
         };
+
+        if !client.extended_history() {
+            LEGACY_HISTORY_RINGS.lock().unwrap().insert(serial.clone());
+        }
 
         if outcome.events_synced == 0 && cursor > 0 && !rejected_cursor_rebased {
             let marker_present = cursor_marker_present(&client, cursor)
