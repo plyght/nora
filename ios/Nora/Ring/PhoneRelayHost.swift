@@ -28,7 +28,7 @@ final class PhoneRelayHost {
         didSet { UserDefaults.standard.set(desktops, forKey: "nora.phoneRelayDesktops") }
     }
     private var lastLivePush = Date.distantPast
-    static let desktopPort: UInt16 = 8744
+    nonisolated static let desktopPort: UInt16 = 8744
     var live: Data?
     var history: Data?
 
