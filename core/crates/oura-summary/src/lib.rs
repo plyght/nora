@@ -609,6 +609,10 @@ struct Night {
     /// Beat-to-beat heart rate (time_ds, bpm) from clean beats, sorted later. Lets
     /// the stager tell a real awakening (heart rate climbs) from turning over in bed.
     beat_hr_t: Vec<(i64, f64)>,
+    /// Optical beats as the ring sent them, per packet: (packet ds, [(ibi ms,
+    /// amplitude)]). Breathing modulates both, which gives a respiratory rate
+    /// when the ring reports none of its own.
+    ppg_beats: Vec<(i64, Vec<(f64, f64)>)>,
     // hr/hrv above were rebuilt from the beat stream (the ring logged no nightly
     // HRV records, e.g. because live mode kept it out of its night pipeline).
     beat_derived: bool,
@@ -1204,6 +1208,135 @@ fn deviation_from(prior: &[f64], value: f64) -> Option<(f64, usize)> {
         .map(|(mean, _)| mean)
         .unwrap_or_else(|| prior.iter().sum::<f64>() / prior.len() as f64);
     Some((((value - baseline) * 10.0).round() / 10.0, prior.len()))
+}
+
+/// Breaths a minute from the optical beat stream, for rings that report no
+/// respiratory rate. Breathing modulates both the beat interval (respiratory sinus
+/// arrhythmia) and the pulse amplitude; in each 2-minute window both are resampled
+/// at 4 Hz, Hann-windowed, and their spectral peak taken in 0.13-0.45 Hz (7.8-27 a
+/// minute, above the ~0.1 Hz blood-pressure rhythm). Only windows where the two
+/// independent signals agree (within 1.2 a minute) count; the night's figure is
+/// their median, and needs 20 such windows.
+fn breath_from_beats(packets: &[(i64, Vec<(f64, f64)>)]) -> Option<f64> {
+    const WINDOW_S: f64 = 120.0;
+    const FS: f64 = 4.0;
+    // Beat times: a packet's timestamp marks its last beat.
+    let mut beats: Vec<(f64, f64, f64)> = Vec::new();
+    let mut sorted: Vec<&(i64, Vec<(f64, f64)>)> = packets.iter().collect();
+    sorted.sort_by_key(|(ds, _)| *ds);
+    for (ds, packet) in sorted {
+        let mut t = *ds as f64 / 10.0;
+        let mut rev = Vec::with_capacity(packet.len());
+        for &(ibi, amp) in packet.iter().rev() {
+            rev.push((t, ibi, amp));
+            t -= ibi / 1000.0;
+        }
+        beats.extend(rev.into_iter().rev());
+    }
+    beats.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if beats.len() < 200 {
+        return None;
+    }
+
+    fn resample(points: &[(f64, f64)]) -> Vec<f64> {
+        let (t0, t1) = (points[0].0, points[points.len() - 1].0);
+        let n = ((t1 - t0) * FS) as usize;
+        let mut out = Vec::with_capacity(n);
+        let mut k = 0usize;
+        for m in 0..n {
+            let tq = t0 + m as f64 / FS;
+            while k + 1 < points.len() && points[k + 1].0 < tq {
+                k += 1;
+            }
+            let (ta, xa) = points[k];
+            let (tb, xb) = points[(k + 1).min(points.len() - 1)];
+            out.push(if tb == ta { xa } else { xa + (xb - xa) * (tq - ta) / (tb - ta) });
+        }
+        // Remove the mean and linear trend.
+        let len = out.len() as f64;
+        let mean = out.iter().sum::<f64>() / len;
+        let mx = (len - 1.0) / 2.0;
+        let den: f64 = (0..out.len()).map(|x| (x as f64 - mx).powi(2)).sum();
+        let slope = (0..out.len()).map(|x| (x as f64 - mx) * (out[x] - mean)).sum::<f64>() / den.max(1e-9);
+        for (x, y) in out.iter_mut().enumerate() {
+            *y -= mean + slope * (x as f64 - mx);
+        }
+        out
+    }
+    fn peak_hz(series: &[f64]) -> f64 {
+        let n = series.len();
+        let tau = 2.0 * std::f64::consts::PI;
+        // Hann-windowed once; each frequency then steps its phasor sample by sample
+        // (one complex multiply, no trig in the loop).
+        let windowed: Vec<f64> = series
+            .iter()
+            .enumerate()
+            .map(|(m, y)| y * (0.5 - 0.5 * (tau * m as f64 / (n as f64 - 1.0)).cos()))
+            .collect();
+        let mut best = (0.0, f64::NEG_INFINITY);
+        for step in 0..=64 {
+            let f = 0.13 + step as f64 * 0.005;
+            let (dc, ds) = ((tau * f / FS).cos(), (tau * f / FS).sin());
+            let (mut c, mut sn) = (1.0f64, 0.0f64);
+            let (mut re, mut im) = (0.0, 0.0);
+            for y in &windowed {
+                re += y * c;
+                im += y * sn;
+                let next_c = c * dc - sn * ds;
+                sn = sn * dc + c * ds;
+                c = next_c;
+            }
+            let power = re * re + im * im;
+            if power > best.1 {
+                best = (f, power);
+            }
+        }
+        best.0
+    }
+
+    let mut rates = Vec::new();
+    let (first, last) = (beats[0].0, beats[beats.len() - 1].0);
+    let mut start = first;
+    let mut lo = 0usize;
+    while start + WINDOW_S < last {
+        while lo < beats.len() && beats[lo].0 < start {
+            lo += 1;
+        }
+        let mut hi = lo;
+        while hi < beats.len() && beats[hi].0 < start + WINDOW_S {
+            hi += 1;
+        }
+        start += WINDOW_S / 2.0;
+        let window = &beats[lo..hi];
+        let good: Vec<_> = window
+            .iter()
+            .filter(|b| b.2 > 0.0 && (400.0..=1600.0).contains(&b.1))
+            .collect();
+        if (window.len() as f64) < WINDOW_S * 0.6 || good.len() * 10 < window.len() * 9 {
+            continue;
+        }
+        let mut ibis: Vec<f64> = good.iter().map(|b| b.1).collect();
+        ibis.sort_by(|a, b| a.total_cmp(b));
+        let median = ibis[ibis.len() / 2];
+        let clean: Vec<_> = good.into_iter().filter(|b| (b.1 - median).abs() < 0.2 * median).collect();
+        if (clean.len() as f64) < WINDOW_S * 0.6 {
+            continue;
+        }
+        let interval: Vec<(f64, f64)> = clean.iter().map(|b| (b.0, b.1)).collect();
+        let amplitude: Vec<(f64, f64)> = clean.iter().map(|b| (b.0, b.2)).collect();
+        let (a, b) = (resample(&interval), resample(&amplitude));
+        if a.len() < 120 || b.len() < 120 {
+            continue;
+        }
+        let (fa, fb) = (peak_hz(&a), peak_hz(&b));
+        if (fa - fb).abs() <= 0.02 {
+            rates.push((fa + fb) / 2.0 * 60.0);
+        }
+    }
+    if rates.len() < 20 {
+        return None;
+    }
+    median_of(&rates).map(|r| (r * 10.0).round() / 10.0)
 }
 
 /// Median beat-to-beat heart rate in `[from, to)` ds; None under 10 beats.
@@ -2488,12 +2621,15 @@ fn build_summary_from_store(
                 }
                 // Zero amplitude marks a beat the ring could not see.
                 if let (Some(ibis), Some(amps)) = (v["ibi_ms"].as_array(), v["amplitude"].as_array()) {
+                    let mut packet = Vec::with_capacity(ibis.len());
                     for (ibi, amp) in ibis.iter().zip(amps) {
                         let (Some(ibi), Some(amp)) = (ibi.as_f64(), amp.as_f64()) else { continue };
+                        packet.push((ibi, amp));
                         if amp > 0.0 && (400.0..=1600.0).contains(&ibi) {
                             night.beat_hr_t.push((*ds, 60_000.0 / ibi));
                         }
                     }
+                    night.ppg_beats.push((*ds, packet));
                 }
             }
             "green_ibi_quality_event" => {
@@ -2892,7 +3028,16 @@ fn build_summary_from_store(
         let raw_mean_hrv = mean(&nt.rmssd);
         let night_rhr = raw_lowest_hr.map(|x| x.round());
         let night_hrv = raw_mean_hrv.map(|x| x.round());
-        let night_breath = median_of(&nt.breath);
+        let ring_breath = median_of(&nt.breath);
+        let beat_breath = if ring_breath.is_none() { breath_from_beats(&nt.ppg_beats) } else { None };
+        let breath_source = if ring_breath.is_some() {
+            Some("ring")
+        } else if beat_breath.is_some() {
+            Some("beats")
+        } else {
+            None
+        };
+        let night_breath = ring_breath.or(beat_breath);
         let is_main_sleep = (nt.end_ds - nt.start_ds) >= sleep_score::MIN_BASELINE_SLEEP_DS;
         let rhr_baseline = if is_main_sleep {
             let priors: Vec<f64> = prior_main_rhr
@@ -3047,6 +3192,7 @@ fn build_summary_from_store(
             "breath_rate": night_breath.map(|b| (b * 10.0).round() / 10.0),
         });
         night_json["temp_source"] = json!(temp_source);
+        night_json["breath_source"] = json!(breath_source);
         // Under MIN_BASELINE_NIGHTS the deviation is early: say how many nights it rests on.
         night_json["temp_baseline_nights"] = json!(temp_baseline_nights);
         night_json["heart_rate_source"] = json!(plot_hr_source);
@@ -3583,6 +3729,29 @@ mod tests {
             .unwrap();
         assert_eq!(latest["temp_delta"].as_f64(), Some(0.8), "{latest}");
         assert_eq!(latest["temp_source"], "periodic");
+    }
+
+    #[test]
+    fn breathing_rate_comes_from_beats_when_the_ring_sends_none() {
+        // 40 min of beats at ~60 bpm whose interval and amplitude both swing at
+        // 0.25 Hz: 15 breaths a minute.
+        let mut packets = Vec::new();
+        let mut t = 0.0f64;
+        let mut packet = Vec::new();
+        while t < 2_400.0 {
+            let phase = 2.0 * std::f64::consts::PI * 0.25 * t;
+            let ibi = 1000.0 + 60.0 * phase.sin();
+            let amp = 600.0 + 120.0 * phase.sin();
+            t += ibi / 1000.0;
+            packet.push((ibi, amp));
+            if packet.len() == 6 {
+                packets.push(((t * 10.0).round() as i64, std::mem::take(&mut packet)));
+            }
+        }
+        let rate = breath_from_beats(&packets).expect("a rate");
+        assert!((rate - 15.0).abs() <= 0.6, "{rate}");
+        // A few seconds of beats is not enough to call a rate.
+        assert!(breath_from_beats(&packets[..10]).is_none(), "too few beats");
     }
 
     #[test]
