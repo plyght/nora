@@ -1193,6 +1193,19 @@ pub fn stage_night_from_signals(
     stage_night_from_signals_with_beats(start_ds, end_ds, hr_t, hrv_t, motion_t, &[])
 }
 
+/// A night's deviation from the nights before it. Three or more nights give the
+/// settled baseline; with one or two the deviation is still given, flagged as early
+/// (rather than shown as nothing). Returns (delta, nights in the baseline).
+fn deviation_from(prior: &[f64], value: f64) -> Option<(f64, usize)> {
+    if prior.is_empty() {
+        return None;
+    }
+    let baseline = sleep_score::causal_baseline(prior)
+        .map(|(mean, _)| mean)
+        .unwrap_or_else(|| prior.iter().sum::<f64>() / prior.len() as f64);
+    Some((((value - baseline) * 10.0).round() / 10.0, prior.len()))
+}
+
 /// Median beat-to-beat heart rate in `[from, to)` ds; None under 10 beats.
 fn beat_hr_median(beats: &[(i64, f64)], from: i64, to: i64) -> Option<f64> {
     let lo = beats.partition_point(|&(ds, _)| ds < from);
@@ -2908,8 +2921,7 @@ fn build_summary_from_store(
                 .take(14)
                 .map(|(_, value)| *value)
                 .collect();
-            let (baseline, _) = sleep_score::causal_baseline(&prior)?;
-            Some(((temperature - baseline) * 10.0).round() / 10.0)
+            deviation_from(&prior, temperature)
         });
         // ≥ 4 readings ≈ 2 h of the night.
         let period_temperature =
@@ -2922,8 +2934,7 @@ fn build_summary_from_store(
                 .take(14)
                 .map(|(_, value)| *value)
                 .collect();
-            let (baseline, _) = sleep_score::causal_baseline(&prior)?;
-            Some(((temperature - baseline) * 10.0).round() / 10.0)
+            deviation_from(&prior, temperature)
         });
         let temp_source = if temperature_delta.is_some() {
             Some("nightly")
@@ -2932,7 +2943,10 @@ fn build_summary_from_store(
         } else {
             None
         };
-        let temperature_delta = temperature_delta.or(period_delta);
+        let (temperature_delta, temp_baseline_nights) = match temperature_delta.or(period_delta) {
+            Some((delta, nights)) => (Some(delta), Some(nights)),
+            None => (None, None),
+        };
         if nt.end_ds - nt.start_ds >= sleep_score::MIN_BASELINE_SLEEP_DS {
             if let (Some(day), Some(temperature)) = (&wake_ymd, skin_temperature) {
                 prior_skin_temperatures.entry(day.clone()).or_insert(temperature);
@@ -3030,6 +3044,8 @@ fn build_summary_from_store(
             "breath_rate": night_breath.map(|b| (b * 10.0).round() / 10.0),
         });
         night_json["temp_source"] = json!(temp_source);
+        // Under MIN_BASELINE_NIGHTS the deviation is early: say how many nights it rests on.
+        night_json["temp_baseline_nights"] = json!(temp_baseline_nights);
         night_json["heart_rate_source"] = json!(plot_hr_source);
         night_json["stages_5min"] = json!(stages_5min);
         night_json["stages_t0_unix"] = json!(stages_t0_unix);
@@ -4462,7 +4478,11 @@ mod tests {
         let nights_before = sum_before["nights"].as_array().unwrap();
         assert_eq!(nights_before.len(), 5);
         assert_eq!(nights_before[0]["temp_delta"], json!(0.8));
-        assert!(nights_before[1]["temp_delta"].is_null());
+        // Two prior main nights (34.0, 34.4; the 39 °C nap excluded): an early
+        // deviation, flagged by how many nights it rests on.
+        assert_eq!(nights_before[1]["temp_delta"], json!(0.6));
+        assert_eq!(nights_before[1]["temp_baseline_nights"], json!(2));
+        assert_eq!(nights_before[0]["temp_baseline_nights"], json!(3));
         let night3_before = &nights_before[0]["sleep_score"];
         let night2_before = &nights_before[1]["sleep_score"];
 

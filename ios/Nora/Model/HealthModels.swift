@@ -57,6 +57,8 @@ nonisolated struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     let averageHRV: Double?
     let temperatureDelta: Double?
     let respiratoryRate: Double?
+    /// Nights the temperature baseline rests on; under 3 it is an early reading.
+    var temperatureBaselineNights: Int? = nil
     let spo2: Double?
     /// Score straight from the core when it computed one.
     let coreScore: Int?

@@ -238,14 +238,22 @@ struct VitalsGrid: View {
             }
             GridRow {
                 MetricTile(metric: .temperature, label: "Temperature", value: Format.temperatureDelta(day.temperatureDelta),
-                           unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta), footnote: day.temperatureDelta == nil ? "Ready after 4 nights"
-                               : snapshot.hasPersonalBaseline ? "vs. your baseline" : "vs. recent nights",
+                           unit: Preferences.temperature.symbol, series: snapshot.trend(\.temperatureDelta), footnote: Self.temperatureFootnote(day, personal: snapshot.hasPersonalBaseline),
                            vital: .temperature, day: day)
                 MetricTile(metric: .oxygen, label: "Blood oxygen", value: Format.number(day.spo2), unit: "%",
                            series: snapshot.trend(\.spo2), footnote: "Average overnight",
                            vital: .spo2, day: day)
             }
         }
+    }
+
+    /// Temperature is a deviation from your own nights: say how settled it is.
+    static func temperatureFootnote(_ day: DayRecord, personal: Bool) -> String {
+        guard day.temperatureDelta != nil else { return "Ready after your next night" }
+        if let nights = day.night?.temperatureBaselineNights, nights < 3 {
+            return nights == 1 ? "Early: vs. 1 night" : "Early: vs. \(nights) nights"
+        }
+        return personal ? "vs. your baseline" : "vs. recent nights"
     }
 
     private func footnote(_ value: Double?, _ base: Double, _ unit: String) -> String {

@@ -138,6 +138,7 @@ nonisolated enum SummaryAdapter {
             restingHR: num(j["rhr"]), averageHRV: num(j["hrv_ms"]),
             temperatureDelta: num(j["temp_delta"]),
             respiratoryRate: num(j["breath_rate"]),
+            temperatureBaselineNights: num(j["temp_baseline_nights"]).map { Int($0) },
             spo2: num(j["spo2_mean"]) ?? num(j["spo2_pct"]) ?? num(j["spo2"]),
             coreScore: score.map { Int($0) },
             stagingComplete: j["staging_complete"] as? Bool,
