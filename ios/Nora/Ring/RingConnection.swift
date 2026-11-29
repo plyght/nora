@@ -161,6 +161,14 @@ final class RingConnection {
     }
     /// When the pending sync was first asked for; drives the live-not-ready fallback.
     private var syncRequestedAt: ContinuousClock.Instant?
+    /// When the running history sync last made progress (started, or a progress
+    /// report). A sync riding on live that stops moving is abandoned (see
+    /// `historyStallTimeout`).
+    private var syncProgressAt: ContinuousClock.Instant?
+    /// A history sync alongside live with no progress for this long has stalled
+    /// (the ring answers live but not the history fetch): live is dropped and the
+    /// sync runs the plain way, as when live never comes up.
+    static let historyStallTimeout: Duration = .seconds(40)
     /// Set when live never reached "ready" in time for a requested sync: the live
     /// session is cancelled and the loop runs a plain sync on the open link instead.
     private var liveFallbackToSync = false
@@ -329,7 +337,9 @@ final class RingConnection {
                             let session = RingSession(writer: sessions.writer)
                             await sessions.begin(session)
                             syncSession = session
+                            let stallWatch = watchForStall(session)
                             defer {
+                                stallWatch.cancel()
                                 syncSession = nil
                                 finishWaiters()
                             }
@@ -365,7 +375,9 @@ final class RingConnection {
                             let session = RingSession(writer: sessions.writer)
                             await sessions.begin(session)
                             syncSession = session
+                            let stallWatch = watchForStall(session)
                             defer {
+                                stallWatch.cancel()
                                 syncSession = nil
                                 finishWaiters()
                             }
@@ -519,8 +531,16 @@ final class RingConnection {
         guard let loop, !loop.isCancelled, liveAllowed, liveSession === session,
               syncRequested, syncSession == nil else { return }
         syncSession = session
+        // If it stops moving, give up on syncing alongside live: drop live and sync
+        // the plain way.
+        let stallWatch = watchForStall(session) { [weak self] in
+            RingTrace.record("History sync stalled alongside live; syncing without live")
+            self?.syncRequested = true
+            self?.liveFallbackToSync = true
+        }
         syncTask = Task {
             defer {
+                stallWatch.cancel()
                 syncTask = nil
                 syncSession = nil
                 finishWaiters()
@@ -542,6 +562,7 @@ final class RingConnection {
         let meter = SyncMeter.shared
         let startingBeats = feed?.beatCount
         syncRequested = false
+        syncProgressAt = .now
         meter.begin()
         RingTrace.record("History sync started")
         defer { meter.end() }
@@ -550,6 +571,7 @@ final class RingConnection {
             dbPath: RingService.databaseURL.path, keyHex: key,
             progress: ProgressBridge { [weak self, weak session] stage, _, events in
                 guard let self, let session, self.syncSession === session else { return }
+                self.syncProgressAt = .now
                 meter.report(stage: stage, events: events)
                 guard stage == "sync", events > 0 else { return }
                 self.phase = .syncing("Syncing \(events.formatted())")
@@ -576,6 +598,26 @@ final class RingConnection {
         features.map { f in
             "\(f.feature):\(f.mode)/\(f.subscription)\(f.enabledByNora ? "+enabled" : "")\(f.restedByNora ? "+rested" : "")"
         }.joined(separator: " ")
+    }
+
+    /// Cancels `session` when its history sync makes no progress for
+    /// `historyStallTimeout`, after `onStall`. A cancelled plain sync throws, so the
+    /// loop reconnects and tries again rather than spinning forever.
+    private func watchForStall(_ session: RingSession, onStall: @escaping () -> Void = {}) -> Task<Void, Never> {
+        syncProgressAt = .now
+        return Task { [weak self, weak session] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5), tolerance: .seconds(1)) } catch { return }
+                guard let self, let session, self.syncSession === session,
+                      let at = self.syncProgressAt else { return }
+                if ContinuousClock.now - at >= Self.historyStallTimeout {
+                    RingTrace.record("History sync made no progress for \(Self.historyStallTimeout)")
+                    onStall()
+                    session.cancel(reason: "history stalled")
+                    return
+                }
+            }
+        }
     }
 
     private func finishWaiters() {
