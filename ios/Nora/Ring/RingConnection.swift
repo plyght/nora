@@ -688,6 +688,8 @@ final class LinkHandover {
             RingTrace.record("Session handover after \(Int((ContinuousClock.now - started) / .milliseconds(1)))ms")
         }
         used = true
+        // The ring has hung up just after a session switch: log its setup frames.
+        RingTrace.traceFrames(for: 4)
         slot.set(session)
     }
 }

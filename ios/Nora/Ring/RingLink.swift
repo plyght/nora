@@ -62,12 +62,19 @@ nonisolated enum RingTrace {
     private static let maxBytes: UInt64 = 512 * 1024
     private static let frameLock = NSLock()
     nonisolated(unsafe) private static var framesOn = false
+    nonisolated(unsafe) private static var framesUntil = Date.distantPast
 
-    /// While on (a history sync), every frame written and every control frame
-    /// received goes in the trace, so a stalled sync shows what the ring answered.
+    /// While on (a history sync, or the first seconds of any session), every
+    /// frame written and every control frame received goes in the trace, so a
+    /// stall or a hang-up shows what the ring was last told and answered.
     static var tracesFrames: Bool {
-        get { frameLock.withLock { framesOn } }
+        get { frameLock.withLock { framesOn || Date.now < framesUntil } }
         set { frameLock.withLock { framesOn = newValue } }
+    }
+
+    /// Traces frames for the next `seconds` (a session's setup).
+    static func traceFrames(for seconds: TimeInterval) {
+        frameLock.withLock { framesUntil = max(framesUntil, Date.now + seconds) }
     }
 
     static func frame(_ direction: String, _ data: Data) {
@@ -77,6 +84,7 @@ nonisolated enum RingTrace {
     }
     #else
     static var tracesFrames: Bool { get { false } set {} }
+    static func traceFrames(for seconds: TimeInterval) {}
     static func frame(_ direction: String, _ data: Data) {}
     #endif
 }
@@ -872,7 +880,8 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         }
         rssiWaiting.forEach { $0.resume(returning: nil) }
         frameCont?.finish()
-        RingTrace.record("BLE link closed error=\(RingTrace.error(error)) pendingWrites=\(pendingWrites.count)")
+        let pendingHead = pendingWrites.first.map { " pending=" + $0.data.prefix(16).map { String(format: "%02x", $0) }.joined() } ?? ""
+        RingTrace.record("BLE link closed error=\(RingTrace.error(error)) pendingWrites=\(pendingWrites.count)\(pendingHead)")
     }
 }
 
