@@ -592,6 +592,9 @@ struct Night {
     temp: Vec<f64>,
     temp_start_ds: Option<i64>,
     temp_end_ds: Option<i64>,
+    /// The ring's 30-minute skin readings (`temp_period`) inside the night. Logged
+    /// even when the night pipeline (and `sleep_temp_event`) never ran.
+    period_temp: Vec<f64>,
     spo2: Vec<f64>,
     motion: Vec<f64>,
     // timestamped (time_ds, value) HRV/HR samples for stage-resolved autonomics — the
@@ -2581,6 +2584,18 @@ fn build_summary_from_store(
                     nights[idx].spo2.extend(pcts);
                 }
             }
+            "temp_period" => {
+                let night = &mut nights[idx];
+                if !(night.start_ds..=night.end_ds).contains(ds) {
+                    continue;
+                }
+                // Below 30 °C the ring is off the finger (ambient), not skin.
+                if let Some(a) = v["temps_c"].as_array() {
+                    night.period_temp.extend(
+                        a.iter().filter_map(|x| x.as_f64()).filter(|c| (30.0..=40.0).contains(c)),
+                    );
+                }
+            }
             "spo2_event" => {
                 // Rings that work out SpO2 themselves (Gen 3, fw 1.x) send percents
                 // directly instead of `spo2_r_pi_event` ratios. Zero / out-of-range
@@ -2744,6 +2759,9 @@ fn build_summary_from_store(
     // (wake date, biomarkers) per night, oldest first — the Symptom Radar input.
     let mut nightly_biomarkers: Vec<(String, symptoms::NightBiomarkers)> = Vec::new();
     let mut prior_skin_temperatures = std::collections::BTreeMap::<String, f64>::new();
+    // Same, from the 30-minute readings: a separate baseline, since that estimator
+    // sits ~1 °C apart from the nightly one and the two must never be mixed.
+    let mut prior_period_temperatures = std::collections::BTreeMap::<String, f64>::new();
     // Causal personal baselines for the sleep score's physiology component: for each
     // main sleep (>= MIN_BASELINE_SLEEP_DS), only strictly preceding main-sleep nights
     // (`end_unix <= start_unix`) in resolved chronological order may contribute. Naps
@@ -2893,9 +2911,34 @@ fn build_summary_from_store(
             let (baseline, _) = sleep_score::causal_baseline(&prior)?;
             Some(((temperature - baseline) * 10.0).round() / 10.0)
         });
+        // ≥ 4 readings ≈ 2 h of the night.
+        let period_temperature =
+            (nt.period_temp.len() >= 4).then(|| median_of(&nt.period_temp)).flatten();
+        let period_delta = wake_ymd.as_ref().and_then(|day| {
+            let temperature = period_temperature?;
+            let prior: Vec<f64> = prior_period_temperatures
+                .range(..day.clone())
+                .rev()
+                .take(14)
+                .map(|(_, value)| *value)
+                .collect();
+            let (baseline, _) = sleep_score::causal_baseline(&prior)?;
+            Some(((temperature - baseline) * 10.0).round() / 10.0)
+        });
+        let temp_source = if temperature_delta.is_some() {
+            Some("nightly")
+        } else if period_delta.is_some() {
+            Some("periodic")
+        } else {
+            None
+        };
+        let temperature_delta = temperature_delta.or(period_delta);
         if nt.end_ds - nt.start_ds >= sleep_score::MIN_BASELINE_SLEEP_DS {
             if let (Some(day), Some(temperature)) = (&wake_ymd, skin_temperature) {
                 prior_skin_temperatures.entry(day.clone()).or_insert(temperature);
+            }
+            if let (Some(day), Some(temperature)) = (&wake_ymd, period_temperature) {
+                prior_period_temperatures.entry(day.clone()).or_insert(temperature);
             }
         }
         // The official app's main hypnogram: the 30 s stages folded into 5-minute
@@ -2986,6 +3029,7 @@ fn build_summary_from_store(
             }) } else { Value::Null },
             "breath_rate": night_breath.map(|b| (b * 10.0).round() / 10.0),
         });
+        night_json["temp_source"] = json!(temp_source);
         night_json["heart_rate_source"] = json!(plot_hr_source);
         night_json["stages_5min"] = json!(stages_5min);
         night_json["stages_t0_unix"] = json!(stages_t0_unix);
@@ -3466,6 +3510,58 @@ mod tests {
         assert!(woke(&roused), "a movement with a climbing pulse is a brief awakening");
         let no_beats = stage_night_from_signals(start_ds, end_ds, &hr_t, &hrv_t, &motion_t);
         assert!(woke(&no_beats), "without beats, movement alone decides (as before)");
+    }
+
+    #[test]
+    fn nights_without_sleep_temperature_use_their_30_minute_readings() {
+        // A night the ring's night pipeline skipped still logs temp_period every
+        // 30 min; its deviation comes from a baseline of the same readings.
+        let dir = std::env::temp_dir().join(format!("oura-sum-ptemp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ptemp.db");
+        let _ = std::fs::remove_file(&db);
+        {
+            let _ = Store::open(&db).unwrap();
+        }
+        let base_unix = 1_785_000_000_i64;
+        let day_ds = 864_000_i64;
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let put = |tag: i64, name: &str, ds: i64, json: String, cap: i64| {
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, X'00', ?4, ?5)",
+                rusqlite::params![tag, name, ds, json, cap],
+            )
+            .unwrap();
+        };
+        put(66, "time_sync", 1000, format!("{{\"unix_time\":{base_unix}}}"), base_unix);
+        for (night, temp) in [35.0, 35.1, 35.2, 35.9].into_iter().enumerate() {
+            let night = night as i64;
+            let start = 10_000 + night * day_ds;
+            let end = start + 8 * 36_000;
+            let cap = base_unix + (night + 1) * 86_400;
+            put(93, "hrv_event", start + 3000, r#"{"hr_bpm":[55],"rmssd_ms":[50],"interval_min":5}"#.into(), cap);
+            for k in 0..12 {
+                put(105, "temp_period", start + 1_000 + k * 18_000 / 2, format!("{{\"temps_c\":[{temp}]}}"), cap);
+            }
+            put(105, "temp_period", start + 2_000, r#"{"temps_c":[24.5]}"#.into(), cap); // off-finger
+            put(
+                118,
+                "bedtime_period",
+                end,
+                format!("{{\"bedtime_start_ds\":{start},\"bedtime_end_ds\":{end},\"duration_hours\":8.0}}"),
+                cap,
+            );
+        }
+        drop(conn);
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        let nights = summary["nights"].as_array().unwrap();
+        let latest = nights
+            .iter()
+            .max_by_key(|n| n["end_unix"].as_i64().unwrap_or(0))
+            .unwrap();
+        assert_eq!(latest["temp_delta"].as_f64(), Some(0.8), "{latest}");
+        assert_eq!(latest["temp_source"], "periodic");
     }
 
     #[test]
