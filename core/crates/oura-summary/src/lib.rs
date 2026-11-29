@@ -603,6 +603,9 @@ struct Night {
     // Good-quality inter-beat intervals (ms) per packet; None marks a rejected beat
     // so successive differences never bridge a gap.
     in_bed_ibi: std::collections::BTreeMap<i64, Vec<Option<f64>>>,
+    /// Beat-to-beat heart rate (time_ds, bpm) from clean beats, sorted later. Lets
+    /// the stager tell a real awakening (heart rate climbs) from turning over in bed.
+    beat_hr_t: Vec<(i64, f64)>,
     // hr/hrv above were rebuilt from the beat stream (the ring logged no nightly
     // HRV records, e.g. because live mode kept it out of its night pipeline).
     beat_derived: bool,
@@ -1184,6 +1187,32 @@ pub fn stage_night_from_signals(
     hrv_t: &[(i64, f64)],
     motion_t: &[(i64, f64)],
 ) -> Vec<i64> {
+    stage_night_from_signals_with_beats(start_ds, end_ds, hr_t, hrv_t, motion_t, &[])
+}
+
+/// Median beat-to-beat heart rate in `[from, to)` ds; None under 10 beats.
+fn beat_hr_median(beats: &[(i64, f64)], from: i64, to: i64) -> Option<f64> {
+    let lo = beats.partition_point(|&(ds, _)| ds < from);
+    let hi = beats.partition_point(|&(ds, _)| ds < to);
+    let values: Vec<f64> = beats[lo..hi].iter().map(|&(_, bpm)| bpm).collect();
+    (values.len() >= 10).then(|| median_of(&values)).flatten()
+}
+
+/// How far heart rate must climb after a movement for it to count as waking up.
+/// Turning over in bed moves the ring but leaves the pulse where it was.
+const AROUSAL_HR_RISE_BPM: f64 = 5.0;
+
+/// [`stage_night_from_signals`], with the night's beat-to-beat heart rate (sorted
+/// by time). With beats, a movement only paints a brief awakening when the pulse
+/// rises with it; without enough beats around it, movement alone decides.
+pub fn stage_night_from_signals_with_beats(
+    start_ds: i64,
+    end_ds: i64,
+    hr_t: &[(i64, f64)],
+    hrv_t: &[(i64, f64)],
+    motion_t: &[(i64, f64)],
+    beats: &[(i64, f64)],
+) -> Vec<i64> {
     if end_ds <= start_ds {
         return Vec::new();
     }
@@ -1299,6 +1328,15 @@ pub fn stage_night_from_signals(
         let hi_n = (i + 5).min(wake_end);
         let near_mo: f64 = epoch_mo[lo_n..hi_n].iter().sum();
         if epoch_mo[i] >= 8.0 || (epoch_mo[i] >= 5.0 && near_mo >= 10.0) {
+            let at = start_ds + (((i as f64) + 0.5) * epoch_ds).round() as i64;
+            // 5 → 1 min before the movement against the 2 min after it.
+            let before = beat_hr_median(beats, at - 3_000, at - 600);
+            let after = beat_hr_median(beats, at, at + 1_200);
+            if let (Some(before), Some(after)) = (before, after) {
+                if after - before < AROUSAL_HR_RISE_BPM {
+                    continue; // turned over, stayed asleep
+                }
+            }
             let lo = i.saturating_sub(1).max(onset);
             let hi = (i + 2).min(wake_end);
             for cell in &mut stages[lo..hi] {
@@ -2424,10 +2462,34 @@ fn build_summary_from_store(
             Err(_) => continue,
         };
         match n {
+            "ibi_and_amplitude_event" => {
+                let night = &mut nights[idx];
+                if !(night.start_ds..=night.end_ds).contains(ds) {
+                    continue;
+                }
+                // Zero amplitude marks a beat the ring could not see.
+                if let (Some(ibis), Some(amps)) = (v["ibi_ms"].as_array(), v["amplitude"].as_array()) {
+                    for (ibi, amp) in ibis.iter().zip(amps) {
+                        let (Some(ibi), Some(amp)) = (ibi.as_f64(), amp.as_f64()) else { continue };
+                        if amp > 0.0 && (400.0..=1600.0).contains(&ibi) {
+                            night.beat_hr_t.push((*ds, 60_000.0 / ibi));
+                        }
+                    }
+                }
+            }
             "green_ibi_quality_event" => {
                 let night = &mut nights[idx];
                 if !(night.start_ds..=night.end_ds).contains(ds) {
                     continue;
+                }
+                if let (Some(ibis), Some(quality)) = (v["ibi_ms"].as_array(), v["quality"].as_array()) {
+                    for (ibi, q) in ibis.iter().zip(quality) {
+                        if let Some(ibi) = ibi.as_f64() {
+                            if q.as_i64() == Some(1) && (400.0..=1600.0).contains(&ibi) {
+                                night.beat_hr_t.push((*ds, 60_000.0 / ibi));
+                            }
+                        }
+                    }
                 }
                 let beats: Vec<_> = v["hr_bpm"]
                     .as_array()
@@ -2631,8 +2693,11 @@ fn build_summary_from_store(
         if !existing.is_empty() && known * 10 >= existing.len() * 8 {
             continue; // the ring's own staging covers the night
         }
-        let estimated =
-            stage_night_from_signals(nt.start_ds, nt.end_ds, hr_input, &nt.hrv_t, &nt.motion_t);
+        let mut beats = nt.beat_hr_t.clone();
+        beats.sort_by_key(|&(ds, _)| ds);
+        let estimated = stage_night_from_signals_with_beats(
+            nt.start_ds, nt.end_ds, hr_input, &nt.hrv_t, &nt.motion_t, &beats,
+        );
         if estimated.is_empty() {
             continue;
         }
@@ -3374,6 +3439,34 @@ fn build_summary_from_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_over_is_not_waking_up_unless_the_pulse_climbs() {
+        // 8 h night, steady 55 bpm, one 10 s movement in the middle.
+        let start_ds = 100_000i64;
+        let end_ds = start_ds + 960 * 300;
+        let hr_t: Vec<(i64, f64)> = (0..96).map(|i| (start_ds + i * 3_000, 55.0)).collect();
+        let hrv_t: Vec<(i64, f64)> = (0..96).map(|i| (start_ds + i * 3_000, 50.0)).collect();
+        let moved_at = start_ds + 480 * 300;
+        let motion_t = vec![(moved_at, 10.0)];
+        let beats = |after_bpm: f64| -> Vec<(i64, f64)> {
+            (0..(960 * 30))
+                .map(|k| {
+                    let ds = start_ds + k * 10; // one beat a second
+                    let bpm = if (moved_at..moved_at + 1_200).contains(&ds) { after_bpm } else { 55.0 };
+                    (ds, bpm)
+                })
+                .collect()
+        };
+        let mid = 480usize;
+        let woke = |stages: &[i64]| stages[mid - 3..mid + 3].contains(&4);
+        let rolled = stage_night_from_signals_with_beats(start_ds, end_ds, &hr_t, &hrv_t, &motion_t, &beats(56.0));
+        assert!(!woke(&rolled), "a movement with a flat pulse stays asleep");
+        let roused = stage_night_from_signals_with_beats(start_ds, end_ds, &hr_t, &hrv_t, &motion_t, &beats(68.0));
+        assert!(woke(&roused), "a movement with a climbing pulse is a brief awakening");
+        let no_beats = stage_night_from_signals(start_ds, end_ds, &hr_t, &hrv_t, &motion_t);
+        assert!(woke(&no_beats), "without beats, movement alone decides (as before)");
+    }
 
     #[test]
     fn spo2_percent_events_give_a_night_its_spo2() {
