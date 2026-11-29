@@ -2276,6 +2276,7 @@ fn build_summary_from_store(
             "sleep_acm_period"
                 | "sleep_temp_event"
                 | "spo2_r_pi_event"
+                | "spo2_event"
                 | "sleep_period_information_2"
         ) {
             sleep_support.push((*ds, *cu));
@@ -2513,6 +2514,20 @@ fn build_summary_from_store(
                         .filter_map(|x| x.as_f64())
                         .filter(|&x| x > 0.0)
                         .map(spo2_pct)
+                        .collect();
+                    nights[idx].spo2_t.extend(pcts.iter().map(|&p| (*ds, p)));
+                    nights[idx].spo2.extend(pcts);
+                }
+            }
+            "spo2_event" => {
+                // Rings that work out SpO2 themselves (Gen 3, fw 1.x) send percents
+                // directly instead of `spo2_r_pi_event` ratios. Zero / out-of-range
+                // entries are gaps, not readings.
+                if let Some(a) = v["spo2_percent"].as_array() {
+                    let pcts: Vec<f64> = a
+                        .iter()
+                        .filter_map(|x| x.as_f64())
+                        .filter(|p| (70.0..=100.0).contains(p))
                         .collect();
                     nights[idx].spo2_t.extend(pcts.iter().map(|&p| (*ds, p)));
                     nights[idx].spo2.extend(pcts);
@@ -3104,7 +3119,7 @@ fn build_summary_from_store(
             ),
             "daytime_hr"
         ),
-        feat("SpO2", cap_on("spo2", has("spo2_r_pi_event")), "spo2"),
+        feat("SpO2", cap_on("spo2", has("spo2_r_pi_event") || has("spo2_event")), "spo2"),
         feat(
             "Exercise HR",
             cap_on("exercise_hr", has("ehr_trace_event")),
@@ -3128,7 +3143,7 @@ fn build_summary_from_store(
     let mut sc: std::collections::BTreeMap<&str, i64> = Default::default();
     for (_ds, tag, _j, _) in &events {
         let cat = match name_of(*tag) {
-            "spo2_r_pi_event" => Some("Blood oxygen"),
+            "spo2_r_pi_event" | "spo2_event" => Some("Blood oxygen"),
             "ibi_and_amplitude_event" | "green_ibi_quality_event" => Some("Heart beats"),
             "ehr_trace_event" | "ehr_acm_intensity_event" => Some("Exercise HR"),
             "motion_event" | "sleep_acm_period" => Some("Motion"),
@@ -3171,7 +3186,7 @@ fn build_summary_from_store(
             has("cva_raw_ppg_data"),
             "enable cva_ppg"
         ),
-        insight("SpO2", has("spo2_r_pi_event"), "enable spo2"),
+        insight("SpO2", has("spo2_r_pi_event") || has("spo2_event"), "enable spo2"),
         insight("Activity sessions", true, ""),
         insight("HRV / resting HR", true, ""),
         insight(
@@ -3359,6 +3374,44 @@ fn build_summary_from_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spo2_percent_events_give_a_night_its_spo2() {
+        // Gen 3 rings (fw 1.x) report SpO2 as percents in `spo2_event`, not
+        // `spo2_r_pi_event` ratios; zero / out-of-range entries are gaps.
+        let dir = std::env::temp_dir().join(format!("oura-sum-spo2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("spo2.db");
+        let _ = std::fs::remove_file(&db);
+        {
+            let _ = Store::open(&db).unwrap();
+        }
+        let base_unix = 1_785_000_000_i64;
+        let (start, end) = (10_000_i64, 10_000 + 8 * 36_000);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let put = |tag: i64, name: &str, ds: i64, json: String| {
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, X'00', ?4, ?5)",
+                rusqlite::params![tag, name, ds, json, base_unix + 86_400],
+            )
+            .unwrap();
+        };
+        put(66, "time_sync", 1000, format!("{{\"unix_time\":{base_unix}}}"));
+        put(93, "hrv_event", start + 3000, r#"{"hr_bpm":[55],"rmssd_ms":[50],"interval_min":5}"#.into());
+        put(111, "spo2_event", start + 6000, r#"{"spo2_percent":[96,97,0,98]}"#.into());
+        put(111, "spo2_event", start + 9000, r#"{"spo2_percent":[95,120,96]}"#.into());
+        put(
+            118,
+            "bedtime_period",
+            end,
+            format!("{{\"bedtime_start_ds\":{start},\"bedtime_end_ds\":{end},\"duration_hours\":8.0}}"),
+        );
+        drop(conn);
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        let night = &summary["nights"][0];
+        assert_eq!(night["spo2_mean"].as_f64(), Some(96.0), "{night}");
+    }
 
     #[test]
     fn battery_headline_prefers_the_newest_dated_reading() {
