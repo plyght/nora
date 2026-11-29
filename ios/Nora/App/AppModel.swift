@@ -257,6 +257,8 @@ final class AppModel {
             }
             return
         }
+        // Fresh phone steps first: the summary merges them hour by hour.
+        await HealthSteps.export()
         // Minutes, so half-hour zones (India, Adelaide, Newfoundland…) get their own day boundaries.
         let tz = Int32(TimeZone.current.secondsFromGMT() / 60)
         let device = DeviceStatus(name: "Your ring", lastSync: RingService.lastSync)

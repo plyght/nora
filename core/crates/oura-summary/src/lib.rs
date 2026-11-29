@@ -1210,6 +1210,42 @@ fn deviation_from(prior: &[f64], value: f64) -> Option<(f64, usize)> {
     Some((((value - baseline) * 10.0).round() / 10.0, prior.len()))
 }
 
+/// An hour with at least this many phone steps counts as one the phone was carried.
+const PHONE_CARRIED_STEPS_PER_HOUR: f64 = 50.0;
+
+/// Where the iPhone leaves the Health app's hourly step counts for the core.
+pub fn phone_steps_path(db: &Path) -> PathBuf {
+    db.parent().unwrap_or(Path::new(".")).join("phone_steps.json")
+}
+
+/// `{"hours": [[hour start unix s, steps], …]}` → (hour start, steps).
+fn read_phone_steps(db: &Path) -> Vec<(i64, f64)> {
+    std::fs::read_to_string(phone_steps_path(db))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v["hours"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|pair| Some((pair.get(0)?.as_i64()?, pair.get(1)?.as_f64()?)))
+        .filter(|&(_, steps)| steps.is_finite() && steps >= 0.0)
+        .collect()
+}
+
+/// The ring counts no steps; it reports intensity (MET) a minute. Read as walking
+/// via the ACSM level-walking equation (VO2 = 3.5 + 0.1·speed m/min, so speed =
+/// 35·(MET − 1)) over a stride of 0.415 × height, capped at a brisk 135 a minute;
+/// MET ≥ 7 is running (~160 a minute) and under 2 is not walking.
+fn ring_steps_per_minute(met: f64, height_m: f64) -> f64 {
+    if met < 2.0 {
+        return 0.0;
+    }
+    if met >= 7.0 {
+        return 160.0;
+    }
+    let speed_m_per_min = 35.0 * (met - 1.0);
+    (speed_m_per_min / (0.415 * height_m.max(1.2))).min(135.0)
+}
+
 /// Breaths a minute from the optical beat stream, for rings that report no
 /// respiratory rate. Breathing modulates both the beat interval (respiratory sinus
 /// arrhythmia) and the pulse amplitude; in each 2-minute window both are resampled
@@ -3258,6 +3294,16 @@ fn build_summary_from_store(
     let vo2max =
         oura_analysis::ported::metabolic::vo2max_jackson(demo.age, demo.sex == 'F', weight);
     let mut movement_by_minute = std::collections::BTreeMap::<i64, f64>::new();
+    // Steps by local hour: the ring's estimate, and what the iPhone's Health app
+    // counted (iPhone + Apple Watch), when it shares them.
+    let mut ring_steps_by_hour = std::collections::BTreeMap::<i64, f64>::new();
+    let phone_steps_by_hour: std::collections::BTreeMap<i64, f64> = read_phone_steps(db)
+        .into_iter()
+        .map(|(start_unix, steps)| (((start_unix as f64 + tz * 3600.0) / 3600.0).floor() as i64, steps))
+        .fold(Default::default(), |mut acc, (hour, steps)| {
+            *acc.entry(hour).or_insert(0.0) += steps;
+            acc
+        });
     for (ds, tag, jstr, cu) in &events {
         if name_of(*tag) != "activity_information" || !jstr.contains("\"met\"") {
             continue;
@@ -3283,16 +3329,10 @@ fn build_summary_from_store(
         let active_met = (met - 1.0).max(0.0);
         prof_sum.entry(key.clone()).or_insert([0.0; 96])[bucket] += active_met;
         prof_cnt.entry(key.clone()).or_insert([0; 96])[bucket] += 1;
-        let step_rate = if met >= 7.0 {
-            150.0
-        } else if met >= 2.5 {
-            105.0
-        } else {
-            0.0
-        };
         let totals = daily.entry(key).or_insert((0.0, 0.0));
         totals.0 += active_met * weight / 60.0;
-        totals.1 += step_rate;
+        *ring_steps_by_hour.entry(minute.div_euclid(60)).or_insert(0.0) +=
+            ring_steps_per_minute(met, demo.height_m);
         met_min.insert(minute, active_met);
     }
     for sess in activity.iter_mut() {
@@ -3320,19 +3360,49 @@ fn build_summary_from_store(
         }
     }
 
+    // Each hour takes the phone's count when the phone (or watch) was carried, and
+    // the ring's estimate when it wasn't (phone on a desk, or no Health access).
+    let mut steps_by_day = std::collections::BTreeMap::<String, (f64, bool, bool)>::new();
+    let hours: std::collections::BTreeSet<i64> =
+        ring_steps_by_hour.keys().chain(phone_steps_by_hour.keys()).copied().collect();
+    for hour in hours {
+        let (y, mo, dd) = civil(hour.div_euclid(24));
+        let key = format!("{y:04}-{mo:02}-{dd:02}");
+        let entry = steps_by_day.entry(key).or_insert((0.0, false, false));
+        match phone_steps_by_hour.get(&hour) {
+            Some(&phone) if phone >= PHONE_CARRIED_STEPS_PER_HOUR => {
+                entry.0 += phone;
+                entry.1 = true;
+            }
+            _ => {
+                let ring = ring_steps_by_hour.get(&hour).copied().unwrap_or(0.0);
+                entry.0 += ring;
+                entry.2 |= ring > 0.0;
+            }
+        }
+    }
+    // Walking stride ≈ 0.415 × height; without a profile, ecore's 0.762 m.
+    let stride_m = if profile_set { 0.415 * demo.height_m } else { 0.762 };
     let activity_daily: Value = daily
         .iter()
-        .map(|(k, (act, steps))| {
-            let steps_r = (steps / 100.0).round() * 100.0;
-            // walking distance from steps via ecore's actinfo_steps_to_meters (0.762 m/step)
-            let distance_m = oura_analysis::ported::metabolic::steps_to_meters(steps_r as u32);
+        .map(|(k, (act, _))| {
+            let (steps, from_phone, from_ring) =
+                steps_by_day.get(k).copied().unwrap_or((0.0, false, false));
+            let steps = steps.round();
+            let source = match (from_phone, from_ring) {
+                (true, true) => "phone+ring",
+                (true, false) => "phone",
+                (false, true) => "ring",
+                _ => "none",
+            };
             (
                 k.clone(),
                 json!({
                     "active_kcal": act.round(),
                     "total_kcal": (bmr_kcal_day + act).round(),
-                    "steps": steps_r,
-                    "distance_m": distance_m,
+                    "steps": steps,
+                    "steps_source": source,
+                    "distance_m": (steps * stride_m).round(),
                 }),
             )
         })
@@ -4319,8 +4389,65 @@ mod tests {
         drop(connection);
         let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
         let day = ymd_label(unix as f64, 0.0);
-        assert_eq!(summary["activity_daily"][day]["steps"].as_f64(), Some(300.0));
+        // Minutes 3, 8 (the later record wins), 1 MET: 95 walking + 160 running + 0.
+        assert_eq!(summary["activity_daily"][&day]["steps"].as_f64(), Some(255.0));
+        assert_eq!(summary["activity_daily"][day]["steps_source"], "ring");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn ring_steps_read_intensity_as_walking_pace() {
+        assert_eq!(ring_steps_per_minute(1.5, 1.78), 0.0); // sitting / fidgeting
+        let slow = ring_steps_per_minute(2.5, 1.78);
+        let brisk = ring_steps_per_minute(3.5, 1.78);
+        assert!((65.0..=80.0).contains(&slow), "{slow}");
+        assert!((110.0..=125.0).contains(&brisk), "{brisk}");
+        assert_eq!(ring_steps_per_minute(5.5, 1.78), 135.0); // capped walking cadence
+        assert_eq!(ring_steps_per_minute(9.0, 1.78), 160.0); // running
+        // A shorter stride takes more steps for the same pace.
+        assert!(ring_steps_per_minute(3.0, 1.60) > ring_steps_per_minute(3.0, 1.90));
+    }
+
+    #[test]
+    fn phone_steps_win_the_hours_the_phone_was_carried() {
+        let dir = std::env::temp_dir().join(format!("oura-sum-steps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("steps.sqlite");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).unwrap());
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let unix = 1_790_000_000 - 1_790_000_000 % 86_400 + 8 * 3600; // 08:00 UTC
+        // Hour 08: 30 min at 3.5 MET; hour 09: 30 min at 3.5 MET.
+        let walk: Vec<f64> = vec![3.5; 30];
+        for (tag, name, ds, data, body) in [
+            (0x42, "time_sync", 1000i64, json!({ "unix_time": unix }), 1u8),
+            (0x50, "activity_information", 1000 + 600, json!({ "met": walk }), 2),
+            (0x50, "activity_information", 1000 + 36_000 + 600, json!({ "met": walk }), 3),
+        ] {
+            connection.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('test', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, ds, vec![body], data.to_string(), unix + 7200],
+            ).unwrap();
+        }
+        drop(connection);
+        // The phone was carried in hour 08 (2,000 steps) and left behind in 09 (12).
+        std::fs::write(
+            phone_steps_path(&path),
+            json!({ "hours": [[unix, 2000], [unix + 3600, 12]] }).to_string(),
+        )
+        .unwrap();
+        let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
+        let day = ymd_label(unix as f64, 0.0);
+        let ring_hour = (ring_steps_per_minute(3.5, 1.78) * 30.0).round();
+        assert_eq!(
+            summary["activity_daily"][&day]["steps"].as_f64(),
+            Some(2000.0 + ring_hour),
+            "{}",
+            summary["activity_daily"]
+        );
+        assert_eq!(summary["activity_daily"][&day]["steps_source"], "phone+ring");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

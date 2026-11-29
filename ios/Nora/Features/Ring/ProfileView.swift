@@ -49,6 +49,18 @@ struct ProfileView: View {
             }
             .pickerStyle(.menu)
             .listRowBackground(Palette.surface)
+
+            if HealthSteps.isAvailable {
+                Section {
+                    Toggle(isOn: healthSteps) {
+                        SettingsRow(icon: "figure.walk", title: "Steps from Apple Health")
+                    }
+                    .tint(Palette.good)
+                } footer: {
+                    Text("Your ring can't count steps. With this on, Nora uses your iPhone and Apple Watch step count for the hours you carried them, and the ring's estimate for the rest.")
+                }
+                .listRowBackground(Palette.surface)
+            }
         }
         .settingsList()
         .navigationTitle("About you")
@@ -57,6 +69,25 @@ struct ProfileView: View {
         .onChange(of: sex) { changed() }
         .onChange(of: heightCm) { changed() }
         .onChange(of: weightKg) { changed() }
+    }
+
+    @AppStorage(HealthSteps.enabledKey) private var healthStepsOn = false
+
+    private var healthSteps: Binding<Bool> {
+        Binding(get: { healthStepsOn }, set: { on in
+            if on {
+                healthStepsOn = true
+                Task {
+                    await HealthSteps.requestAccess()
+                    await HealthSteps.export(force: true)
+                    model.preferencesChanged()
+                }
+            } else {
+                HealthSteps.disable()
+                healthStepsOn = false
+                model.preferencesChanged()
+            }
+        })
     }
 
     private func changed() {
