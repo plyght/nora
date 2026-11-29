@@ -1231,19 +1231,58 @@ fn read_phone_steps(db: &Path) -> Vec<(i64, f64)> {
         .collect()
 }
 
+/// Mean walking cadence (steps/min) at each mean intensity (gross METs) measured on
+/// a treadmill from 0.5 to 5 mph, CADENCE-Adults study, Table 2:
+/// 21-40 years, Tudor-Locke et al. 2019 (IJBNPA 16:8, n = 76).
+const CADENCE_21_40: [(f64, f64); 10] = [
+    (2.1, 45.4), (2.4, 67.8), (2.6, 83.8), (2.9, 96.1), (3.4, 105.8),
+    (4.0, 113.6), (5.0, 121.5), (6.2, 129.0), (7.8, 139.9), (8.8, 146.4),
+];
+/// 61-85 years, Tudor-Locke et al. 2021 (IJBNPA 18:129, n = 98).
+const CADENCE_61_85: [(f64, f64); 9] = [
+    (2.2, 69.3), (2.4, 80.6), (2.6, 90.6), (2.8, 98.6), (3.2, 106.3),
+    (3.8, 114.1), (4.6, 121.2), (5.5, 129.4), (6.9, 136.9),
+];
+
+/// Linear interpolation through `table` (ascending in MET), flat past its ends.
+fn interpolate(table: &[(f64, f64)], met: f64) -> f64 {
+    let (first, last) = (table[0], table[table.len() - 1]);
+    if met <= first.0 {
+        return first.1;
+    }
+    if met >= last.0 {
+        return last.1;
+    }
+    let k = table.windows(2).position(|w| met <= w[1].0).unwrap_or(0);
+    let ((m0, c0), (m1, c1)) = (table[k], table[k + 1]);
+    c0 + (c1 - c0) * (met - m0) / (m1 - m0)
+}
+
 /// The ring counts no steps; it reports intensity (MET) a minute. Read as walking
-/// via the ACSM level-walking equation (VO2 = 3.5 + 0.1·speed m/min, so speed =
-/// 35·(MET − 1)) over a stride of 0.415 × height, capped at a brisk 135 a minute;
-/// MET ≥ 7 is running (~160 a minute) and under 2 is not walking.
-fn ring_steps_per_minute(met: f64, height_m: f64) -> f64 {
-    if met < 2.0 {
+/// cadence through the CADENCE-Adults treadmill measurements (blended by age
+/// between the 21-40 and 61-85 cohorts; 41-60 sits between them). Under the
+/// slowest measured walk (2.1 MET) cadence ramps down to nothing at 1.8 MET
+/// (standing, fidgeting); past the fastest walk it rises toward a running
+/// cadence of 165 by 11 MET.
+fn ring_steps_per_minute(met: f64, age: f64) -> f64 {
+    const STILL_MET: f64 = 1.8;
+    if met <= STILL_MET {
         return 0.0;
     }
-    if met >= 7.0 {
-        return 160.0;
+    let old = ((age - 30.0) / (73.0 - 30.0)).clamp(0.0, 1.0);
+    let walk = |m: f64| {
+        interpolate(&CADENCE_21_40, m) * (1.0 - old) + interpolate(&CADENCE_61_85, m) * old
+    };
+    let slowest = 2.1;
+    if met < slowest {
+        return walk(slowest) * (met - STILL_MET) / (slowest - STILL_MET);
     }
-    let speed_m_per_min = 35.0 * (met - 1.0);
-    (speed_m_per_min / (0.415 * height_m.max(1.2))).min(135.0)
+    let fastest = 8.8;
+    if met > fastest {
+        let top = walk(fastest);
+        return top + (165.0 - top) * ((met - fastest) / (11.0 - fastest)).min(1.0);
+    }
+    walk(met)
 }
 
 /// Breaths a minute from the optical beat stream, for rings that report no
@@ -3332,7 +3371,7 @@ fn build_summary_from_store(
         let totals = daily.entry(key).or_insert((0.0, 0.0));
         totals.0 += active_met * weight / 60.0;
         *ring_steps_by_hour.entry(minute.div_euclid(60)).or_insert(0.0) +=
-            ring_steps_per_minute(met, demo.height_m);
+            ring_steps_per_minute(met, demo.age);
         met_min.insert(minute, active_met);
     }
     for sess in activity.iter_mut() {
@@ -4389,23 +4428,36 @@ mod tests {
         drop(connection);
         let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
         let day = ymd_label(unix as f64, 0.0);
-        // Minutes 3, 8 (the later record wins), 1 MET: 95 walking + 160 running + 0.
-        assert_eq!(summary["activity_daily"][&day]["steps"].as_f64(), Some(255.0));
+        // Minutes 3, 8 (the later record wins), 1 MET: the later minute replaces the earlier.
+        let expected = (ring_steps_per_minute(3.0, 30.0) + ring_steps_per_minute(8.0, 30.0)).round();
+        assert_eq!(summary["activity_daily"][&day]["steps"].as_f64(), Some(expected));
         assert_eq!(summary["activity_daily"][day]["steps_source"], "ring");
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn ring_steps_read_intensity_as_walking_pace() {
-        assert_eq!(ring_steps_per_minute(1.5, 1.78), 0.0); // sitting / fidgeting
-        let slow = ring_steps_per_minute(2.5, 1.78);
-        let brisk = ring_steps_per_minute(3.5, 1.78);
-        assert!((65.0..=80.0).contains(&slow), "{slow}");
-        assert!((110.0..=125.0).contains(&brisk), "{brisk}");
-        assert_eq!(ring_steps_per_minute(5.5, 1.78), 135.0); // capped walking cadence
-        assert_eq!(ring_steps_per_minute(9.0, 1.78), 160.0); // running
-        // A shorter stride takes more steps for the same pace.
-        assert!(ring_steps_per_minute(3.0, 1.60) > ring_steps_per_minute(3.0, 1.90));
+    fn ring_steps_follow_the_cadence_adults_treadmill_data() {
+        assert_eq!(ring_steps_per_minute(1.7, 30.0), 0.0); // standing / fidgeting
+        // On the 21-40 treadmill points exactly.
+        assert!((ring_steps_per_minute(2.9, 30.0) - 96.1).abs() < 0.01);
+        assert!((ring_steps_per_minute(5.0, 30.0) - 121.5).abs() < 0.01);
+        // 61-85: slower walking takes more steps at the same intensity.
+        assert!((ring_steps_per_minute(2.8, 75.0) - 98.6).abs() < 0.01);
+        assert!(ring_steps_per_minute(2.4, 75.0) > ring_steps_per_minute(2.4, 30.0));
+        // Between cohorts, between their cadences.
+        let mid = ring_steps_per_minute(2.4, 51.5);
+        assert!(mid > 67.8 && mid < 80.6, "{mid}");
+        // Light movement ramps in; running tops out.
+        let light = ring_steps_per_minute(1.95, 30.0);
+        assert!(light > 0.0 && light < 45.4, "{light}");
+        assert_eq!(ring_steps_per_minute(12.0, 30.0), 165.0);
+        // Monotonic in intensity.
+        let mut last = 0.0;
+        for k in 0..120 {
+            let v = ring_steps_per_minute(1.0 + k as f64 * 0.1, 30.0);
+            assert!(v >= last - 1e-9, "dips at {}", 1.0 + k as f64 * 0.1);
+            last = v;
+        }
     }
 
     #[test]
@@ -4439,7 +4491,7 @@ mod tests {
         .unwrap();
         let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
         let day = ymd_label(unix as f64, 0.0);
-        let ring_hour = (ring_steps_per_minute(3.5, 1.78) * 30.0).round();
+        let ring_hour = (ring_steps_per_minute(3.5, 30.0) * 30.0).round();
         assert_eq!(
             summary["activity_daily"][&day]["steps"].as_f64(),
             Some(2000.0 + ring_hour),
