@@ -124,7 +124,8 @@ final class RingConnection {
     }
 
     /// How often the live stream pauses for an incremental history sync.
-    static let resyncInterval: Duration = .seconds(300)
+    /// While live, history is re-synced this often (each one pauses live briefly).
+    static let resyncInterval: Duration = .seconds(900)
     /// How often history syncs while passive (in the background, mostly).
     static let passiveResyncInterval: Duration = .seconds(600)
 
@@ -161,6 +162,10 @@ final class RingConnection {
     }
     /// When the pending sync was first asked for; drives the live-not-ready fallback.
     private var syncRequestedAt: ContinuousClock.Instant?
+    /// When a plain sync was last tried before going live.
+    private var lastPlainSyncAttempt: ContinuousClock.Instant?
+    /// After a failed sync, live isn't held up by another try for this long.
+    static let plainSyncRetryAfter: Duration = .seconds(300)
     /// When the running history sync last made progress (started, or a progress
     /// report). A sync riding on live that stops moving is abandoned (see
     /// `historyStallTimeout`).
@@ -252,7 +257,12 @@ final class RingConnection {
         guard syncSession == nil, !syncRequested else { return false }
         syncRequested = true
         wakeIdleWait()
-        startLiveHistory?()
+        // Never alongside live: pause live, sync the plain way, then live resumes.
+        if let live = liveSession {
+            RingTrace.record("Sync requested while live: pausing live to sync")
+            liveFallbackToSync = true
+            live.cancel(reason: "sync")
+        }
         return true
     }
 
@@ -315,8 +325,26 @@ final class RingConnection {
 
                 while !Task.isCancelled, !slot.isClosed {
                     if liveWanted {
-                        // Live first; a due history sync rides along once live is ready.
-                        if historyDue { syncRequested = true }
+                        // History first, on its own: syncing alongside live stalls on
+                        // some rings (it gets as far as the feature check and no
+                        // further), so a due or requested sync runs plain, then live
+                        // starts. A due sync that failed recently doesn't hold live up.
+                        let recentlyTried = lastPlainSyncAttempt.map { ContinuousClock.now - $0 < Self.plainSyncRetryAfter } ?? false
+                        if syncRequested || (historyDue && !recentlyTried) {
+                            lastPlainSyncAttempt = .now
+                            let session = RingSession(writer: sessions.writer)
+                            await sessions.begin(session)
+                            syncSession = session
+                            let stallWatch = watchForStall(session)
+                            defer {
+                                stallWatch.cancel()
+                                syncSession = nil
+                                finishWaiters()
+                            }
+                            try await syncHistory(session, key: key, onSynced: onSynced)
+                            historyDue = !hasFreshHistory
+                            continue
+                        }
 
                         // 2. Live until the next resync (or until asked to sync / stop).
                         let session = RingSession(writer: sessions.writer)
@@ -492,11 +520,7 @@ final class RingConnection {
             // Live works on this link: a later drop is a fresh failure, not a streak.
             self.liveWasReady = true
             self.reconnectBackoff = 2
-            self.startLiveHistory = { [weak self, weak session] in
-                guard let self, let session else { return }
-                self.startHistoryWhileLive(session, key: key, feed: feed, onSynced: onSynced)
-            }
-            self.startLiveHistory?()
+            // History no longer rides on live (see requestSync).
         }
         let base = baseline()
         let result: Result<Void, Error>
