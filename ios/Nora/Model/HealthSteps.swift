@@ -21,15 +21,69 @@ enum HealthSteps {
 
     private static var stepType: HKQuantityType { HKQuantityType(.stepCount) }
 
-    /// Asks for read access to steps (iOS never says whether it was granted: a
-    /// refusal just reads as no steps, and the ring's estimate carries on).
+    /// What Nora reads: steps, plus the body details that fill in About you.
+    private static var readTypes: Set<HKObjectType> {
+        [stepType, HKQuantityType(.height), HKQuantityType(.bodyMass),
+         HKCharacteristicType(.dateOfBirth), HKCharacteristicType(.biologicalSex)]
+    }
+
+    /// Asks for read access (iOS never says whether it was granted: a refusal
+    /// just reads as no data, and the ring's estimate carries on).
     static func requestAccess() async {
         guard isAvailable else { return }
         do {
-            try await store.requestAuthorization(toShare: [], read: [stepType])
+            try await store.requestAuthorization(toShare: [], read: readTypes)
         } catch {
-            RingTrace.record("Health steps authorization failed error=\(RingTrace.error(error))")
+            RingTrace.record("Health authorization failed error=\(RingTrace.error(error))")
         }
+    }
+
+    /// Fills the About you fields that are still empty from Health (birth year,
+    /// sex, latest height and weight). Never overwrites what was entered here.
+    /// Returns whether anything was filled.
+    @discardableResult
+    static func fillProfile() async -> Bool {
+        guard isAvailable else { return false }
+        let defaults = UserDefaults.standard
+        var filled = false
+        if defaults.object(forKey: Profile.birthYearKey) == nil,
+           let year = (try? store.dateOfBirthComponents())?.year {
+            defaults.set(year, forKey: Profile.birthYearKey)
+            filled = true
+        }
+        if defaults.object(forKey: Profile.sexKey) == nil,
+           let sex = try? store.biologicalSex().biologicalSex {
+            let mapped: Profile.Sex? = switch sex {
+            case .male: .male
+            case .female: .female
+            case .other: .unspecified
+            default: nil
+            }
+            if let mapped {
+                defaults.set(mapped.rawValue, forKey: Profile.sexKey)
+                filled = true
+            }
+        }
+        if defaults.object(forKey: Profile.heightKey) == nil,
+           let metres = await latest(.height, unit: .meter()) {
+            defaults.set(metres * 100, forKey: Profile.heightKey)
+            filled = true
+        }
+        if defaults.object(forKey: Profile.weightKey) == nil,
+           let kg = await latest(.bodyMass, unit: .gramUnit(with: .kilo)) {
+            defaults.set(kg, forKey: Profile.weightKey)
+            filled = true
+        }
+        if filled { Profile.save() }
+        return filled
+    }
+
+    private static func latest(_ id: HKQuantityTypeIdentifier, unit: HKUnit) async -> Double? {
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: HKQuantityType(id))],
+            sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
+            limit: 1)
+        return try? await descriptor.result(for: store).first?.quantity.doubleValue(for: unit)
     }
 
     /// Turns sharing off and removes the exported counts.

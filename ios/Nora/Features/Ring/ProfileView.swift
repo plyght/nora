@@ -56,8 +56,19 @@ struct ProfileView: View {
                         SettingsRow(icon: "figure.walk", title: "Steps from Apple Health")
                     }
                     .tint(Palette.good)
+                    if !Profile.isSet || birthYear == nil || sex == nil || heightCm == nil || weightKg == nil {
+                        Button {
+                            Task {
+                                await HealthSteps.requestAccess()
+                                if await HealthSteps.fillProfile() { model.preferencesChanged() }
+                            }
+                        } label: {
+                            SettingsRow(icon: "heart.text.square", title: "Fill in from Apple Health")
+                        }
+                        .buttonStyle(.plain)
+                    }
                 } footer: {
-                    Text("Your ring can't count steps. With this on, Nora uses your iPhone and Apple Watch step count for the hours you carried them, and the ring's estimate for the rest.")
+                    Text("Your ring can't count steps. With this on, Nora uses your iPhone and Apple Watch step count for the hours you carried them, and the ring's estimate for the rest. Empty details above are filled in from Health.")
                 }
                 .listRowBackground(Palette.surface)
             }
@@ -79,6 +90,7 @@ struct ProfileView: View {
                 healthStepsOn = true
                 Task {
                     await HealthSteps.requestAccess()
+                    await HealthSteps.fillProfile()
                     await HealthSteps.export(force: true)
                     model.preferencesChanged()
                 }
