@@ -319,6 +319,13 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
     /// History bursts arrive as thousands of tiny notifications; coalescing them
     /// keeps the stream (and Rust's channel) from drowning.
     private var historyBuffer = Data()
+    /// A flush is already queued for the buffered burst.
+    private var historyFlushQueued = false
+    /// The longest history waits in the buffer. A slow ring (legacy GetEvent on
+    /// Gen 3, ~1 KB/s) takes many seconds to fill `historyFlushBytes`, and Rust
+    /// hears nothing until then: its 6 s quiet window ran out while the ring was
+    /// still sending, so every sync failed and retried from the same cursor.
+    private static let historyFlushDelay: DispatchTimeInterval = .milliseconds(250)
     private static let historyFlushBytes = 16 * 1024
 
     let frames: AsyncStream<Data>
@@ -752,7 +759,16 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
             if historyBuffer.isEmpty { RingTrace.frame("rx history start", value) }
             #endif
             historyBuffer.append(value)
-            if historyBuffer.count >= Self.historyFlushBytes { flushHistory() }
+            if historyBuffer.count >= Self.historyFlushBytes {
+                flushHistory()
+            } else if !historyFlushQueued {
+                historyFlushQueued = true
+                queue.asyncAfter(deadline: .now() + Self.historyFlushDelay) { [weak self] in
+                    guard let self else { return }
+                    self.historyFlushQueued = false
+                    if !self.closed { self.flushHistory() }
+                }
+            }
             return
         }
         // Anything else (a response, a batch summary) ends a burst: keep byte order.
