@@ -469,6 +469,7 @@ impl<T: Transport> OuraClient<T> {
         };
         // Safety bound against a misbehaving ring that never reports drained.
         for _ in 0..100_000 {
+            let batch_started = std::time::Instant::now();
             let mut packets = self.request_tag(&protocol::req_data_flush(), 0x29).await?;
             if use_extended {
                 let ext = self
@@ -500,9 +501,25 @@ impl<T: Transport> OuraClient<T> {
             }
 
             let batch = decode_batch(&packets).map_err(|e| {
+                // Say what was asked and what came back, so a trace can tell a ring
+                // that never answered from one that stopped mid-batch.
+                let tags: Vec<String> = packets
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .rev()
+                    .map(|p| match p.ext_tag() {
+                        Some(ext) => format!("2f/{ext:02x}"),
+                        None => format!("{:02x}", p.tag),
+                    })
+                    .collect();
                 Error::Protocol(format!(
-                    "{e} — BLE link lost mid-batch? cursor {start} is checkpointed; \
-                     reconnect and sync again to resume"
+                    "{e} — no batch summary: request={} cursor={start} packets={} \
+                     last=[{}] waited={}ms; cursor is checkpointed, sync again to resume",
+                    if use_extended { "ext" } else { "legacy" },
+                    packets.len(),
+                    tags.join(","),
+                    batch_started.elapsed().as_millis(),
                 ))
             })?;
             let batch = validate_batch(batch, start);

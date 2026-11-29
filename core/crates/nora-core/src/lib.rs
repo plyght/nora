@@ -1224,6 +1224,14 @@ impl RingSession {
 
         let inserted = AtomicU32::new(0);
         let db_err: Mutex<Option<SyncError>> = Mutex::new(None);
+        progress.on_progress(
+            format!(
+                "diag:history cursor={cursor} firmware={}",
+                info.as_ref().map(|i| format!("{} api={}", i.firmware_version, i.api_version)).unwrap_or_else(|| "unknown".into())
+            ),
+            0,
+            0,
+        );
         progress.on_progress("sync".into(), 0, 0);
         let first_drain = drain_into_store(
             &client,

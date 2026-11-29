@@ -458,6 +458,7 @@ final class RingConnection {
                 if slot.isClosed, !Task.isCancelled { throw RingLinkError.disconnected }
             } catch {
                 if Task.isCancelled { break }
+                RingTrace.record("Ring loop error: \(RingTrace.detail(error))")
                 lastError = error.localizedDescription
                 phase = .retrying(error.localizedDescription)
                 SyncMeter.shared.end()
@@ -589,9 +590,16 @@ final class RingConnection {
         syncProgressAt = .now
         meter.begin()
         RingTrace.record("History sync started")
-        defer { meter.end() }
+        RingTrace.tracesFrames = true
+        let started = ContinuousClock.now
+        defer {
+            RingTrace.tracesFrames = false
+            meter.end()
+        }
         phase = .syncing("Syncing")
-        let report = try await session.sync(
+        let report: SyncReport
+        do {
+            report = try await session.sync(
             dbPath: RingService.databaseURL.path, keyHex: key,
             progress: ProgressBridge { [weak self, weak session] stage, _, events in
                 guard let self, let session, self.syncSession === session else { return }
@@ -600,6 +608,11 @@ final class RingConnection {
                 guard stage == "sync", events > 0 else { return }
                 self.phase = .syncing("Syncing \(events.formatted())")
             })
+        } catch {
+            let ms = (ContinuousClock.now - started) / .milliseconds(1)
+            RingTrace.record("History sync failed after \(Int(ms))ms: \(RingTrace.detail(error))")
+            throw error
+        }
         RingTrace.record("History sync features " + Self.describe(report.features))
         try Task.checkCancellation()
         meter.building()

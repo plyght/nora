@@ -71,7 +71,9 @@ final class RingService {
         guard activity == .idle else { throw ServiceError.busy }
         activity = .syncing("Connecting")
         SyncMeter.shared.begin()
+        RingTrace.tracesFrames = true
         defer {
+            RingTrace.tracesFrames = false
             activity = .idle
             SyncMeter.shared.end()
         }
@@ -88,6 +90,7 @@ final class RingService {
             UserDefaults.standard.set(Date.now, forKey: "ring.lastSync")
             return report
         } catch {
+            RingTrace.record("Sync failed: \(RingTrace.detail(error))")
             lastError = error.localizedDescription
             throw error
         }
@@ -153,9 +156,15 @@ nonisolated final class ProgressBridge: SyncProgressListener, @unchecked Sendabl
 
     func onProgress(stage: String, bytesLeft: UInt64, eventsSynced: UInt32) {
         // Diagnostics, not progress: trace them and keep them out of the sync stage.
-        if stage.hasPrefix("sleep_check_status:") || stage.hasPrefix("feature_") {
+        if stage.hasPrefix("sleep_check_status:") || stage.hasPrefix("feature_") || stage.hasPrefix("diag:") {
             RingTrace.record("Ring \(stage)")
             return
+        }
+        // Each stage and each history batch, so a failed sync shows how far it got.
+        if stage == "sync" {
+            RingTrace.record("Ring sync batch events=\(eventsSynced) bytesLeft=\(bytesLeft)")
+        } else {
+            RingTrace.record("Ring stage \(stage)")
         }
         let h = handler
         Task { @MainActor in h(stage, bytesLeft, eventsSynced) }

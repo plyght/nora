@@ -26,11 +26,17 @@ nonisolated enum RingTrace {
                     try line.write(to: file, options: .atomic)
                     return
                 }
-                let handle = try FileHandle(forWritingTo: file)
+                let handle = try FileHandle(forUpdating: file)
                 defer { try? handle.close() }
-                if try handle.seekToEnd() + UInt64(line.count) > 64 * 1024 {
+                // Past the cap, keep the newer half: the lines that lead up to a
+                // failure are the ones worth reading.
+                if try handle.seekToEnd() + UInt64(line.count) > maxBytes {
+                    try handle.seek(toOffset: maxBytes / 2)
+                    let tail = handle.readDataToEndOfFile()
+                    let start = tail.firstIndex(of: UInt8(ascii: "\n")).map { tail.index(after: $0) } ?? tail.startIndex
                     try handle.truncate(atOffset: 0)
                     try handle.seek(toOffset: 0)
+                    try handle.write(contentsOf: tail[start...])
                 }
                 try handle.write(contentsOf: line)
             } catch {
@@ -44,6 +50,35 @@ nonisolated enum RingTrace {
         guard let error = error as NSError? else { return "none" }
         return "\(error.domain):\(error.code)"
     }
+
+    /// The whole error, message included (a core sync error carries the ring's
+    /// side of the story), on one line.
+    static func detail(_ error: Error) -> String {
+        "\(self.error(error)) \(String(describing: error))"
+            .replacingOccurrences(of: "\n", with: " ")
+    }
+
+    #if NORA_RING_TRACE
+    private static let maxBytes: UInt64 = 512 * 1024
+    private static let frameLock = NSLock()
+    nonisolated(unsafe) private static var framesOn = false
+
+    /// While on (a history sync), every frame written and every control frame
+    /// received goes in the trace, so a stalled sync shows what the ring answered.
+    static var tracesFrames: Bool {
+        get { frameLock.withLock { framesOn } }
+        set { frameLock.withLock { framesOn = newValue } }
+    }
+
+    static func frame(_ direction: String, _ data: Data) {
+        guard tracesFrames else { return }
+        let shown = data.prefix(32).map { String(format: "%02x", $0) }.joined()
+        record("BLE \(direction) \(shown)\(data.count > 32 ? "…(\(data.count)b)" : "")")
+    }
+    #else
+    static var tracesFrames: Bool { get { false } set {} }
+    static func frame(_ direction: String, _ data: Data) {}
+    #endif
 }
 
 #if NORA_RING_TRACE
@@ -406,6 +441,7 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         }
         writeSequence &+= 1
         let sequence = writeSequence
+        RingTrace.frame("tx", head.data)
         p.writeValue(head.data, for: c, type: .withResponse)
         queue.asyncAfter(deadline: .now() + Self.writeTimeout) { [weak self] in
             guard let self, !self.closed, self.writeSequence == sequence, !self.writeQueue.isEmpty else { return }
@@ -712,12 +748,16 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
         liveTraceLock.withLock { liveNotificationCounts.record(value) }
         #endif
         if Self.isHistoryPayload(value) {
+            #if NORA_RING_TRACE
+            if historyBuffer.isEmpty { RingTrace.frame("rx history start", value) }
+            #endif
             historyBuffer.append(value)
             if historyBuffer.count >= Self.historyFlushBytes { flushHistory() }
             return
         }
         // Anything else (a response, a batch summary) ends a burst: keep byte order.
         flushHistory()
+        RingTrace.frame("rx", value)
         frameCont?.yield(value)
     }
 
@@ -764,6 +804,9 @@ nonisolated final class RingLink: NSObject, CBCentralManagerDelegate, CBPeripher
 
     private func flushHistory() {
         guard !historyBuffer.isEmpty else { return }
+        #if NORA_RING_TRACE
+        if RingTrace.tracesFrames { RingTrace.record("BLE rx history bytes=\(historyBuffer.count)") }
+        #endif
         frameCont?.yield(historyBuffer)
         historyBuffer.removeAll(keepingCapacity: true)
     }
