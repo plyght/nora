@@ -40,6 +40,12 @@ struct RingView: View {
                     .listRowBackground(Palette.surface)
                 Section {
                     NavigationLink {
+                        ProfileView()
+                    } label: {
+                        SettingsRow(icon: "person.crop.circle", title: "About you",
+                                    caption: Profile.isSet ? nil : "Set for accurate calories")
+                    }
+                    NavigationLink {
                         GoalsView()
                     } label: {
                         SettingsRow(icon: "target", title: "Goals and units")

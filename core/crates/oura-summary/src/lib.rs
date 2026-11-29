@@ -2237,6 +2237,9 @@ fn build_summary_from_store(
     });
     let db = db_abs.as_path();
     let demo = read_profile(db);
+    let profile_set = profile_path(db).exists();
+    let mut profile_json = demo.to_json();
+    profile_json["set"] = json!(profile_set);
     if migrate {
         let _ = Store::migrate_if_writable(db);
     }
@@ -3469,7 +3472,7 @@ fn build_summary_from_store(
         "digest": digest,
         "clock": clock_diag,
         "device": device,
-        "profile": demo.to_json(),
+        "profile": profile_json,
         "nights": nights_json,
         "sleep_debt": sleep_debt,
         "sleep_live_evidence": sleep_live::evidence(&events, &clock, now as i64),
@@ -3479,7 +3482,9 @@ fn build_summary_from_store(
         "symptoms": symptoms,
         "illness": illness,
         "cardio": cva,
-        "fitness": { "vo2max": (vo2max * 10.0).round() / 10.0 },
+        // The non-exercise VO2 max is pure anthropometrics: on the placeholder
+        // profile it describes nobody, so it waits for the wearer's own.
+        "fitness": { "vo2max": profile_set.then(|| (vo2max * 10.0).round() / 10.0) },
         "activity": activity,
         "activity_profile": activity_profile,
         "activity_daily": activity_daily,
