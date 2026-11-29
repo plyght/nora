@@ -1210,6 +1210,10 @@ fn deviation_from(prior: &[f64], value: f64) -> Option<(f64, usize)> {
     Some((((value - baseline) * 10.0).round() / 10.0, prior.len()))
 }
 
+/// The ring estimate's share counted as steps until the wearer's own phone hours
+/// calibrate it (see the activity summary).
+const DEFAULT_RING_STEP_SCALE: f64 = 0.5;
+
 /// An hour with at least this many phone steps counts as one the phone was carried.
 const PHONE_CARRIED_STEPS_PER_HOUR: f64 = 50.0;
 
@@ -3399,6 +3403,26 @@ fn build_summary_from_store(
         }
     }
 
+    // The ring's intensity rises for any movement, not only walking (chores,
+    // gestures), so read straight as treadmill cadence it overcounts. Hours with
+    // both a carried phone and ring movement calibrate it to the wearer; before 8
+    // such hours exist it is halved (what the first wearer's phone counts showed).
+    let (num, den, overlap) = phone_steps_by_hour.iter().fold((0.0, 0.0, 0usize), |acc, (hour, &phone)| {
+        match ring_steps_by_hour.get(hour) {
+            Some(&ring) if phone >= PHONE_CARRIED_STEPS_PER_HOUR && ring >= 100.0 => {
+                (acc.0 + phone, acc.1 + ring, acc.2 + 1)
+            }
+            _ => acc,
+        }
+    });
+    let ring_scale = if overlap >= 8 && den > 0.0 {
+        (num / den).clamp(0.2, 1.5)
+    } else {
+        DEFAULT_RING_STEP_SCALE
+    };
+    for steps in ring_steps_by_hour.values_mut() {
+        *steps *= ring_scale;
+    }
     // Each hour takes the phone's count when the phone (or watch) was carried, and
     // the ring's estimate when it wasn't (phone on a desk, or no Health access).
     let mut steps_by_day = std::collections::BTreeMap::<String, (f64, bool, bool)>::new();
@@ -3721,7 +3745,7 @@ fn build_summary_from_store(
     clock_diag["undated_reasons"] = json!(undated_reasons_json);
     clock_diag["warnings"] = json!(clock_warnings);
 
-    Ok(json!({
+    let mut summary = json!({
         "generated_at": now,
         "tz": tz,
         "digest": digest,
@@ -3753,7 +3777,15 @@ fn build_summary_from_store(
                 "at_unix": at.round() as i64,
             })),
         },
-    }))
+    });
+    // How the ring's step estimate is scaled: learned from hours with phone steps,
+    // or the default until there are enough.
+    summary["steps_calibration"] = json!({
+        "ring_scale": (ring_scale * 100.0).round() / 100.0,
+        "calibration_hours": overlap,
+        "learned": overlap >= 8,
+    });
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -4429,7 +4461,9 @@ mod tests {
         let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
         let day = ymd_label(unix as f64, 0.0);
         // Minutes 3, 8 (the later record wins), 1 MET: the later minute replaces the earlier.
-        let expected = (ring_steps_per_minute(3.0, 30.0) + ring_steps_per_minute(8.0, 30.0)).round();
+        let expected = ((ring_steps_per_minute(3.0, 30.0) + ring_steps_per_minute(8.0, 30.0))
+            * DEFAULT_RING_STEP_SCALE)
+            .round();
         assert_eq!(summary["activity_daily"][&day]["steps"].as_f64(), Some(expected));
         assert_eq!(summary["activity_daily"][day]["steps_source"], "ring");
         std::fs::remove_file(path).unwrap();
@@ -4491,14 +4525,48 @@ mod tests {
         .unwrap();
         let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
         let day = ymd_label(unix as f64, 0.0);
-        let ring_hour = (ring_steps_per_minute(3.5, 30.0) * 30.0).round();
-        assert_eq!(
-            summary["activity_daily"][&day]["steps"].as_f64(),
-            Some(2000.0 + ring_hour),
-            "{}",
-            summary["activity_daily"]
-        );
+        // One overlapping hour is too few to calibrate: the default scale applies.
+        let ring_hour = ring_steps_per_minute(3.5, 30.0) * 30.0 * DEFAULT_RING_STEP_SCALE;
+        let steps = summary["activity_daily"][&day]["steps"].as_f64().unwrap();
+        assert!((steps - (2000.0 + ring_hour)).abs() <= 1.0, "{}", summary["activity_daily"]);
         assert_eq!(summary["activity_daily"][&day]["steps_source"], "phone+ring");
+        assert_eq!(summary["steps_calibration"]["learned"], false);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ring_steps_calibrate_to_the_phone_once_enough_hours_overlap() {
+        let dir = std::env::temp_dir().join(format!("oura-sum-calib-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("calib.sqlite");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).unwrap());
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let unix = 1_790_000_000 - 1_790_000_000 % 86_400 + 6 * 3600;
+        connection.execute(
+            "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+             VALUES ('test', 66, 'time_sync', 1000, X'01', ?1, ?2)",
+            rusqlite::params![json!({ "unix_time": unix }).to_string(), unix + 86_400],
+        ).unwrap();
+        // 10 hours, each with 30 min at 3.5 MET on the ring.
+        let walk: Vec<f64> = vec![3.5; 30];
+        for h in 0..10i64 {
+            connection.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('test', 80, 'activity_information', ?1, ?2, ?3, ?4)",
+                rusqlite::params![1000 + h * 36_000 + 600, vec![h as u8 + 2], json!({ "met": walk }).to_string(), unix + 86_400],
+            ).unwrap();
+        }
+        drop(connection);
+        let ring_hour = ring_steps_per_minute(3.5, 30.0) * 30.0;
+        // The phone saw 30 % of the ring's raw estimate in the first 9 hours; in the
+        // 10th it was left behind (no count), so that hour is the ring's, scaled 0.3.
+        let hours: Vec<Value> = (0..9).map(|h| json!([unix + h * 3600, (ring_hour * 0.3).round()])).collect();
+        std::fs::write(phone_steps_path(&path), json!({ "hours": hours }).to_string()).unwrap();
+        let summary = build_summary_read_only(&path, 0.0, &NoModelRunner).unwrap();
+        let calibration = &summary["steps_calibration"];
+        assert_eq!(calibration["learned"], true, "{calibration}");
+        assert!((calibration["ring_scale"].as_f64().unwrap() - 0.3).abs() < 0.02, "{calibration}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
